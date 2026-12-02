@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -73,13 +74,56 @@ func preview(v any, c config.Config) string {
 func message(role string, parts []any) []any {
 	return []any{map[string]any{"role": role, "parts": parts}}
 }
-func textParts(s string) []any      { return []any{map[string]any{"type": "text", "content": s}} }
-func blocks(m map[string]any) []any { b, _ := object(m["message"])["content"].([]any); return b }
-func realUser(m map[string]any) bool {
-	if kind := str(object(m["origin"])["kind"]); kind != "" && kind != "human" {
-		return false
+func textParts(s string) []any { return []any{map[string]any{"type": "text", "content": s}} }
+
+// The desktop Hook transcript represents plain messages as strings or text blocks.
+func blocks(row map[string]any) []any {
+	switch content := object(row["message"])["content"].(type) {
+	case []any:
+		return content
+	case string:
+		return []any{map[string]any{"type": "text", "text": content}}
+	default:
+		return nil
 	}
-	return str(m["type"]) == "user" && m["isSidechain"] != true && m["isMeta"] != true && str(object(m["humanInput"])["text"]) != ""
+}
+
+const interruptedForTool = "[Request interrupted by user for tool use]"
+
+var systemReminder = regexp.MustCompile(`(?s)<system-reminder>.*?(?:</system-reminder>|$)`)
+
+func userPrompt(row map[string]any) string {
+	if str(row["type"]) != "user" || row["isSidechain"] == true || row["isMeta"] == true {
+		return ""
+	}
+	if kind := str(object(row["origin"])["kind"]); kind != "" && kind != "human" {
+		return ""
+	}
+	if text := str(object(row["humanInput"])["text"]); text != "" {
+		return text
+	}
+	if row["toolUseResult"] != nil {
+		return ""
+	}
+	if role := str(object(row["message"])["role"]); role != "" && role != "user" {
+		return ""
+	}
+	var parts []string
+	for _, value := range blocks(row) {
+		block := object(value)
+		switch str(block["type"]) {
+		case "tool_result", "tool_use":
+			return ""
+		case "text":
+			text := strings.TrimSpace(systemReminder.ReplaceAllString(str(block["text"]), ""))
+			switch text {
+			case "", interruptedForTool, "[Request interrupted by user]":
+				continue
+			}
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // Read only explicit human turns; system reminders, attachments and token anchors are not inputs.
@@ -117,6 +161,7 @@ func read(in HookInput, c config.Config, events []HookInput, observation *UsageO
 	partial := false
 	seen := map[string]int{}
 	turnStart := 0
+	var starts []int
 	for scan.Scan() {
 		if strings.TrimSpace(scan.Text()) == "" {
 			continue
@@ -158,19 +203,14 @@ func read(in HookInput, c config.Config, events []HookInput, observation *UsageO
 			}
 			seen[id] = len(rows)
 		}
-		if realUser(r) {
+		if userPrompt(r) != "" {
 			turnStart = len(rows)
+			starts = append(starts, turnStart)
 		}
 		rows = append(rows, r)
 	}
 	if e = scan.Err(); e != nil {
 		return nil, true, e
-	}
-	starts := []int{}
-	for i, r := range rows {
-		if realUser(r) {
-			starts = append(starts, i)
-		}
 	}
 	events = append(append([]HookInput{}, events...), in)
 	sort.SliceStable(events, func(i, j int) bool { return events[i].ObservedAt < events[j].ObservedAt })
@@ -264,7 +304,7 @@ func cancellationTime(rows []map[string]any) int64 {
 		if structured > 0 && str(r["type"]) == "user" && r["humanInput"] == nil {
 			for _, v := range blocks(r) {
 				p := object(v)
-				if p["type"] == "text" && p["text"] == "[Request interrupted by user for tool use]" {
+				if p["type"] == "text" && p["text"] == interruptedForTool {
 					return timestamp(r["timestamp"])
 				}
 			}
@@ -278,7 +318,7 @@ func build(rows []map[string]any, in HookInput, c config.Config, events []HookIn
 	if id == "" {
 		id = str(first["uuid"])
 	}
-	prompt := str(object(first["humanInput"])["text"])
+	prompt := userPrompt(first)
 	start := timestamp(first["timestamp"])
 	t := model.Turn{SessionID: in.SessionID, TurnID: id, AgentRuntime: "qwenwork-cn", AgentName: "QwenWork CN", AgentVersion: str(first["version"]), StartUnixNano: start, EndUnixNano: start + 1, FinalStatus: model.FinalStatusUnset, Resource: c.ResourceAttributes, ExtraAttributes: map[string]any{"gen_ai.turn.id": id}, InputLength: len([]rune(prompt)), InputPreview: preview(prompt, c), InputMessages: capture(message("user", textParts(prompt)), c)}
 	conv := message("user", textParts(prompt))

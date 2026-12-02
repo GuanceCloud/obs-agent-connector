@@ -136,9 +136,15 @@ root lookup and name-only metadata lookup remain unverified and are not scanned.
 - Hook callbacks fail open and journal metadata; they never persist Hook prompt,
   response, tool arguments or error text. Background replay reads the transcript
   supplied by the Hook. Stop, SessionEnd and the next UserPromptSubmit trigger replay.
-- Explicit `humanInput.text` records define user turns. `requestSetId` (or UUID)
-  identifies a turn; Stop's `parent_request_set_id` identifies its completed request.
-  Tool result user records and synthetic interruption messages are not new turns.
+- User turns prefer `humanInput.text` and fall back to plain strings or text
+  blocks in `message.content`. Assistant content accepts both shapes. Tool results,
+  system reminders, sidechain records and synthetic interruptions are excluded
+  from user inputs. `requestSetId` (or UUID) identifies a turn, and Stop matches
+  `parent_request_set_id` when present or the turn's timestamp window otherwise.
+- The local Flash CLI path in desktop 2.3.4 on macOS arm64 emits a JSONL transcript
+  under `~/.qwenworkcn/logs/hooks/` when command Hooks are registered. A native
+  prompt and reply were observed as strings, with no `humanInput.text` and no
+  request-set IDs on the corresponding prompt and Stop Hooks.
 - Separate thinking/text/tool records may share `message.id`. They form one
   LLM call, with duplicate record UUIDs and repeated content blocks ignored.
   LLM start times are inferred from transcript boundaries; no TTFT is estimated.
