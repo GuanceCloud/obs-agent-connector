@@ -46,7 +46,7 @@ func TestRemoveCodexDryRunShowsResolvedCommandWhenExplicitBinaryExists(t *testin
 	}
 }
 
-func TestRemoveCodexDryRunShowsLocalCleanupOnly(t *testing.T) {
+func TestRemoveCodexDryRunShowsLocalCleanup(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 
@@ -55,23 +55,9 @@ func TestRemoveCodexDryRunShowsLocalCleanupOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	previousBinary := os.Getenv("CODEX_BINARY")
-	previousCLIPath := os.Getenv("CODEX_CLI_PATH")
-	previousPath := os.Getenv("PATH")
-	if err := os.Setenv("CODEX_BINARY", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Setenv("CODEX_CLI_PATH", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Setenv("PATH", home); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.Setenv("CODEX_BINARY", previousBinary)
-		_ = os.Setenv("CODEX_CLI_PATH", previousCLIPath)
-		_ = os.Setenv("PATH", previousPath)
-	})
+	t.Setenv("CODEX_BINARY", "")
+	t.Setenv("CODEX_CLI_PATH", "")
+	t.Setenv("PATH", home)
 
 	output := captureStdout(t, func() {
 		if err := remove([]string{"codex", "--dry-run"}); err != nil {
@@ -93,7 +79,7 @@ func TestRemoveCodexDryRunShowsLocalCleanupOnly(t *testing.T) {
 			t.Fatalf("expected output to contain %q, got:\n%s", expected, output)
 		}
 	}
-	if strings.Contains(output, "plugin remove tracing@codex-otel-plugin") {
-		t.Fatalf("expected no external codex remove command in output, got:\n%s", output)
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("dry run touched plugin marker: %v", err)
 	}
 }

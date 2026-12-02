@@ -25,10 +25,10 @@ func resolveCodexRemove(p Definition) Definition {
 }
 
 func resolveCodexCommandPath() (string, bool) {
-	return resolveCodexCommandPathForOS(runtime.GOOS)
+	return resolveCodexCommandPathForOS(runtime.GOOS, "/Applications")
 }
 
-func resolveCodexCommandPathForOS(goos string) (string, bool) {
+func resolveCodexCommandPathForOS(goos, applicationsDir string) (string, bool) {
 	candidates := []string{
 		strings.TrimSpace(os.Getenv("CODEX_BINARY")),
 		strings.TrimSpace(os.Getenv("CODEX_CLI_PATH")),
@@ -37,13 +37,18 @@ func resolveCodexCommandPathForOS(goos string) (string, bool) {
 	if goos == "windows" {
 		candidates = append(candidates, windowsCodexCandidates()...)
 	} else {
+		home, _ := os.UserHomeDir()
+		if goos == "darwin" {
+			candidates = append(candidates, macOSCodexCandidates(applicationsDir)...)
+			if home != "" {
+				candidates = append(candidates, macOSCodexCandidates(filepath.Join(home, "Applications"))...)
+			}
+		}
 		candidates = append(candidates,
-			"/Applications/ChatGPT.app/Contents/Resources/codex",
-			"/Applications/Codex.app/Contents/Resources/codex",
 			"/opt/homebrew/bin/codex",
 			"/usr/local/bin/codex",
 		)
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home != "" {
 			candidates = append(candidates,
 				filepath.Join(home, ".local", "bin", "codex"),
 				filepath.Join(home, "bin", "codex"),
@@ -71,11 +76,23 @@ func resolveCodexCommandPathForOS(goos string) (string, bool) {
 		}
 		seen[candidate] = struct{}{}
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			if goos == "darwin" && (!info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0) {
+				continue
+			}
 			return candidate, true
 		}
 	}
 
 	return "", false
+}
+
+func macOSCodexCandidates(applicationsDir string) []string {
+	chatGPTResources := filepath.Join(applicationsDir, "ChatGPT.app", "Contents", "Resources")
+	return []string{
+		filepath.Join(chatGPTResources, "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+		filepath.Join(chatGPTResources, "codex"),
+		filepath.Join(applicationsDir, "Codex.app", "Contents", "Resources", "codex"),
+	}
 }
 
 func windowsCodexCandidates() []string {

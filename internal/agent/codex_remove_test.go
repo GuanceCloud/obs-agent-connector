@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,60 @@ func TestResolveCodexPathsUsesCODEXHOME(t *testing.T) {
 	}
 }
 
+func TestResolveCodexCommandPathForMacOSUsesAppBundleWithoutPATH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file modes cannot represent macOS execute permissions")
+	}
+	for _, fixture := range []struct {
+		name          string
+		bundlePath    string
+		userInstall   bool
+		invalidBundle string
+	}{
+		{"ChatGPT", "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", false, ""},
+		{"user Applications", "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", true, ""},
+		{"legacy ChatGPT", "ChatGPT.app/Contents/Resources/codex", false, ""},
+		{"legacy Codex", "Codex.app/Contents/Resources/codex", false, ""},
+		{"unusable bundle", "ChatGPT.app/Contents/Resources/codex", false, "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("PATH", t.TempDir())
+			t.Setenv("CODEX_BINARY", "")
+			t.Setenv("CODEX_CLI_PATH", "")
+
+			systemApplications := t.TempDir()
+			applications := systemApplications
+			if fixture.userInstall {
+				applications = filepath.Join(home, "Applications")
+			}
+			if fixture.invalidBundle != "" {
+				invalid := filepath.Join(applications, filepath.FromSlash(fixture.invalidBundle))
+				if err := os.MkdirAll(filepath.Dir(invalid), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(invalid, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := filepath.Join(applications, filepath.FromSlash(fixture.bundlePath))
+			if err := os.MkdirAll(filepath.Dir(command), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(command, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			got, ok := resolveCodexCommandPathForOS("darwin", systemApplications)
+			if !ok || got != command {
+				t.Fatalf("resolved command = %q (%v), want %q", got, ok, command)
+			}
+		})
+	}
+}
+
 func TestResolveCodexCommandPathForWindowsUsesStandaloneBinary(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
@@ -113,7 +168,7 @@ func TestResolveCodexCommandPathForWindowsUsesStandaloneBinary(t *testing.T) {
 		_ = os.Setenv("CODEX_CLI_PATH", previousCLIPath)
 	})
 
-	got, ok := resolveCodexCommandPathForOS("windows")
+	got, ok := resolveCodexCommandPathForOS("windows", "")
 	if !ok {
 		t.Fatal("expected windows codex command")
 	}
@@ -166,7 +221,7 @@ func TestResolveCodexCommandPathForWindowsUsesNPMVendorBinary(t *testing.T) {
 		_ = os.Setenv("CODEX_CLI_PATH", previousCLIPath)
 	})
 
-	got, ok := resolveCodexCommandPathForOS("windows")
+	got, ok := resolveCodexCommandPathForOS("windows", "")
 	if !ok {
 		t.Fatal("expected windows codex command")
 	}

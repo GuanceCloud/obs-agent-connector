@@ -9,6 +9,7 @@ type SessionMeta struct {
 	BaseInstructions string
 	CreatedAt        string
 	Channel          string
+	Surface          string
 }
 
 type AssistantMessage struct {
