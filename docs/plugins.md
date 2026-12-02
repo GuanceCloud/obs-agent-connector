@@ -15,7 +15,7 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `cursor` | Cursor with automatic `~/.cursor` or Cursor CLI-family detection, preferring `cursor-agent` | Current connector | `~/.obs-agent-connector/cursor/gtrace.json` | Managed Hooks in `~/.cursor/hooks.json` |
 | `dcode` | Deep Agents Code with Hooks v2 (`dcode` 0.1.46 or later); normal `Stop` plus failed `SessionEnd` terminal telemetry | Current connector | `~/.obs-agent-connector/dcode/gtrace.json` | Managed Hooks in `~/.deepagents/hooks.json` |
 | `grok` | Grok Build CLI 1.0.5+ TUI/headless | Current connector | `~/.obs-agent-connector/grok/gtrace.json` | Managed global Hook in `~/.grok/hooks/obs-agent-connector.json` |
-| `kiro` | Kiro CLI V3 interactive TTY (`kiro-cli chat --v3`); default V2 and non-interactive modes are unsupported | Current connector | `~/.obs-agent-connector/kiro/gtrace.json` | Managed V3 global Hooks in `~/.kiro/hooks/obs-agent-connector.json` |
+| `kiro` | Kiro CLI V3 interactive TTY (`kiro-cli chat --v3`) and Kiro IDE workspaces with connector Hooks | Current connector | `~/.obs-agent-connector/kiro/gtrace.json` | Managed V3 global Hooks in `~/.kiro/hooks/obs-agent-connector.json` |
 | `omp` | Oh My Pi 18.1.15+ | Current connector | `~/.obs-agent-connector/omp/gtrace.json` | `~/.omp/agent/extensions/obs-agent-connector.js` |
 | `pi` | Pi Coding Agent 0.85.1+ | Current connector | `~/.obs-agent-connector/pi/gtrace.json` | Managed extension registered in `~/.pi/agent/settings.json` |
 | `dsh` | DeepSeek Harness | Unix: `https://static.guance.com/agent_plugins/dsh-otel-plugin/install.sh` Windows: `https://static.guance.com/agent_plugins/dsh-otel-plugin/install-release.ps1` | `$DSH_HOME/gtrace.json` (default `~/.dsh/gtrace.json`) | `$DSH_HOME/profiles/<profile>/node_modules/dsh-otel-plugin` |
@@ -26,6 +26,14 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `qoder` | Qoder with automatic CN/global detection | Unix: `https://static.guance.com/agent_plugins/qoder-otel-plugin/qoder-otel-plugin.tar.gz`  Windows: `https://static.guance.com/agent_plugins/qoder-otel-plugin/install-release.ps1` | `~/.qoder/gtrace.json` or `~/.qoder-cn/gtrace.json` | `~/.qoder/plugins/cache/qoder-marketplace/qoder-otel-plugin` or `~/.qoder-cn/plugins/cache/qoder-marketplace/qoder-otel-plugin` |
 | `workbuddy` | WorkBuddy with automatic profile-directory detection | Built into `obs-agent-connector` | `~/.obs-agent-connector/workbuddy/gtrace.json` (legacy profile config remains readable) | `<profile>/settings.json` managed Hooks |
 | `qwenwork-cn` | QwenWork CN domestic desktop on macOS, Linux and Windows; Windows AMD64 user smoke test passed, Linux/Windows ARM64 runtime unverified; [local Hook contract](product-research/qwenwork-cn.md) | Built into `obs-agent-connector` | `~/.obs-agent-connector/qwenwork-cn/gtrace.json` | `~/.qwenworkcn/settings.json` managed Hooks |
+
+## Kiro telemetry
+
+The Kiro installer writes a global Hook file for CLI V3. For IDE workspaces, configure the connector's command Hooks under the workspace's `.kiro/hooks/` directory. The Hooks must pass the local session ID to the connector. See [Kiro Hook configuration](https://kiro.dev/docs/hooks/).
+
+Prompt Submit starts a background worker for the submitted turn. The worker checks the matching session's `messages.jsonl` for up to 30 minutes. An explicit `turn_end` closes the turn, including when Cancel prevents Stop from firing. Stop and recovery share the same upload state, so each turn is reported once. Legacy CLI V3 journals continue to use Stop.
+
+An explicit credit summary is reported as `gen_ai.usage.credit` on `invoke_agent`. Empty summaries leave Credits unknown and omit the attribute.
 
 ## Claude Desktop
 
