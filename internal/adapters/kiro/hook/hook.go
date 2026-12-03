@@ -29,12 +29,19 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
 
+const (
+	stopWait     = 2 * time.Second
+	recoveryWait = 30 * time.Minute
+	queueLockTTL = 2 * time.Minute
+)
+
 type queuedTurn struct {
 	SessionID         string                   `json:"session_id"`
 	Cwd               string                   `json:"cwd"`
 	AssistantResponse string                   `json:"assistant_response,omitempty"`
 	AgentVersion      string                   `json:"agent_version,omitempty"`
 	Events            []kiroparse.JournalEvent `json:"events,omitempty"`
+	PromptNano        int64                    `json:"prompt_unix_nano,omitempty"`
 	Turn              *model.Turn              `json:"turn,omitempty"`
 }
 
@@ -70,18 +77,13 @@ func RunCLI(args []string) int {
 		}
 	}
 	event := firstNonEmpty(args[0], stringValue(payload, "hook_event_name", "hookEventName"))
-	if err := RecordEvent(event, payload, cfg); err != nil {
+	if _, err := recordHook(event, payload, cfg); err != nil {
 		appendLog(cfg, "hook failed", map[string]any{"event": event, "error": err.Error()})
 		return 0
 	}
 	executable, err := os.Executable()
 	if err == nil {
-		if strings.EqualFold(event, "Stop") {
-			_, err = enqueueStop(payload, cfg)
-		}
-		if err == nil {
-			err = startPendingWorkers(executable, cfg)
-		}
+		err = startPendingWorkers(executable, cfg)
 	}
 	if err != nil {
 		appendLog(cfg, "worker queue failed", map[string]any{"event": event, "error": err.Error()})
@@ -89,74 +91,66 @@ func RunCLI(args []string) int {
 	return 0
 }
 
-func RecordEvent(event string, payload map[string]any, cfg kiroconfig.Config) error {
+func recordHook(event string, payload map[string]any, cfg kiroconfig.Config) (string, error) {
 	if !cfg.Enabled {
-		return nil
+		return "", nil
 	}
 	event = firstNonEmpty(event, stringValue(payload, "hook_event_name", "hookEventName"))
 	if event == "" {
-		return errors.New("Kiro Hook event is required")
+		return "", errors.New("Kiro Hook event is required")
 	}
 	sessionID := stringValue(payload, "session_id", "sessionId")
 	if sessionID == "" {
-		return errors.New("Kiro Hook payload is missing session_id")
+		return "", errors.New("Kiro Hook payload is missing session_id")
 	}
 	journal := journalPath(cfg.StateDir, sessionID)
 	lock, err := acquireLock(journal + ".lock")
 	if err != nil {
-		return err
-	}
-	defer releaseLock(lock)
-	if strings.EqualFold(event, "UserPromptSubmit") {
-		if err := os.MkdirAll(filepath.Dir(journal), 0o700); err != nil {
-			return err
-		}
-		if err := os.WriteFile(journal, nil, 0o600); err != nil {
-			return err
-		}
-	}
-	stored := kiroparse.JournalEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg)}
-	if err := appendJournal(journal, stored); err != nil {
-		return err
-	}
-	appendLog(cfg, hooklog.HookInvoked, map[string]any{"event": event, "session_id_hash": shortHash(sessionID)})
-	return nil
-}
-
-func enqueueStop(payload map[string]any, cfg kiroconfig.Config) (string, error) {
-	storedPayload := payloadForStorage(payload, cfg)
-	sessionID := stringValue(storedPayload, "session_id", "sessionId")
-	if sessionID == "" {
-		return "", errors.New("Kiro Stop payload is missing session_id")
-	}
-	events, err := readJournal(journalPath(cfg.StateDir, sessionID))
-	if err != nil {
 		return "", err
 	}
-	queueDir := filepath.Join(cfg.StateDir, "queue")
+	defer releaseLock(lock)
+	stored := kiroparse.JournalEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg)}
+	isPrompt := strings.EqualFold(event, "UserPromptSubmit")
+	if isPrompt {
+		if err := resetJournal(journal, stored); err != nil {
+			return "", err
+		}
+	} else if err := appendJournal(journal, stored); err != nil {
+		return "", err
+	}
+	appendLog(cfg, hooklog.HookInvoked, map[string]any{"event": event, "session_id_hash": shortHash(sessionID)})
+	queued := queuedTurn{
+		SessionID: sessionID, Cwd: stringValue(stored.Payload, "cwd"),
+		AgentVersion: stringValue(stored.Payload, "version", "kiro_version"),
+	}
+	switch {
+	case isPrompt:
+		queued.PromptNano = stored.RecordedNano
+		queued.Events = []kiroparse.JournalEvent{stored}
+	case strings.EqualFold(event, "Stop"):
+		events, err := readJournal(journal)
+		if err != nil {
+			return "", err
+		}
+		queued.Events = events[latestPromptIndex(events):]
+		queued.AssistantResponse = stringValue(stored.Payload, "assistant_response", "assistantResponse")
+	default:
+		return "", nil
+	}
+	return enqueueTurn(cfg.StateDir, queued)
+}
+
+func enqueueTurn(stateDir string, queued queuedTurn) (string, error) {
+	queueDir := filepath.Join(stateDir, "queue")
 	if err := os.MkdirAll(queueDir, 0o700); err != nil {
 		return "", err
 	}
-	file, err := os.CreateTemp(queueDir, "turn-*.json")
+	file, err := os.CreateTemp(queueDir, ".queue-*")
 	if err != nil {
 		return "", err
 	}
 	path := file.Name()
-	remove := true
-	defer func() {
-		if remove {
-			_ = os.Remove(path)
-		}
-	}()
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		return "", err
-	}
-	queued := queuedTurn{
-		SessionID: sessionID, Cwd: stringValue(storedPayload, "cwd"), Events: events,
-		AssistantResponse: stringValue(storedPayload, "assistant_response", "assistantResponse"),
-		AgentVersion:      stringValue(storedPayload, "version", "kiro_version"),
-	}
+	defer os.Remove(path)
 	if err := json.NewEncoder(file).Encode(queued); err != nil {
 		_ = file.Close()
 		return "", err
@@ -164,8 +158,8 @@ func enqueueStop(payload map[string]any, cfg kiroconfig.Config) (string, error) 
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	remove = false
-	return path, nil
+	destination := filepath.Join(queueDir, "turn-"+strings.TrimPrefix(filepath.Base(path), ".queue-")+".json")
+	return destination, os.Rename(path, destination)
 }
 
 func startPendingWorkers(executable string, cfg kiroconfig.Config) error {
@@ -187,10 +181,11 @@ func startPendingWorkers(executable string, cfg kiroconfig.Config) error {
 			continue
 		}
 		path := filepath.Join(queueDir, entry.Name())
-		if activeLock(path+".lock", 2*time.Minute) {
+		if activeLock(path+".lock", queueLockTTL) {
 			continue
 		}
 		command := exec.Command(executable, "hook", "kiro", "worker", path)
+		command.SysProcAttr = workerProcessAttributes()
 		command.Stdin, command.Stdout, command.Stderr = devNull, devNull, devNull
 		if err := command.Start(); err != nil {
 			return err
@@ -218,7 +213,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 		return os.Remove(queuePath)
 	}
 	if queued.Turn == nil {
-		turn, ok, err := waitForTurn(queued, cfg, options.SkipWait)
+		turn, ok, err := waitForTurn(queued, cfg, options, lock.Name())
 		if err != nil {
 			return err
 		}
@@ -232,40 +227,92 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 			return err
 		}
 	}
+	if options.Config == nil && !kiroconfig.Resolve(kiroconfig.ResolveOptions{Cwd: queued.Cwd}).Enabled {
+		return os.Remove(queuePath)
+	}
 	if err := exportTurn(cfg, *queued.Turn, options.HTTPClient); err != nil {
 		return err
 	}
 	if err := os.Remove(queuePath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	appendLog(cfg, "turn uploaded", map[string]any{"session_id_hash": shortHash(queued.Turn.SessionID), "turn_id_hash": shortHash(queued.Turn.TurnID)})
 	return nil
 }
 
-func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, skipWait bool) (model.Turn, bool, error) {
-	deadline := time.Now().Add(2 * time.Second)
-	var lastErr error
+func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, run RunOptions, lockPath string) (model.Turn, bool, error) {
+	deadline := time.Now().Add(stopWait)
+	interval := 125 * time.Millisecond
+	readTurn := kiroparse.ReadLatestTurn
+	if queued.PromptNano > 0 {
+		deadline = time.Unix(0, queued.PromptNano).Add(recoveryWait)
+		interval = time.Second
+		readTurn = kiroparse.ReadModernTurn
+	}
+	refreshAt := time.Now().Add(queueLockTTL / 2)
+	parseOptions := kiroparse.Options{
+		SessionDir: cfg.SessionDir, SessionID: queued.SessionID, Cwd: queued.Cwd,
+		AssistantResponse: queued.AssistantResponse, AgentVersion: queued.AgentVersion,
+		CaptureContent: cfg.CaptureContent, MaxChars: cfg.MaxChars,
+		ResourceAttributes: cfg.ResourceAttributes, Events: queued.Events,
+	}
 	for {
-		turn, ok, err := kiroparse.ReadLatestTurn(kiroparse.Options{
-			SessionDir: cfg.SessionDir, SessionID: queued.SessionID, Cwd: queued.Cwd,
-			AssistantResponse: queued.AssistantResponse, AgentVersion: queued.AgentVersion,
-			CaptureContent: cfg.CaptureContent, MaxChars: cfg.MaxChars,
-			ResourceAttributes: cfg.ResourceAttributes, Events: queued.Events,
-		})
-		if err == nil && ok {
-			return turn, true, nil
-		}
-		if err != nil {
-			lastErr = err
-		}
-		if skipWait || time.Now().After(deadline) {
-			if lastErr != nil {
-				return model.Turn{}, false, lastErr
+		now := time.Now()
+		stopped := false
+		if queued.PromptNano > 0 {
+			if now.After(refreshAt) {
+				if err := os.Chtimes(lockPath, now, now); err != nil {
+					return model.Turn{}, false, err
+				}
+				refreshAt = now.Add(queueLockTTL / 2)
 			}
+			stopped = updateRecoveryEvents(&parseOptions, cfg.StateDir, queued.PromptNano)
+			if parseOptions.BeforePromptNano > 0 {
+				grace := time.Unix(0, parseOptions.BeforePromptNano).Add(stopWait)
+				if grace.Before(deadline) {
+					deadline = grace
+				}
+			}
+		}
+		turn, ok, err := readTurn(parseOptions)
+		if errors.Is(err, kiroparse.ErrLegacySession) {
 			return model.Turn{}, false, nil
 		}
-		time.Sleep(125 * time.Millisecond)
+		if err == nil && ok {
+			// Let Stop supply the final response and tool data when it is available.
+			if queued.PromptNano == 0 || stopped || turn.FinalStatus == model.FinalStatusCancelled || run.SkipWait ||
+				now.Sub(time.Unix(0, turn.EndUnixNano)) >= stopWait {
+				return turn, true, nil
+			}
+		}
+		if run.SkipWait || now.After(deadline) {
+			return model.Turn{}, false, err
+		}
+		time.Sleep(interval)
 	}
+}
+
+func updateRecoveryEvents(options *kiroparse.Options, stateDir string, promptNano int64) bool {
+	events, err := readJournal(journalPath(stateDir, options.SessionID))
+	if err != nil {
+		return false
+	}
+	stopped := false
+	for _, event := range events {
+		if strings.EqualFold(event.Event, "UserPromptSubmit") && event.RecordedNano > promptNano {
+			options.BeforePromptNano = event.RecordedNano
+			break
+		}
+	}
+	if active := events[latestPromptIndex(events):]; len(active) > 0 && active[0].RecordedNano == promptNano {
+		options.Events = active
+		for _, event := range active {
+			if strings.EqualFold(event.Event, "Stop") {
+				options.AssistantResponse = stringValue(event.Payload, "assistant_response", "assistantResponse")
+				stopped = true
+			}
+		}
+	}
+	return stopped
 }
 
 func exportTurn(cfg kiroconfig.Config, turn model.Turn, httpClient *http.Client) error {
@@ -275,11 +322,14 @@ func exportTurn(cfg kiroconfig.Config, turn model.Turn, httpClient *http.Client)
 	}
 	manager := state.Manager{Root: filepath.Join(cfg.StateDir, "uploads"), StaleAfter: 10 * time.Minute}
 	claim, err := manager.Claim(turn.SessionID, turn.TurnID, fingerprint(turn))
-	if errors.Is(err, state.ErrAlreadyCompleted) || (err == nil && claim == nil) {
+	if errors.Is(err, state.ErrAlreadyCompleted) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("claim Kiro turn: %w", err)
+	}
+	if claim == nil {
+		return errors.New("Kiro turn upload is already in progress")
 	}
 	completed := false
 	defer func() {
@@ -287,6 +337,10 @@ func exportTurn(cfg kiroconfig.Config, turn model.Turn, httpClient *http.Client)
 			_ = claim.Release()
 		}
 	}()
+	// A concurrent worker can complete between Claim's initial check and lock acquisition.
+	if done, err := manager.Completed(turn.SessionID, turn.TurnID); err != nil || done {
+		return err
+	}
 	uploader := transport.Client{Config: cfg.Transport, HTTPClient: httpClient}
 	if !claim.SignalWasUploaded("traces") {
 		payload := proto.EncodeExportTraceServiceRequest(otlp.SpansToProtoRequest(spans))
@@ -320,6 +374,7 @@ func exportTurn(cfg kiroconfig.Config, turn model.Turn, httpClient *http.Client)
 		return err
 	}
 	completed = true
+	appendLog(cfg, "turn uploaded", map[string]any{"session_id_hash": shortHash(turn.SessionID), "turn_id_hash": shortHash(turn.TurnID)})
 	return nil
 }
 
@@ -387,6 +442,46 @@ func readJournal(path string) ([]kiroparse.JournalEvent, error) {
 	return events, scanner.Err()
 }
 
+func latestPromptIndex(events []kiroparse.JournalEvent) int {
+	for index := len(events) - 1; index >= 0; index-- {
+		if strings.EqualFold(events[index].Event, "UserPromptSubmit") {
+			return index
+		}
+	}
+	return 0
+}
+
+func resetJournal(path string, prompt kiroparse.JournalEvent) error {
+	events, err := readJournal(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(path), ".journal-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	encoder := json.NewEncoder(file)
+	cutoff := prompt.RecordedNano - int64(recoveryWait)
+	for _, event := range events {
+		if strings.EqualFold(event.Event, "UserPromptSubmit") && event.RecordedNano >= cutoff {
+			// Keep only the timing boundary for pending workers from earlier prompts.
+			event.Payload = nil
+			if err := encoder.Encode(event); err != nil {
+				return err
+			}
+		}
+	}
+	if err := encoder.Encode(prompt); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
 func journalPath(stateDir, sessionID string) string {
 	return filepath.Join(stateDir, "journal", derivedID("kiro", sessionID)+".jsonl")
 }
@@ -425,7 +520,7 @@ func acquireLock(path string) (*os.File, error) {
 			_, _ = fmt.Fprintf(file, "%d\n", os.Getpid())
 			return file, nil
 		}
-		if errors.Is(err, os.ErrExist) && !activeLock(path, 2*time.Minute) {
+		if errors.Is(err, os.ErrExist) && !activeLock(path, queueLockTTL) {
 			continue
 		}
 		if !errors.Is(err, os.ErrExist) || time.Now().After(deadline) {

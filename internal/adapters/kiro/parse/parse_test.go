@@ -201,6 +201,7 @@ func TestReadLatestTurnBuildsModernKiroTurn(t *testing.T) {
 
 func TestNormalizeModernExportsSingleRequestCreditOnInvokeAgent(t *testing.T) {
 	start := time.Date(2026, time.August, 25, 4, 28, 11, 0, time.UTC).UnixNano()
+	usage := 0.07633302935323384
 	turn := normalizeModern(modernSession{
 		ID:       "sess-credit",
 		Metadata: map[string]any{"modelId": "auto"},
@@ -209,7 +210,7 @@ func TestNormalizeModernExportsSingleRequestCreditOnInvokeAgent(t *testing.T) {
 		ExecutionID: "execution-credit",
 		StartNano:   start,
 		EndNano:     start + int64(5*time.Second),
-		Credit:      0.07633302935323384,
+		Credit:      &usage,
 		StopReason:  "end_turn",
 		UsageStatus: "success",
 		Terminal:    true,
@@ -245,8 +246,12 @@ func TestModernCreditUsageRequiresExplicitCreditUnit(t *testing.T) {
 		map[string]any{"usage": 4.0, "unit": "request"},
 		map[string]any{"usage": -1.0, "unit": "credit"},
 	})
-	if usage != 0 {
+	if usage != nil {
 		t.Fatalf("non-credit summaries must be ignored, got %v", usage)
+	}
+	usage = modernCreditUsage([]any{map[string]any{"usage": 0.0, "unit": "credit"}})
+	if usage == nil || *usage != 0 {
+		t.Fatalf("explicit zero must be known, got %v", usage)
 	}
 }
 
@@ -257,7 +262,7 @@ func TestReadLatestTurnAcceptsModernCancelledTurnWithoutAssistant(t *testing.T) 
 	writeModernSession(t, sessionRoot, "workspace-hash", sessionID, "auto", []map[string]any{
 		modernRecord("user", start, map[string]any{"type": "user", "content": "cancel this synthetic task"}),
 		modernRecord("start", start.Add(time.Second), map[string]any{"type": "turn_start", "executionId": "execution-cancelled"}),
-		modernRecord("usage", start.Add(2*time.Second), map[string]any{"type": "usage_summary", "executionId": "execution-cancelled", "status": "aborted", "requestIds": []any{"request-cancelled"}}),
+		modernRecord("usage", start.Add(2*time.Second), map[string]any{"type": "usage_summary", "executionId": "execution-cancelled", "status": "aborted", "requestIds": []any{"request-cancelled"}, "promptTurnSummaries": []any{}}),
 		modernRecord("end", start.Add(3*time.Second), map[string]any{"type": "turn_end", "executionId": "execution-cancelled", "stopReason": "cancelled"}),
 	})
 	turn, ok, err := ReadLatestTurn(Options{SessionDir: sessionRoot, SessionID: sessionID, CaptureContent: "preview", MaxChars: 20_000})
@@ -266,6 +271,13 @@ func TestReadLatestTurnAcceptsModernCancelledTurnWithoutAssistant(t *testing.T) 
 	}
 	if turn.FinalStatus != model.FinalStatusCancelled || len(turn.LLMCalls) != 1 || len(turn.AssistantOutputs) != 0 {
 		t.Fatalf("unexpected cancelled turn: %#v", turn)
+	}
+	if turn.CreditUsageKnown {
+		t.Fatal("empty credit summaries must remain unknown")
+	}
+	root := (semantic.Builder{ScopeVersion: "test"}).Build(turn)[0]
+	if _, ok := root.Attributes["gen_ai.usage.credit"]; ok {
+		t.Fatal("cancelled turn with unknown usage exported a credit value")
 	}
 }
 

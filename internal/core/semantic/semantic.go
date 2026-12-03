@@ -70,7 +70,9 @@ func (b Builder) Build(turn model.Turn) []model.Span {
 	mergeAttrs(rootAttrs, turn.ExtraAttributes)
 	RemoveRootUsageAttrs(rootAttrs)
 	addGTraceObservation(rootAttrs, "agent")
-	setAttr(rootAttrs, "gen_ai.usage.credit", positiveFloat(turn.CreditUsage))
+	if turn.CreditUsageKnown || turn.CreditUsage > 0 {
+		setAttr(rootAttrs, "gen_ai.usage.credit", turn.CreditUsage)
+	}
 
 	spans := []model.Span{makeSpan(
 		traceID, rootID, parentID, "invoke_agent", start, end,

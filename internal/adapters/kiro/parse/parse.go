@@ -34,6 +34,7 @@ type Options struct {
 	MaxChars           int
 	ResourceAttributes map[string]any
 	Events             []JournalEvent
+	BeforePromptNano   int64
 }
 
 type rawTool struct {
@@ -59,6 +60,23 @@ type sessionCandidate struct {
 	ID        string
 	JSONLPath string
 	Updated   int64
+}
+
+var ErrLegacySession = errors.New("Kiro session uses the legacy journal")
+
+// ReadModernTurn replays an exact modern session without using legacy Stop fallbacks.
+func ReadModernTurn(options Options) (model.Turn, bool, error) {
+	session, found, err := findModernSession(options.SessionDir, options.SessionID)
+	if err != nil {
+		return model.Turn{}, false, err
+	}
+	if found {
+		return readModernTurn(session, options)
+	}
+	if _, err := findSession(options.SessionDir, options.SessionID); err == nil {
+		return model.Turn{}, false, ErrLegacySession
+	}
+	return model.Turn{}, false, nil
 }
 
 func ReadLatestTurn(options Options) (model.Turn, bool, error) {
