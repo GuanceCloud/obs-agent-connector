@@ -109,6 +109,13 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 			printSingleDetail("Note", "Restart CodeBuddy if the reconciled Hook is not picked up automatically.")
 		}
 	case "codex":
+		// A direct update can reach reconciliation with the default command.
+		if noConfig && p.AgentCommand == "codex" && p.ResolveInstall != nil {
+			p, err = p.ResolveInstall(p)
+			if err != nil {
+				return err
+			}
+		}
 		hooksFile := agent.ExpandHome(p.BuiltinHookFile)
 		result, installErr := installCodexAdapter(telemetryinstall.CodexOptions{
 			SourceExecutable:      executable,
