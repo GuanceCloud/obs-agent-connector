@@ -116,11 +116,103 @@ func TestResolveCodexCommandPathForMacOSUsesAppBundleWithoutPATH(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, ok := resolveCodexCommandPathForOS("darwin", systemApplications)
+			got, ok := resolveCodexCommandPathForOS("darwin", systemApplications, nil)
 			if !ok || got != command {
 				t.Fatalf("resolved command = %q (%v), want %q", got, ok, command)
 			}
 		})
+	}
+}
+
+func TestResolveCodexCommandPathForLinuxUsesDesktopBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file modes cannot represent Linux execute permissions")
+	}
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CODEX_BINARY", "")
+	t.Setenv("CODEX_CLI_PATH", "")
+	desktopDir := t.TempDir()
+	bundled := filepath.Join(desktopDir, "chatgpt", "resources", "codex")
+	writeCodexCommandFixture(t, bundled, 0o755)
+
+	got, ok := resolveCodexCommandPathForOS("linux", desktopDir, nil)
+	if !ok || got != bundled {
+		t.Fatalf("resolved command = %q (%v), want desktop binary %q", got, ok, bundled)
+	}
+
+	override := filepath.Join(t.TempDir(), "custom codex")
+	writeCodexCommandFixture(t, override, 0o755)
+	t.Setenv("CODEX_BINARY", override)
+	got, ok = resolveCodexCommandPathForOS("linux", desktopDir, nil)
+	if !ok || got != override {
+		t.Fatalf("resolved command = %q (%v), want override %q", got, ok, override)
+	}
+}
+
+func TestResolveCodexCommandPathForLinuxSkipsNonExecutableDesktopBinary(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows file modes cannot represent Linux execute permissions")
+	}
+	cliDir := t.TempDir()
+	writeCodexCommandFixture(t, filepath.Join(cliDir, "codex"), 0o755)
+	t.Setenv("PATH", cliDir)
+	t.Setenv("CODEX_BINARY", "")
+	t.Setenv("CODEX_CLI_PATH", "")
+	desktopDir := t.TempDir()
+	want, ok := resolveCodexCommandPathForOS("linux", desktopDir, nil)
+	if !ok {
+		t.Fatal("expected to resolve a CLI fallback without a desktop binary")
+	}
+
+	writeCodexCommandFixture(t, filepath.Join(desktopDir, "chatgpt", "resources", "codex"), 0o644)
+	got, ok := resolveCodexCommandPathForOS("linux", desktopDir, nil)
+	if !ok || got != want {
+		t.Fatalf("resolved command = %q (%v), want CLI fallback %q", got, ok, want)
+	}
+}
+
+func TestResolveCodexCommandPathForWindowsUsesPackagedBinaryAsFallback(t *testing.T) {
+	dir := t.TempDir()
+	localAppData := filepath.Join(dir, "Local AppData")
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("APPDATA", filepath.Join(dir, "AppData"))
+	t.Setenv("CODEX_HOME", filepath.Join(dir, "Codex home"))
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("CODEX_BINARY", "")
+	t.Setenv("CODEX_CLI_PATH", "")
+
+	missing := filepath.Join(dir, "Launcher only")
+	writeCodexCommandFixture(t, filepath.Join(missing, "app", "Codex.exe"), 0o644)
+	notAFile := filepath.Join(dir, "Unusable package")
+	if err := os.MkdirAll(filepath.Join(notAFile, "app", "resources", "codex.exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	packageRoot := filepath.Join(dir, "Windows Apps", "OpenAI.Codex")
+	bundled := filepath.Join(packageRoot, "app", "resources", "codex.exe")
+	writeCodexCommandFixture(t, bundled, 0o644)
+
+	got, ok := resolveCodexCommandPathForOS("windows", "", func() []string {
+		return []string{"", "relative path", missing, notAFile}
+	})
+	if ok || got != "" {
+		t.Fatalf("resolved %q from unusable package roots", got)
+	}
+
+	got, ok = resolveCodexCommandPathForOS("windows", "", func() []string {
+		return []string{missing, notAFile, packageRoot + "\r"}
+	})
+	if !ok || got != bundled {
+		t.Fatalf("resolved command = %q (%v), want bundled binary %q", got, ok, bundled)
+	}
+
+	local := filepath.Join(localAppData, "OpenAI", "Codex", "bin", "codex.exe")
+	writeCodexCommandFixture(t, local, 0o644)
+	got, ok = resolveCodexCommandPathForOS("windows", "", func() []string {
+		t.Fatal("queried registered packages after finding a local executable")
+		return nil
+	})
+	if !ok || got != local {
+		t.Fatalf("resolved command = %q (%v), want local executable %q", got, ok, local)
 	}
 }
 
@@ -168,7 +260,7 @@ func TestResolveCodexCommandPathForWindowsUsesStandaloneBinary(t *testing.T) {
 		_ = os.Setenv("CODEX_CLI_PATH", previousCLIPath)
 	})
 
-	got, ok := resolveCodexCommandPathForOS("windows", "")
+	got, ok := resolveCodexCommandPathForOS("windows", "", nil)
 	if !ok {
 		t.Fatal("expected windows codex command")
 	}
@@ -221,12 +313,22 @@ func TestResolveCodexCommandPathForWindowsUsesNPMVendorBinary(t *testing.T) {
 		_ = os.Setenv("CODEX_CLI_PATH", previousCLIPath)
 	})
 
-	got, ok := resolveCodexCommandPathForOS("windows", "")
+	got, ok := resolveCodexCommandPathForOS("windows", "", nil)
 	if !ok {
 		t.Fatal("expected windows codex command")
 	}
 	if got != command {
 		t.Fatalf("expected npm vendor command %q, got %q", command, got)
+	}
+}
+
+func writeCodexCommandFixture(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, mode); err != nil {
+		t.Fatal(err)
 	}
 }
 

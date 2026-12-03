@@ -293,6 +293,40 @@ func TestCodexBuiltinInstallUsesResolvedCLIForAutomaticTrust(t *testing.T) {
 	}
 }
 
+func TestCodexUpdateResolvesExecutableOutsidePATHForAutomaticTrust(t *testing.T) {
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("PATH", t.TempDir())
+	command := filepath.Join(t.TempDir(), "codex.exe")
+	if err := os.WriteFile(command, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_BINARY", command)
+	hooksPath := filepath.Join(codexHome, "hooks.json")
+	hooks := `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"obs-agent-connector hook codex"}]}]}}`
+	if err := os.WriteFile(hooksPath, []byte(hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalInstallCodexAdapter := installCodexAdapter
+	var captured telemetryinstall.CodexOptions
+	installCodexAdapter = func(options telemetryinstall.CodexOptions) (telemetryinstall.CodexResult, error) {
+		captured = options
+		return telemetryinstall.CodexResult{}, nil
+	}
+	t.Cleanup(func() { installCodexAdapter = originalInstallCodexAdapter })
+
+	if err := update([]string{"codex", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if captured.CodexCommand != command {
+		t.Fatalf("automatic trust command = %q, want %q", captured.CodexCommand, command)
+	}
+	if captured.SkipTrust || !captured.NoConfig {
+		t.Fatalf("update must attempt automatic trust and preserve configuration: %#v", captured)
+	}
+}
+
 func TestClaudeInstallUsesBuiltin(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

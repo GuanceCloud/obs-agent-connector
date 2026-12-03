@@ -108,9 +108,19 @@ Claude config.
 ## Codex
 
 Run `obs-agent-connector install codex` from the account that uses Codex.
-On macOS, the connector can discover the Codex binary bundled with ChatGPT in
-`/Applications` or `~/Applications`. The installer can use this binary to trust
-the shared `Stop` Hook even when the shell cannot find `codex` on PATH.
+The connector can use the Codex executable from a desktop installation to
+register and trust the shared `Stop` Hook even when the shell cannot find
+`codex` on PATH.
+
+- macOS checks ChatGPT bundles in `/Applications` and `~/Applications`.
+- Windows checks the existing per-user Codex executable locations, then uses
+  `app\resources\codex.exe` from the registered `OpenAI.Codex` package when
+  needed. The official Windows EXE installer registers this package.
+- Linux checks `/usr/lib/chatgpt/resources/codex` for the official desktop
+  packages.
+
+Set `CODEX_BINARY` or `CODEX_CLI_PATH` to the executable's path for another layout.
+Native desktop Hook execution on Windows and Linux still needs client validation.
 
 The Hook collects completed turns from the CLI, desktop Codex, and local
 ChatGPT Work. The `invoke_agent` span adds `codex_surface=cli`, `desktop`, or
