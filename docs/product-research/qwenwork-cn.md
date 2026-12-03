@@ -53,6 +53,10 @@ dotenv source. Such overrides must also enable the flag. The flag is an internal
 SDK capability verified on desktop 1.2.5, not a guarantee for future client versions
 or upstream responses that omit usage.
 
+A Windows 2.1.0 (26111906) upgrade probe produced two assistant records with
+no usage fields while the profile flag was enabled. The effective desktop
+worker environment for that sample remains unverified.
+
 Config, logs and state are owned by the connector under
 `~/.obs-agent-connector/qwenwork-cn/`: `gtrace.json`, `gtrace-hooks.json`, and `state/`.
 The default remove deletes these managed files and only unregisters connector
@@ -183,10 +187,15 @@ root lookup and name-only metadata lookup remain unverified and are not scanned.
 - The Agent version comes from each turn's nonblank transcript `version` when
   present. The collector otherwise reads the installed application metadata
   from its macOS bundle's short version, the installed `qwen-work-cn` DEB
-  package on Linux, or the Windows installed-apps registry entry. It emits
-  `agent_version` as a resource attribute and `gen_ai.agent.version` on spans.
+  package on Linux, or the running Windows `QwenWorkCN.exe` deployment
+  directory for the Hook's account and session. Windows uses the installed-apps
+  registry entry when the running paths provide no single recognized version.
+  It emits `agent_version` as a resource attribute and `gen_ai.agent.version`
+  on spans.
   A new local macOS 2.3.4 conversation with no transcript version triggered
   `Stop` and reported both version fields as `2.3.4` in Guance.
+  A Windows 2.1.0 deployment exposed a `2.1.0-26111906` runtime directory
+  while its installed-apps entry still reported `1.2.5`.
 
 ## Limits
 
