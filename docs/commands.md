@@ -75,6 +75,9 @@ obs-agent-connector discover \
 `discover` detects supported Agent commands in `PATH`, skips Agents whose plugins are already installed by default, and switches to update mode when `-u` is provided.
 For new plugin installs it generates one `agid_<uuidv4-without-dashes>` `agent_id` and uses `<hostname>_<agent>_<YYYYMMDD>` as the default `agent_name`.
 The output also shows the detected plugin version when it can be resolved from the local install layout.
+The plan and summary tables adapt to the terminal width. Long command paths may be
+abbreviated on screen. Use `obs-agent-connector discover --dry-run > discover.txt`
+to capture the complete paths.
 Claude Desktop discovery looks for the macOS application bundle, the Linux
 launcher, or the Windows MSIX package registered for the current account. The
 plan lists the machine files and administrator authorization before installing or
