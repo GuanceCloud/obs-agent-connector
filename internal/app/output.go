@@ -2,10 +2,16 @@ package app
 
 import (
 	"fmt"
+	"os"
 	"strings"
 )
 
-func printTable(headers []string, rows [][]string) {
+func printTable(headers []string, rows [][]string, flexible ...flexibleColumn) {
+	if columns := terminalColumns(os.Stdout); columns > 0 {
+		writeTerminalTable(os.Stdout, headers, rows, columns, flexible...)
+		return
+	}
+
 	widths := make([]int, len(headers))
 	for i, header := range headers {
 		widths[i] = len(header)
@@ -36,14 +42,19 @@ func printTableRow(values []string, widths []int) {
 			value = values[i]
 		}
 		if i > 0 {
-			fmt.Print("  ")
+			fmt.Print(outputColumnGap)
 		}
 		fmt.Printf("%-*s", width, value)
 	}
 	fmt.Println()
 }
 
-func printDetails(rows [][2]string) {
+func printDetails(rows [][2]string, unwrappedKeys ...string) {
+	if columns := terminalColumns(os.Stdout); columns > 0 {
+		writeTerminalDetails(os.Stdout, rows, columns, unwrappedKeys...)
+		return
+	}
+
 	width := 0
 	for _, row := range rows {
 		if len(row[0]) > width {

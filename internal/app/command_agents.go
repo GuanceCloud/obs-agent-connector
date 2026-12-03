@@ -32,6 +32,6 @@ func listAgents(args []string) error {
 		}
 		rows = append(rows, []string{name, strings.Join(platforms, ", ")})
 	}
-	printTable([]string{"AGENT", "PLATFORMS"}, rows)
+	printTable([]string{"AGENT", "PLATFORMS"}, rows, flexibleColumn{index: 1})
 	return nil
 }

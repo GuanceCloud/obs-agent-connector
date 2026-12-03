@@ -27,8 +27,8 @@ func TestDiscoverPlanFitsTerminal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out strings.Builder
-			writeDiscoverTable(&out, headers, rows, 1, tc.columns)
-			lines := assertDiscoverLineWidths(t, out.String(), tc.columns)
+			writeTerminalTable(&out, headers, rows, tc.columns, flexibleColumn{index: 1, abbreviate: true})
+			lines := assertTerminalLineWidths(t, out.String(), tc.columns)
 			if len(lines) != 2+len(rows) {
 				t.Fatalf("want one line per agent, got %q", out.String())
 			}
@@ -58,11 +58,11 @@ func TestDiscoverSummaryWrapsDetail(t *testing.T) {
 	detail := "A failure with a diagnostic on the same line.\n" +
 		`C:\Program Files\Some Application\` + strings.Repeat("LongFolder", 9) + "\nSee the very last detail."
 	var out strings.Builder
-	writeDiscoverTable(&out, []string{"AGENT", "RESULT", "DETAIL"}, [][]string{
+	writeTerminalTable(&out, []string{"AGENT", "RESULT", "DETAIL"}, [][]string{
 		{"claude-desktop", "failed", detail},
 		{"codex", "installed", "version=v0.1.32"},
-	}, 2, columns)
-	lines := assertDiscoverLineWidths(t, out.String(), columns)
+	}, columns, flexibleColumn{index: 2})
+	lines := assertTerminalLineWidths(t, out.String(), columns)
 	if len(lines) < 6 || !strings.HasPrefix(lines[2], "claude-desktop") ||
 		!strings.HasPrefix(lines[len(lines)-1], "codex") {
 		t.Fatalf("unexpected summary layout: %q", out.String())
@@ -91,8 +91,8 @@ func TestDiscoverNarrowTerminalUsesLabeledRecords(t *testing.T) {
 		{"codex", "codex.exe", "missing", "-", "install"},
 	}
 	var out strings.Builder
-	writeDiscoverTable(&out, headers, rows, 1, columns)
-	assertDiscoverLineWidths(t, out.String(), columns)
+	writeTerminalTable(&out, headers, rows, columns, flexibleColumn{index: 1, abbreviate: true})
+	assertTerminalLineWidths(t, out.String(), columns)
 	for _, label := range headers {
 		if strings.Count(out.String(), label+": ") != len(rows) {
 			t.Fatalf("want %s per agent: %q", label, out.String())
@@ -114,9 +114,9 @@ func TestDiscoverSummaryHandlesOversizedGrapheme(t *testing.T) {
 	rows := [][]string{{"claude-desktop", "failed", detail}}
 	for _, columns := range []int{28, 80} {
 		var out strings.Builder
-		writeDiscoverTable(&out, []string{"AGENT", "RESULT", "DETAIL"}, rows, 2, columns)
+		writeTerminalTable(&out, []string{"AGENT", "RESULT", "DETAIL"}, rows, columns, flexibleColumn{index: 2})
 		output := out.String()
-		assertDiscoverLineWidths(t, output, columns)
+		assertTerminalLineWidths(t, output, columns)
 		if strings.Contains(output, oversized) || strings.Count(output, "?") != 1 ||
 			!strings.Contains(output, "Before "+ordinary) || !strings.Contains(output, "after") {
 			t.Fatalf("want one replacement with surrounding detail preserved: %q", output)
@@ -129,13 +129,13 @@ func TestDiscoverRedirectedOutputKeepsFullTable(t *testing.T) {
 	path := `C:\Users\tester\` + strings.Repeat(`npm\node_modules\`, 14) + "codex.exe"
 	rows := [][]string{{"codex", path, "installed", "v0.1.32", "skip"}}
 	want := captureStdout(t, func() { printTable(headers, rows) })
-	got := captureStdout(t, func() { printDiscoverTable(headers, rows, 1) })
+	got := captureStdout(t, func() { printTable(headers, rows, flexibleColumn{index: 1, abbreviate: true}) })
 	if got != want || !strings.Contains(got, path) {
 		t.Fatalf("redirected plan differs from the full table: %q", got)
 	}
 }
 
-func assertDiscoverLineWidths(t *testing.T, output string, columns int) []string {
+func assertTerminalLineWidths(t *testing.T, output string, columns int) []string {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(output, "\n"), "\n")
 	for _, line := range lines {
