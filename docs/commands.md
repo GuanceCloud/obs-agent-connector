@@ -23,6 +23,10 @@ obs-agent-connector <command> [arguments]
 | `uninstall` | Uninstall all managed built-in adapters and then remove `obs-agent-connector`, its config, and its managed PATH entry. |
 | `version` | Show the current CLI version, check the latest GitHub release, and print or run a matching self-update action when a newer release is available. |
 
+Tables and details fit the current terminal width. Long paths may be abbreviated
+in tables, and very narrow terminals show each row as labeled fields. Redirect
+output to a file to capture complete paths, for example `obs-agent-connector list > list.txt`.
+
 Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
 
 ## Bootstrap
@@ -75,9 +79,6 @@ obs-agent-connector discover \
 `discover` detects supported Agent commands in `PATH`, skips Agents whose plugins are already installed by default, and switches to update mode when `-u` is provided.
 For new plugin installs it generates one `agid_<uuidv4-without-dashes>` `agent_id` and uses `<hostname>_<agent>_<YYYYMMDD>` as the default `agent_name`.
 The output also shows the detected plugin version when it can be resolved from the local install layout.
-The plan and summary tables adapt to the terminal width. Long command paths may be
-abbreviated on screen. Use `obs-agent-connector discover --dry-run > discover.txt`
-to capture the complete paths.
 Claude Desktop discovery looks for the macOS application bundle, the Linux
 launcher, or the Windows MSIX package registered for the current account. The
 plan lists the machine files and administrator authorization before installing or

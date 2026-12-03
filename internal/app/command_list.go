@@ -69,6 +69,7 @@ func listPlugins(args []string) error {
 		return nil
 	}
 
-	printTable([]string{"AGENT", "VERSION", "CONFIG", "PATH"}, rows)
+	printTable([]string{"AGENT", "VERSION", "CONFIG", "PATH"}, rows,
+		flexibleColumn{index: 2, abbreviate: true}, flexibleColumn{index: 3, abbreviate: true})
 	return nil
 }
