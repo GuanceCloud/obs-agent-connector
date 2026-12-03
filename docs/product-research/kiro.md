@@ -8,7 +8,7 @@
 - Target implementation: the built-in Kiro adapter in `obs-agent-connector`.
 - Evidence date: 2026-08-25.
 
-The connector does not instrument Kiro IDE sessions, default V2 sessions, non-interactive sessions, or legacy Kiro CLI v1/v2 SQLite sessions. The integration requires a V3 interactive TTY launched with `kiro-cli chat --v3`, because standalone global Hooks are a V3 surface. It supports both the modern 2.19.1 message journal and the legacy V3 JSONL layout after the required Hooks fire.
+The CLI integration requires a V3 interactive TTY launched with `kiro-cli chat --v3`. It supports the modern 2.19.1 message journal and the legacy V3 JSONL layout. Kiro IDE workspaces with connector Hooks can use the modern journal. Default V2, non-interactive CLI sessions, and the legacy v1/v2 SQLite store remain outside this scope.
 
 ## 2. Hook Capability
 
@@ -55,10 +55,10 @@ Observed modern records include `user`, `turn_start`, `assistant`, `tool_call`, 
 - Cancellation: modern `usage_summary.status=aborted` or terminal reasons containing cancelled, interrupted, or aborted; legacy end reasons use the same text mapping.
 - Error: modern usage/terminal reasons or legacy end reasons containing error or failed.
 - Internal reasoning records are excluded. A modern turn is not emitted until an explicit `turn_end` is present.
-- Write ordering: Stop may arrive before the final session update is stable. The worker polls for up to two seconds. An incomplete JSONL tail is ignored while the last complete terminal turn remains readable.
+- Write ordering: Stop may arrive before the final session update is stable. The Stop worker retries for up to two seconds and correlates the terminal record with the current prompt. Prompt Submit also starts a background worker that checks the modern journal for up to 30 minutes, including when the IDE records a cancelled terminal turn without firing Stop. This cancellation behavior was reported for Kiro IDE 1.6.8.
 
 ```text
-UserPromptSubmit -> journal prompt
+UserPromptSubmit -> journal prompt -> persistent recovery queue
 PreToolUse       -> journal tool start
 PostToolUse      -> journal tool result
 Stop             -> snapshot journal -> persistent queue -> return immediately
@@ -83,7 +83,7 @@ worker           -> exact session metadata + JSONL -> normalized terminal Turn
 | Start/end | Modern record timestamps or legacy sidecar duration | Turn | Per-call windows are non-overlapping inferred slices |
 | TTFT | Unknown | — | Omitted |
 
-Modern `promptTurnSummaries` values with an explicit credit unit are exported on `invoke_agent` as `gen_ai.usage.credit`. Kiro exposes one aggregate turn value without a per-request breakdown, so the credit is not copied to individual `llm` spans. Credits are never mapped to token usage or `gen_ai.client.token.usage`. Legacy token metadata remains on a verified single `llm` call only; aggregate multi-call token metadata is not attributed to individual calls. Built-in Agent roots do not receive token usage.
+Modern `promptTurnSummaries` values with an explicit credit unit are exported on `invoke_agent` as `gen_ai.usage.credit`. Empty summaries mean the turn's credit usage is unknown and the attribute is omitted. Kiro exposes one aggregate turn value without a per-request breakdown, so the credit is not copied to individual `llm` spans. Credits are never mapped to token usage or `gen_ai.client.token.usage`. Legacy token metadata remains on a verified single `llm` call only; aggregate multi-call token metadata is not attributed to individual calls. Built-in Agent roots do not receive token usage.
 
 ## 7. Tool, Skill, and Subagent Data
 
@@ -127,7 +127,7 @@ Modern `promptTurnSummaries` values with an explicit credit unit are exported on
 | Product field/event | Internal model | Span/attribute | Note |
 | --- | --- | --- | --- |
 | Modern `user` / legacy `Prompt` | `Turn.InputMessages` | `invoke_agent` input | Redacted and bounded by capture mode |
-| Modern `requestIds` / legacy `AssistantMessage` | `LLMCall` | `llm` | Reasoning/thinking content is excluded |
+| Modern `requestIds` / legacy `AssistantMessage` | `LLMCall` | `llm` | Native modern request IDs appear as `request_id` |
 | Modern `tool_call` / legacy `ToolUse` | `ToolCall` | `tool:<name>` | Tool ID and arguments retained when allowed |
 | Modern `tool_result` / legacy `ToolResults` / `PostToolUse` | `ToolCall.Result` | tool result attributes | Transcript result has precedence |
 | Stop assistant response | `AssistantOutput` | `assistant` | Used as a transcript-lag fallback |
@@ -169,4 +169,4 @@ All committed fixtures are synthetic and contain no real prompt, user path, endp
 | Legacy aggregate usage for multi-call turns | Per-call token metrics are unavailable | Do not allocate aggregate tokens across calls | Capture a future per-call usage field if Kiro exposes one |
 | Tool errors without an explicit error flag | Error status may be absent | Preserve the result and emit normal/unknown status | Capture a sanitized real failure fixture |
 | Skill and subagent identity | No skill/subagent spans | Omit unsupported relationships | Revisit when Kiro exposes stable IDs/events |
-| IDE session storage | Kiro IDE is not collected | Advertise CLI terminal scope only | Separate IDE research is required |
+| IDE Cancel can skip Stop | A Stop-only worker misses the cancelled turn | Start recovery from the workspace's Prompt Submit Hook | Live validation of the recovery worker in Kiro IDE 1.6.8 remains pending |

@@ -110,6 +110,7 @@ type Turn struct {
 	OutputLength     int
 	Usage            Usage
 	CreditUsage      float64
+	CreditUsageKnown bool `json:",omitempty"`
 	LLMCalls         []LLMCall
 	ToolCalls        []ToolCall
 	AssistantOutputs []AssistantOutput

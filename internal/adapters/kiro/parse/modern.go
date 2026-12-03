@@ -43,7 +43,7 @@ type modernTurn struct {
 	ExecutionID string
 	StartNano   int64
 	EndNano     int64
-	Credit      float64
+	Credit      *float64
 	StopReason  string
 	UsageStatus string
 	Terminal    bool
@@ -112,11 +112,15 @@ func readModernTurn(session modernSession, options Options) (model.Turn, bool, e
 	bestDistance := int64(^uint64(0) >> 1)
 	for index := len(turns) - 1; index >= 0; index-- {
 		current := turns[index]
-		if !current.Terminal {
+		if options.BeforePromptNano > 0 && (current.StartNano >= options.BeforePromptNano || current.EndNano >= options.BeforePromptNano) {
+			continue
+		}
+		if stopTime > 0 && current.StartNano > stopTime {
 			continue
 		}
 		if promptTime > 0 {
-			if stopTime > 0 && current.EndNano > stopTime+int64(2*time.Second) {
+			// The preceding turn can still be the last readable record when Stop fires.
+			if current.StartNano == 0 || (current.Terminal && current.EndNano <= promptTime) {
 				continue
 			}
 			distance := absoluteDistance(current.StartNano, promptTime)
@@ -126,12 +130,19 @@ func readModernTurn(session modernSession, options Options) (model.Turn, bool, e
 			}
 			continue
 		}
-		if expectedPrompt == "" || strings.TrimSpace(current.Prompt) == strings.TrimSpace(expectedPrompt) {
+		if stopTime > 0 {
+			// Without a prompt anchor, require a terminal record near the Stop event.
+			if !current.Terminal || absoluteDistance(current.EndNano, stopTime) <= int64(2*time.Second) {
+				selected = index
+			}
+			break
+		}
+		if current.Terminal && (expectedPrompt == "" || strings.TrimSpace(current.Prompt) == strings.TrimSpace(expectedPrompt)) {
 			selected = index
 			break
 		}
 	}
-	if selected < 0 {
+	if selected < 0 || !turns[selected].Terminal {
 		return model.Turn{}, false, nil
 	}
 	turn := normalizeModern(session, turns[selected], options)
@@ -167,12 +178,16 @@ func readModernTurns(path string) ([]modernTurn, error) {
 		recordedNano := parseTime(record["timestamp"])
 		switch recordType {
 		case "user":
-			if current != nil && current.Terminal {
+			if current != nil {
 				turns = append(turns, *current)
 			}
 			current = &modernTurn{Prompt: scalarText(payload["content"]), StartNano: recordedNano}
 			toolIndexes = map[string]int{}
 		case "turn_start":
+			if current != nil && current.Terminal {
+				turns = append(turns, *current)
+				current = nil
+			}
 			if current == nil {
 				current = &modernTurn{StartNano: recordedNano}
 				toolIndexes = map[string]int{}
@@ -259,7 +274,7 @@ func readModernTurns(path string) ([]modernTurn, error) {
 			current.Terminal = true
 		}
 	}
-	if current != nil && current.Terminal {
+	if current != nil {
 		turns = append(turns, *current)
 	}
 	return turns, scanner.Err()
@@ -312,8 +327,12 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 		AgentRuntime: "kiro", AgentName: "Kiro", AgentVersion: options.AgentVersion,
 		StartUnixNano: start, EndUnixNano: end, FinalStatus: status,
 		InputLength: len([]rune(raw.Prompt)), OutputLength: len([]rune(output)),
-		CreditUsage: raw.Credit, Resource: resource, ErrorType: errorType, Reason: reason,
+		Resource: resource, ErrorType: errorType, Reason: reason,
 		ExtraAttributes: map[string]any{"request_type": "user_request", "timing.source": "kiro_message_journal"},
+	}
+	if raw.Credit != nil {
+		turn.CreditUsage = *raw.Credit
+		turn.CreditUsageKnown = true
 	}
 	if options.CaptureContent != "none" {
 		turn.InputMessages = textMessage("user", raw.Prompt, options.MaxChars)
@@ -335,6 +354,9 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 			FinishReasons: []string{firstNonEmpty(raw.StopReason, raw.UsageStatus)},
 			Status:        statusValue(errorType), ErrorType: errorType, Reason: reason,
 			ExtraAttributes: map[string]any{"timing.source": "kiro_request_order_slice"},
+		}
+		if index < len(raw.RequestIDs) {
+			call.ExtraAttributes["request_id"] = requestID
 		}
 		if options.CaptureContent != "none" {
 			if index == 0 {
@@ -493,8 +515,9 @@ func stringSlice(value any) []string {
 	return out
 }
 
-func modernCreditUsage(value any) float64 {
+func modernCreditUsage(value any) *float64 {
 	total := 0.0
+	known := false
 	for _, summary := range objectSlice(value) {
 		unit := strings.ToLower(firstNonEmpty(
 			stringValue(summary, "unit"),
@@ -504,11 +527,15 @@ func modernCreditUsage(value any) float64 {
 			continue
 		}
 		usage, ok := summary["usage"].(float64)
-		if ok && usage > 0 {
+		if ok && usage >= 0 {
 			total += usage
+			known = true
 		}
 	}
-	return total
+	if !known {
+		return nil
+	}
+	return &total
 }
 
 func minInt(left, right int) int {

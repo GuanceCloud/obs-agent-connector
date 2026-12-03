@@ -1,16 +1,21 @@
 package hook
 
 import (
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	kiroconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/kiro/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
 
@@ -33,14 +38,9 @@ func TestProcessQueueUploadsKiroTurn(t *testing.T) {
 		{"UserPromptSubmit", map[string]any{"session_id": "session-1", "cwd": "/workspace", "prompt": "hello"}},
 		{"Stop", map[string]any{"session_id": "session-1", "cwd": "/workspace", "assistant_response": "world"}},
 	}
+	var queuePath string
 	for _, item := range payloads {
-		if err := RecordEvent(item.event, item.payload, cfg); err != nil {
-			t.Fatal(err)
-		}
-	}
-	queuePath, err := enqueueStop(payloads[1].payload, cfg)
-	if err != nil {
-		t.Fatal(err)
+		queuePath = recordTestHook(t, item.event, item.payload, cfg)
 	}
 	if err := ProcessQueue(queuePath, RunOptions{Config: &cfg, HTTPClient: server.Client(), SkipWait: true}); err != nil {
 		t.Fatal(err)
@@ -80,21 +80,8 @@ func TestProcessQueueRetriesOnlyFailedMetricsSignal(t *testing.T) {
 	defer server.Close()
 	cfg := testConfig(t, server.URL)
 	writeSession(t, cfg.SessionDir, "session-2", "/workspace", "hello", "world")
-	for _, item := range []struct {
-		event   string
-		payload map[string]any
-	}{
-		{"UserPromptSubmit", map[string]any{"session_id": "session-2", "cwd": "/workspace", "prompt": "hello"}},
-		{"Stop", map[string]any{"session_id": "session-2", "cwd": "/workspace", "assistant_response": "world"}},
-	} {
-		if err := RecordEvent(item.event, item.payload, cfg); err != nil {
-			t.Fatal(err)
-		}
-	}
-	queuePath, err := enqueueStop(map[string]any{"session_id": "session-2", "cwd": "/workspace", "assistant_response": "world"}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	recordTestHook(t, "UserPromptSubmit", map[string]any{"session_id": "session-2", "cwd": "/workspace", "prompt": "hello"}, cfg)
+	queuePath := recordTestHook(t, "Stop", map[string]any{"session_id": "session-2", "cwd": "/workspace", "assistant_response": "world"}, cfg)
 	options := RunOptions{Config: &cfg, HTTPClient: server.Client(), SkipWait: true}
 	if err := ProcessQueue(queuePath, options); err == nil {
 		t.Fatal("expected the first metrics upload to fail")
@@ -113,42 +100,125 @@ func TestProcessQueueRetriesOnlyFailedMetricsSignal(t *testing.T) {
 	}
 }
 
-func TestProcessQueueUploadsModernKiroTurn(t *testing.T) {
+func TestModernHookQueuesRecoverConsecutiveAndCancelledTurns(t *testing.T) {
 	var mu sync.Mutex
 	requests := map[string]int{}
+	var traces [][]otlp.Span
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		mu.Lock()
 		requests[request.URL.Path]++
-		mu.Unlock()
+		defer mu.Unlock()
+		if request.URL.Path == "/v1/traces" {
+			reader, err := gzip.NewReader(request.Body)
+			if err != nil {
+				t.Error(err)
+				response.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer reader.Close()
+			body, err := io.ReadAll(reader)
+			if err != nil {
+				t.Error(err)
+				response.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			decoded, err := proto.DecodeExportTraceServiceRequest(body)
+			if err != nil || len(decoded.ResourceSpans) != 1 || len(decoded.ResourceSpans[0].ScopeSpans) != 1 {
+				t.Errorf("unexpected trace payload: %+v, %v", decoded, err)
+				response.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			traces = append(traces, decoded.ResourceSpans[0].ScopeSpans[0].Spans)
+		}
 		response.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 	cfg := testConfig(t, server.URL)
-	writeModernHookSession(t, cfg.SessionDir, "sess_modern", "hello", "world")
-	payloads := []struct {
-		event   string
-		payload map[string]any
-	}{
-		{"UserPromptSubmit", map[string]any{"session_id": "sess_modern", "cwd": "/workspace", "prompt": "hello"}},
-		{"Stop", map[string]any{"session_id": "sess_modern", "cwd": "/workspace"}},
+	sessionID := "sess_modern"
+	directory := filepath.Join(cfg.SessionDir, "workspace-hash", sessionID)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	for _, item := range payloads {
-		if err := RecordEvent(item.event, item.payload, cfg); err != nil {
+	writeJSONFile(t, filepath.Join(directory, "session.json"), map[string]any{"id": sessionID, "modelId": "auto"})
+	journal := filepath.Join(directory, "messages.jsonl")
+	payload := map[string]any{"session_id": sessionID, "cwd": "/workspace", "prompt": "repeat this question"}
+	options := RunOptions{Config: &cfg, HTTPClient: server.Client(), SkipWait: true}
+	firstRecovery := recordTestHook(t, "UserPromptSubmit", payload, cfg)
+	appendModernRecords(t, journal, modernHookRecords("first", time.Now(), false))
+	firstStop := recordTestHook(t, "Stop", payload, cfg)
+	for _, queue := range []string{firstStop, firstRecovery} {
+		if err := ProcessQueue(queue, options); err != nil {
 			t.Fatal(err)
 		}
 	}
-	queuePath, err := enqueueStop(payloads[1].payload, cfg)
-	if err != nil {
+	secondRecovery := recordTestHook(t, "UserPromptSubmit", payload, cfg)
+	secondRecords := modernHookRecords("second", time.Now(), false)
+	secondStop := recordTestHook(t, "Stop", payload, cfg)
+	// At Stop, only the first completed turn is visible to the connector.
+	if err := ProcessQueue(secondStop, options); err != nil {
 		t.Fatal(err)
 	}
-	if err := ProcessQueue(queuePath, RunOptions{Config: &cfg, HTTPClient: server.Client(), SkipWait: true}); err != nil {
+	appendModernRecords(t, journal, secondRecords)
+	if err := ProcessQueue(secondRecovery, options); err != nil {
+		t.Fatal(err)
+	}
+	cancelRecovery := recordTestHook(t, "UserPromptSubmit", payload, cfg)
+	appendModernRecords(t, journal, modernHookRecords("cancelled", time.Now(), true))
+	// A subsequent prompt may replace the hook journal before the worker wakes.
+	recordTestHook(t, "UserPromptSubmit", payload, cfg)
+	if err := ProcessQueue(cancelRecovery, options); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if requests["/v1/traces"] != 1 || requests["/v1/metrics"] != 1 {
-		t.Fatalf("unexpected modern Kiro upload requests: %#v", requests)
+	if requests["/v1/traces"] != 3 || requests["/v1/metrics"] != 3 || len(traces) != 3 {
+		t.Fatalf("unexpected modern Kiro upload requests: %#v, traces=%d", requests, len(traces))
 	}
+	for i, want := range []string{"request-first", "request-second", "request-cancelled"} {
+		spans := traces[i]
+		if len(spans) < 2 || traceString(spans[1], "request_id") != want {
+			t.Fatalf("trace %d did not carry request %q: %#v", i, want, spans)
+		}
+		root := spans[0]
+		credit := traceAttribute(root, "gen_ai.usage.credit").DoubleValue
+		status := traceString(root, "final_status")
+		if i == 2 {
+			if status != "cancelled" || credit != nil || root.EndTimeUnixNano <= root.StartTimeUnixNano {
+				t.Fatalf("cancelled turn has unexpected status, credits, or duration: %#v", root)
+			}
+		} else if status != "completed" || credit == nil || *credit != 0.45 {
+			t.Fatalf("completed turn did not preserve credits: %#v", root)
+		}
+	}
+	log, err := os.ReadFile(cfg.LogFile)
+	if err != nil || strings.Count(string(log), "turn uploaded") != 3 {
+		t.Fatalf("expected one success log per actual upload: %s, %v", log, err)
+	}
+}
+
+func traceString(span otlp.Span, key string) string {
+	if value := traceAttribute(span, key).StringValue; value != nil {
+		return *value
+	}
+	return ""
+}
+
+func traceAttribute(span otlp.Span, key string) otlp.AnyValue {
+	for _, attribute := range span.Attributes {
+		if attribute.Key == key {
+			return attribute.Value
+		}
+	}
+	return otlp.AnyValue{}
+}
+
+func recordTestHook(t *testing.T, event string, payload map[string]any, cfg kiroconfig.Config) string {
+	t.Helper()
+	queue, err := recordHook(event, payload, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return queue
 }
 
 func TestPayloadForStorageHonorsCaptureModeAndRedactsSecrets(t *testing.T) {
@@ -215,28 +285,13 @@ func writeSession(t *testing.T, sessionDir, sessionID, cwd, prompt, response str
 	}
 }
 
-func writeModernHookSession(t *testing.T, sessionRoot, sessionID, prompt, response string) {
+func appendModernRecords(t *testing.T, journal string, records []map[string]any) {
 	t.Helper()
-	directory := filepath.Join(sessionRoot, "workspace-hash", sessionID)
-	if err := os.MkdirAll(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now().UTC().Add(-3 * time.Second)
-	writeJSONFile(t, filepath.Join(directory, "session.json"), map[string]any{
-		"id": sessionID, "modelId": "auto", "status": "idle", "workspacePaths": []any{"/workspace"},
-	})
-	file, err := os.Create(filepath.Join(directory, "messages.jsonl"))
+	file, err := os.OpenFile(journal, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoder := json.NewEncoder(file)
-	records := []map[string]any{
-		{"id": "user", "timestamp": start.Format(time.RFC3339Nano), "payload": map[string]any{"type": "user", "content": prompt}},
-		{"id": "start", "timestamp": start.Add(time.Second).Format(time.RFC3339Nano), "payload": map[string]any{"type": "turn_start", "executionId": "execution-modern"}},
-		{"id": "say", "timestamp": start.Add(2 * time.Second).Format(time.RFC3339Nano), "payload": map[string]any{"type": "assistant", "executionId": "execution-modern", "operationType": "Say", "content": response}},
-		{"id": "usage", "timestamp": start.Add(2500 * time.Millisecond).Format(time.RFC3339Nano), "payload": map[string]any{"type": "usage_summary", "executionId": "execution-modern", "status": "success", "requestIds": []any{"request-modern"}}},
-		{"id": "end", "timestamp": start.Add(3 * time.Second).Format(time.RFC3339Nano), "payload": map[string]any{"type": "turn_end", "executionId": "execution-modern", "stopReason": "end_turn"}},
-	}
 	for _, record := range records {
 		if err := encoder.Encode(record); err != nil {
 			_ = file.Close()
@@ -245,6 +300,25 @@ func writeModernHookSession(t *testing.T, sessionRoot, sessionID, prompt, respon
 	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func modernHookRecords(id string, end time.Time, cancelled bool) []map[string]any {
+	record := func(offset time.Duration, kind string, payload map[string]any) map[string]any {
+		payload["type"] = kind
+		return map[string]any{"id": id + "-" + kind, "timestamp": end.Add(offset).Format(time.RFC3339Nano), "payload": payload}
+	}
+	status, reason := "success", "end_turn"
+	credits := []any{map[string]any{"usage": 0.45, "unit": "credit"}}
+	if cancelled {
+		status, reason = "aborted", "cancelled"
+		credits = []any{}
+	}
+	return []map[string]any{
+		record(-4*time.Nanosecond, "user", map[string]any{"content": "repeat this question"}),
+		record(-3*time.Nanosecond, "turn_start", map[string]any{"executionId": id}),
+		record(-time.Nanosecond, "usage_summary", map[string]any{"executionId": id, "status": status, "requestIds": []string{"request-" + id}, "promptTurnSummaries": credits}),
+		record(0, "turn_end", map[string]any{"executionId": id, "stopReason": reason}),
 	}
 }
 
