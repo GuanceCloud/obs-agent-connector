@@ -180,6 +180,13 @@ root lookup and name-only metadata lookup remain unverified and are not scanned.
   environment fields and account metadata are excluded. The journal contains local
   session IDs, transcript paths and native cwd, and is stored with restrictive file permissions.
   Thinking is excluded unless separately opted in as described above.
+- The Agent version comes from each turn's nonblank transcript `version` when
+  present. The collector otherwise reads the installed application metadata
+  from its macOS bundle's short version, the installed `qwen-work-cn` DEB
+  package on Linux, or the Windows installed-apps registry entry. It emits
+  `agent_version` as a resource attribute and `gen_ai.agent.version` on spans.
+  A new local macOS 2.3.4 conversation with no transcript version triggered
+  `Stop` and reported both version fields as `2.3.4` in Guance.
 
 ## Limits
 
@@ -192,9 +199,11 @@ are estimated or attached to the root Agent span.
 Model-provider failures without a terminal event, text-only cancellation without
 the verified structured markers, and subagent relationships remain unverified.
 The adapter conservatively leaves unproven turns pending. Skill metadata is not
-inferred from generic commands; supported evidence is described above. The transcript's `version` is reported as the
-Agent runtime version; it may differ from the desktop app version. History predating Hook
-registration is not assumed complete. A cancelled task can remain local until a
+inferred from generic commands; supported evidence is described above. The
+transcript version may differ from the installed desktop app version. A turn
+with neither version is exported without a version attribute. Native version
+fallback validation on Linux and Windows remains pending. History predating
+Hook registration is not assumed complete. A cancelled task can remain local until a
 later replay trigger. Linux and Windows registration are supported by the shared CLI.
 Maintainer desktop probes used macOS; Windows AMD64 evidence is user-reported.
 No cloud-observability delivery is implied
