@@ -25,10 +25,14 @@ func resolveCodexRemove(p Definition) Definition {
 }
 
 func resolveCodexCommandPath() (string, bool) {
-	return resolveCodexCommandPathForOS(runtime.GOOS)
+	desktopDir := "/Applications"
+	if runtime.GOOS == "linux" {
+		desktopDir = "/usr/lib"
+	}
+	return resolveCodexCommandPathForOS(runtime.GOOS, desktopDir, windowsCodexPackageRoots)
 }
 
-func resolveCodexCommandPathForOS(goos string) (string, bool) {
+func resolveCodexCommandPathForOS(goos, desktopDir string, windowsPackageRoots func() []string) (string, bool) {
 	candidates := []string{
 		strings.TrimSpace(os.Getenv("CODEX_BINARY")),
 		strings.TrimSpace(os.Getenv("CODEX_CLI_PATH")),
@@ -37,13 +41,21 @@ func resolveCodexCommandPathForOS(goos string) (string, bool) {
 	if goos == "windows" {
 		candidates = append(candidates, windowsCodexCandidates()...)
 	} else {
+		home, _ := os.UserHomeDir()
+		switch goos {
+		case "darwin":
+			candidates = append(candidates, macOSCodexCandidates(desktopDir)...)
+			if home != "" {
+				candidates = append(candidates, macOSCodexCandidates(filepath.Join(home, "Applications"))...)
+			}
+		case "linux":
+			candidates = append(candidates, filepath.Join(desktopDir, "chatgpt", "resources", "codex"))
+		}
 		candidates = append(candidates,
-			"/Applications/ChatGPT.app/Contents/Resources/codex",
-			"/Applications/Codex.app/Contents/Resources/codex",
 			"/opt/homebrew/bin/codex",
 			"/usr/local/bin/codex",
 		)
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if home != "" {
 			candidates = append(candidates,
 				filepath.Join(home, ".local", "bin", "codex"),
 				filepath.Join(home, "bin", "codex"),
@@ -60,6 +72,23 @@ func resolveCodexCommandPathForOS(goos string) (string, bool) {
 		candidates = append(candidates, pathCommand)
 	}
 
+	if command, ok := firstCodexCommand(goos, candidates); ok {
+		return command, true
+	}
+	if goos != "windows" || windowsPackageRoots == nil {
+		return "", false
+	}
+	var packageCandidates []string
+	for _, root := range windowsPackageRoots() {
+		root = strings.TrimSpace(root)
+		if filepath.IsAbs(root) {
+			packageCandidates = append(packageCandidates, filepath.Join(root, "app", "resources", "codex.exe"))
+		}
+	}
+	return firstCodexCommand(goos, packageCandidates)
+}
+
+func firstCodexCommand(goos string, candidates []string) (string, bool) {
 	seen := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
 		candidate = strings.TrimSpace(candidate)
@@ -71,11 +100,23 @@ func resolveCodexCommandPathForOS(goos string) (string, bool) {
 		}
 		seen[candidate] = struct{}{}
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			if (goos == "darwin" || goos == "linux") && (!info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0) {
+				continue
+			}
 			return candidate, true
 		}
 	}
 
 	return "", false
+}
+
+func macOSCodexCandidates(applicationsDir string) []string {
+	chatGPTResources := filepath.Join(applicationsDir, "ChatGPT.app", "Contents", "Resources")
+	return []string{
+		filepath.Join(chatGPTResources, "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+		filepath.Join(chatGPTResources, "codex"),
+		filepath.Join(applicationsDir, "Codex.app", "Contents", "Resources", "codex"),
+	}
 }
 
 func windowsCodexCandidates() []string {

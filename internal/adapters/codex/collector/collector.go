@@ -276,6 +276,7 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 	setAttr(rootAttrs, "session_create_at", sessionMeta.CreatedAt)
 	setAttr(rootAttrs, "session_updated_at", isoFromMs(turn.EndTime))
 	setAttr(rootAttrs, "session_channel", sessionMeta.Channel)
+	setAttr(rootAttrs, "codex_surface", sessionMeta.Surface)
 	semantic.RemoveRootUsageAttrs(rootAttrs)
 
 	spans := []model.Span{

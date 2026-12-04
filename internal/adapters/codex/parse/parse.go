@@ -262,6 +262,8 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 
 		switch lineType {
 		case "session_meta":
+			source := asString(payload["source"])
+			originator := asString(payload["originator"])
 			sessionMeta = model.SessionMeta{
 				SessionID:        firstNonEmptyString(asString(payload["id"]), sessionMeta.SessionID),
 				CLIVersion:       asString(payload["cli_version"]),
@@ -269,10 +271,11 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 				BaseInstructions: nestedText(payload, "base_instructions", "text"),
 				CreatedAt:        normalizeISOTimestamp(asString(payload["timestamp"]), ts),
 				Channel: firstNonEmptyString(
-					asString(payload["source"]),
-					asString(payload["originator"]),
+					source,
+					originator,
 					asString(payload["thread_source"]),
 				),
+				Surface: sessionSurface(source, originator),
 			}
 		case "turn_context":
 			currentTurn := ensureTurn(ts)
@@ -536,6 +539,20 @@ func nestedText(value map[string]any, keys ...string) string {
 		}
 	}
 	return ""
+}
+
+func sessionSurface(source, originator string) string {
+	switch {
+	case originator == "codex_work_desktop":
+		return "work"
+	case source == "cli" || source == "exec":
+		// A CLI launched from the desktop may inherit its originator.
+		return "cli"
+	case source == "vscode" && originator == "Codex Desktop":
+		return "desktop"
+	default:
+		return ""
+	}
 }
 
 func asString(value any) string {

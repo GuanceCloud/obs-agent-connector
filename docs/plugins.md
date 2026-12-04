@@ -11,7 +11,7 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `claude` | Claude | Current connector | `~/.obs-agent-connector/claude/gtrace.json` | Managed Hooks in `~/.claude/settings.json` |
 | `claude-desktop` | Claude Desktop local Code and Cowork on macOS, Linux, and Windows | Current connector | `~/.obs-agent-connector/claude-desktop/gtrace.json` | OBS machine policy drop-in and runtime |
 | `codebuddy` | Tencent Cloud CodeBuddy / WorkBuddy Enterprise IDE Agent | Current connector | `~/.obs-agent-connector/codebuddy/gtrace.json` | Managed Hook in `~/.codebuddy/settings.json` |
-| `codex` | Codex | Current connector | `~/.obs-agent-connector/codex/gtrace.json` | Managed Hook and trust state in `$CODEX_HOME/hooks.json` / `$CODEX_HOME/config.toml` (defaults to `~/.codex`) |
+| `codex` | Codex CLI, desktop Codex, and local ChatGPT Work | Current connector | `~/.obs-agent-connector/codex/gtrace.json` | Managed Hook and trust state in `$CODEX_HOME/hooks.json` / `$CODEX_HOME/config.toml` (defaults to `~/.codex`) |
 | `cursor` | Cursor with automatic `~/.cursor` or Cursor CLI-family detection, preferring `cursor-agent` | Current connector | `~/.obs-agent-connector/cursor/gtrace.json` | Managed Hooks in `~/.cursor/hooks.json` |
 | `dcode` | Deep Agents Code with Hooks v2 (`dcode` 0.1.46 or later); normal `Stop` plus failed `SessionEnd` terminal telemetry | Current connector | `~/.obs-agent-connector/dcode/gtrace.json` | Managed Hooks in `~/.deepagents/hooks.json` |
 | `grok` | Grok Build CLI 1.0.5+ TUI/headless | Current connector | `~/.obs-agent-connector/grok/gtrace.json` | Managed global Hook in `~/.grok/hooks/obs-agent-connector.json` |
@@ -112,6 +112,29 @@ Desktop session as `claude-desktop` and uses the legacy Hook's configuration.
 Removing the legacy `claude` adapter while Desktop Hooks are present preserves
 the shared upload ledger, including any `state_dir` override from a discarded
 Claude config.
+
+## Codex
+
+Run `obs-agent-connector install codex` from the account that uses Codex.
+The connector can use the Codex executable from a desktop installation to
+register and trust the shared `Stop` Hook even when the shell cannot find
+`codex` on PATH.
+
+- macOS checks ChatGPT bundles in `/Applications` and `~/Applications`.
+- Windows checks the existing per-user Codex executable locations, then uses
+  `app\resources\codex.exe` from the registered `OpenAI.Codex` package when
+  needed. The official Windows EXE installer registers this package.
+- Linux checks `/usr/lib/chatgpt/resources/codex` for the official desktop
+  packages.
+
+Set `CODEX_BINARY` or `CODEX_CLI_PATH` to the executable's path for another layout.
+Native desktop Hook execution on Windows and Linux still needs client validation.
+
+The Hook collects completed turns from the CLI, desktop Codex, and local
+ChatGPT Work. The `invoke_agent` span adds `codex_surface=cli`, `desktop`, or
+`work` when the session metadata identifies the entry point. Filter by this
+field to distinguish the three sources. `agent_runtime` identifies them as
+`codex`, and `session_channel` retains the original channel.
 
 ## Hermes Home Directory
 

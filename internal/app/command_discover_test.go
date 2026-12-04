@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/GuanceCloud/obs-agent-connector/internal/agent"
 )
 
 func TestDiscoverInstallsHermesIntoSelectedHome(t *testing.T) {
@@ -51,6 +53,16 @@ func TestDiscoverInstallsHermesIntoSelectedHome(t *testing.T) {
 	previousGOOS := currentGOOS
 	currentGOOS = "linux"
 	t.Cleanup(func() { currentGOOS = previousGOOS })
+	originalDiscovery := discoverCandidatesForOS
+	discoverCandidatesForOS = func(goos string) []agent.Candidate {
+		for _, candidate := range originalDiscovery(goos) {
+			if candidate.Plugin.Name == "hermes" {
+				return []agent.Candidate{candidate}
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { discoverCandidatesForOS = originalDiscovery })
 	output := captureStdout(t, func() {
 		err = discover([]string{"--yes", "--endpoint", "https://example.invalid", "--x-token", "test-token", "--static-base", server.URL})
 	})

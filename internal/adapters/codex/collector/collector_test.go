@@ -13,6 +13,56 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/util"
 )
 
+func TestCollectRolloutLabelsRecognizedCodexSurfaces(t *testing.T) {
+	for _, fixture := range []struct {
+		name, source, originator, wantSurface string
+	}{
+		{"local Work", "vscode", "codex_work_desktop", "work"},
+		{"Work originator precedence", "exec", "codex_work_desktop", "work"},
+		{"desktop Codex", "vscode", "Codex Desktop", "desktop"},
+		{"interactive CLI", "cli", "codex_cli_rs", "cli"},
+		{"CLI launched from desktop", "exec", "Codex Desktop", "cli"},
+		{"IDE", "vscode", "codex_vscode", ""},
+		{"cloud", "cloud", "Codex Desktop", ""},
+		{"unknown", "other", "", ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			rollout := filepath.Join(t.TempDir(), "rollout.jsonl")
+			body := joinJSONLines(
+				row("2026-11-30T11:00:00Z", "session_meta", map[string]any{
+					"id": "session-a", "source": fixture.source, "originator": fixture.originator,
+				}),
+				row("2026-11-30T11:00:01Z", "event_msg", map[string]any{"type": "task_started", "turn_id": "turn-a"}),
+				row("2026-11-30T11:00:02Z", "event_msg", map[string]any{"type": "user_message", "message": "Say hello"}),
+				row("2026-11-30T11:00:03Z", "event_msg", map[string]any{"type": "agent_message", "message": "Hello"}),
+				row("2026-11-30T11:00:04Z", "event_msg", map[string]any{"type": "task_complete"}),
+			)
+			if err := os.WriteFile(rollout, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := CollectRollout(rollout, config.Config{CaptureContent: "none"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := findSpan(result.Spans, "invoke_agent", nil)
+			if root == nil {
+				t.Fatal("missing invoke_agent span")
+			}
+			surface, exists := root.Attributes["codex_surface"]
+			if fixture.wantSurface == "" {
+				if exists {
+					t.Fatalf("unexpected codex_surface = %v", surface)
+				}
+			} else if surface != fixture.wantSurface {
+				t.Fatalf("codex_surface = %v, want %q", surface, fixture.wantSurface)
+			}
+			if root.Attributes["session_channel"] != fixture.source || root.Resource["agent_runtime"] != "codex" {
+				t.Fatalf("changed existing metadata: channel=%v, runtime=%v", root.Attributes["session_channel"], root.Resource["agent_runtime"])
+			}
+		})
+	}
+}
+
 func TestCollectRolloutBuildsRootLLMAssistantToolAndSkillSpans(t *testing.T) {
 	home := t.TempDir()
 	userSkillDir := filepath.Join(home, ".codex", "skills", "dashboard")
