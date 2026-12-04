@@ -62,7 +62,7 @@ func listAgentConfig(target string, args []string) error {
 		{"Exists", yesNo(exists)},
 	})
 	fmt.Println()
-	printTable([]string{"Parameter", "Current Value"}, runtimeConfigRows(current))
+	printTable([]string{"Parameter", "Current Value"}, runtimeConfigRows(current), flexibleColumn{index: 1})
 	fmt.Println()
 	fmt.Printf("Use \"obs-agent-connector config %s edit\" to update one or more parameters.\n", p.Name)
 	fmt.Println("--header and --tag both support one or more KEY=VALUE parameters.")

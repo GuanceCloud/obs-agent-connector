@@ -105,7 +105,7 @@ func showVersion(args []string) error {
 	if note != "" {
 		rows = append(rows, [2]string{"Note", note})
 	}
-	printDetails(rows)
+	printDetails(rows, "Update Command")
 
 	return nil
 }

@@ -23,6 +23,10 @@ obs-agent-connector <command> [arguments]
 | `uninstall` | Uninstall all managed built-in adapters and then remove `obs-agent-connector`, its config, and its managed PATH entry. |
 | `version` | Show the current CLI version, check the latest GitHub release, and print or run a matching self-update action when a newer release is available. |
 
+Tables and details fit the current terminal width. Long paths may be abbreviated
+in tables, and very narrow terminals show each row as labeled fields. Redirect
+output to a file to capture complete paths, for example `obs-agent-connector list > list.txt`.
+
 Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
 
 ## Bootstrap

@@ -53,6 +53,10 @@ dotenv source. Such overrides must also enable the flag. The flag is an internal
 SDK capability verified on desktop 1.2.5, not a guarantee for future client versions
 or upstream responses that omit usage.
 
+A Windows 2.1.0 (26111906) upgrade probe produced two assistant records with
+no usage fields while the profile flag was enabled. The effective desktop
+worker environment for that sample remains unverified.
+
 Config, logs and state are owned by the connector under
 `~/.obs-agent-connector/qwenwork-cn/`: `gtrace.json`, `gtrace-hooks.json`, and `state/`.
 The default remove deletes these managed files and only unregisters connector
@@ -136,9 +140,15 @@ root lookup and name-only metadata lookup remain unverified and are not scanned.
 - Hook callbacks fail open and journal metadata; they never persist Hook prompt,
   response, tool arguments or error text. Background replay reads the transcript
   supplied by the Hook. Stop, SessionEnd and the next UserPromptSubmit trigger replay.
-- Explicit `humanInput.text` records define user turns. `requestSetId` (or UUID)
-  identifies a turn; Stop's `parent_request_set_id` identifies its completed request.
-  Tool result user records and synthetic interruption messages are not new turns.
+- User turns prefer `humanInput.text` and fall back to plain strings or text
+  blocks in `message.content`. Assistant content accepts both shapes. Tool results,
+  system reminders, sidechain records and synthetic interruptions are excluded
+  from user inputs. `requestSetId` (or UUID) identifies a turn, and Stop matches
+  `parent_request_set_id` when present or the turn's timestamp window otherwise.
+- The local Flash CLI path in desktop 2.3.4 on macOS arm64 emits a JSONL transcript
+  under `~/.qwenworkcn/logs/hooks/` when command Hooks are registered. A native
+  prompt and reply were observed as strings, with no `humanInput.text` and no
+  request-set IDs on the corresponding prompt and Stop Hooks.
 - Separate thinking/text/tool records may share `message.id`. They form one
   LLM call, with duplicate record UUIDs and repeated content blocks ignored.
   LLM start times are inferred from transcript boundaries; no TTFT is estimated.
@@ -174,6 +184,18 @@ root lookup and name-only metadata lookup remain unverified and are not scanned.
   environment fields and account metadata are excluded. The journal contains local
   session IDs, transcript paths and native cwd, and is stored with restrictive file permissions.
   Thinking is excluded unless separately opted in as described above.
+- The Agent version comes from each turn's nonblank transcript `version` when
+  present. The collector otherwise reads the installed application metadata
+  from its macOS bundle's short version, the installed `qwen-work-cn` DEB
+  package on Linux, or the running Windows `QwenWorkCN.exe` deployment
+  directory for the Hook's account and session. Windows uses the installed-apps
+  registry entry when the running paths provide no single recognized version.
+  It emits `agent_version` as a resource attribute and `gen_ai.agent.version`
+  on spans.
+  A new local macOS 2.3.4 conversation with no transcript version triggered
+  `Stop` and reported both version fields as `2.3.4` in Guance.
+  A Windows 2.1.0 deployment exposed a `2.1.0-26111906` runtime directory
+  while its installed-apps entry still reported `1.2.5`.
 
 ## Limits
 
@@ -186,9 +208,11 @@ are estimated or attached to the root Agent span.
 Model-provider failures without a terminal event, text-only cancellation without
 the verified structured markers, and subagent relationships remain unverified.
 The adapter conservatively leaves unproven turns pending. Skill metadata is not
-inferred from generic commands; supported evidence is described above. The transcript's `version` is reported as the
-Agent runtime version; it may differ from the desktop app version. History predating Hook
-registration is not assumed complete. A cancelled task can remain local until a
+inferred from generic commands; supported evidence is described above. The
+transcript version may differ from the installed desktop app version. A turn
+with neither version is exported without a version attribute. Native version
+fallback validation on Linux and Windows remains pending. History predating
+Hook registration is not assumed complete. A cancelled task can remain local until a
 later replay trigger. Linux and Windows registration are supported by the shared CLI.
 Maintainer desktop probes used macOS; Windows AMD64 evidence is user-reported.
 No cloud-observability delivery is implied

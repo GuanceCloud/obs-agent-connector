@@ -85,7 +85,7 @@ func discover(args []string) error {
 	}
 
 	fmt.Println("Discover plan:")
-	printTable([]string{"AGENT", "COMMAND", "PLUGIN", "VERSION", "ACTION"}, rows)
+	printTable([]string{"AGENT", "COMMAND", "PLUGIN", "VERSION", "ACTION"}, rows, flexibleColumn{index: 1, abbreviate: true})
 	if desktopBlocker != nil {
 		printSingleDetail("Claude Desktop", desktopBlocker.Error())
 	}
@@ -268,7 +268,7 @@ func discover(args []string) error {
 	for _, result := range results {
 		summaryRows = append(summaryRows, []string{result.Agent, result.Result, result.Detail})
 	}
-	printTable([]string{"AGENT", "RESULT", "DETAIL"}, summaryRows)
+	printTable([]string{"AGENT", "RESULT", "DETAIL"}, summaryRows, flexibleColumn{index: 2})
 
 	if hadFailure {
 		return fmt.Errorf("one or more plugin installs failed")

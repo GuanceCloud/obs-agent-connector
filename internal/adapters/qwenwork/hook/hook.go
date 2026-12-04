@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/qwenwork/buildinfo"
@@ -264,8 +265,9 @@ func Run(o RunOptions) error {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
+	appVersion := sync.OnceValue(installedAppVersion)
 	for _, turn := range turns {
-		if err := export(cfg, turn, o.HTTPClient); err != nil {
+		if err := export(cfg, turn, o.HTTPClient, appVersion); err != nil {
 			replayDiagnostic(cfg, observedAt, "export_failed")
 			return err
 		}
@@ -284,7 +286,7 @@ func replayDiagnostic(cfg config.Config, at int64, outcome string) {
 }
 
 func exists(path string) bool { _, err := os.Stat(path); return err == nil }
-func export(cfg config.Config, turn model.Turn, httpClient *http.Client) error {
+func export(cfg config.Config, turn model.Turn, httpClient *http.Client, appVersion func() string) error {
 	manager := state.Manager{Root: filepath.Join(cfg.StateDir, "uploads")}
 	claim, err := manager.Claim(turn.SessionID, turn.TurnID, parse.Hash(turn.TurnID))
 	if errors.Is(err, state.ErrAlreadyCompleted) {
@@ -297,6 +299,9 @@ func export(cfg config.Config, turn model.Turn, httpClient *http.Client) error {
 		return fmt.Errorf("QwenWorkCN turn upload is already active")
 	}
 	defer claim.Release()
+	if strings.TrimSpace(turn.AgentVersion) == "" {
+		turn.AgentVersion = appVersion()
+	}
 	spans := (semantic.Builder{ScopeName: "gtrace-qwenwork-cn-collector", ScopeVersion: buildinfo.Version}).Build(turn)
 	stableSpanIDs(spans, turn)
 	if len(spans) == 0 {
