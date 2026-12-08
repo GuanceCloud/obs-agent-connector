@@ -32,6 +32,7 @@ func RunCLI(args []string) int {
 	fs := flag.NewFlagSet("hook omp", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	snapshotPath := fs.String("snapshot", "", "Terminal snapshot file")
+	prepare := fs.Bool("prepare-snapshot", false, "Filter a terminal snapshot from stdin before writing it")
 	path := fs.String("config", agentfiles.ConfigPath(home, "omp"), "Runtime configuration")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *snapshotPath == "" {
 		return 1
@@ -40,6 +41,17 @@ func RunCLI(args []string) int {
 	if err != nil {
 		return 1
 	}
+	if cfg.PrivacyInvalid {
+		appendLog(cfg.LogFile, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
+	}
+	if *prepare {
+		if err := prepareSnapshot(os.Stdin, *snapshotPath, cfg); err != nil {
+			appendLog(cfg.LogFile, "snapshot preparation failed", map[string]any{"code": "PREPARE_FAILED"})
+			return 1
+		}
+		return 0
+	}
+
 	if err := ProcessFile(*snapshotPath, cfg, nil); err != nil {
 		appendLog(cfg.LogFile, "OMP telemetry error", map[string]any{"stage": "process", "code": "PROCESS_FAILED"})
 		return 1
@@ -47,34 +59,42 @@ func RunCLI(args []string) int {
 	return 0
 }
 
-// ProcessFile handles one JS-owned handoff file, never scans for pending uploads.
+// ProcessFile handles one connector handoff file, never scans for pending uploads.
 func ProcessFile(path string, cfg config.Config, client *http.Client) error {
-	// Refuse arbitrary paths: only regular JSON files in OMP's handoff directory.
-	absolute, err := filepath.Abs(path)
+	absolute, err := validateSnapshotPath(path, cfg)
 	if err != nil {
 		return err
-	}
-	directory, err := filepath.Abs(filepath.Join(cfg.StateDir, "queue"))
-	if err != nil {
-		return err
-	}
-	if filepath.Dir(absolute) != directory || !strings.HasSuffix(absolute, ".json") {
-		return errors.New("invalid OMP snapshot path")
-	}
-	info, err := os.Lstat(absolute)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("invalid OMP snapshot file")
 	}
 	cleanup(cfg, time.Now())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return processSnapshot(ctx, absolute, cfg, client)
+}
+
+func validateSnapshotPath(path string, cfg config.Config) (string, error) {
+	// Refuse arbitrary paths: only regular JSON files in OMP's handoff directory.
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	directory, err := filepath.Abs(filepath.Join(cfg.StateDir, "queue"))
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(absolute) != directory || !strings.HasSuffix(absolute, ".json") {
+		return "", errors.New("invalid OMP snapshot path")
+	}
+	info, err := os.Lstat(absolute)
+	if os.IsNotExist(err) {
+		return absolute, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("invalid OMP snapshot file")
+	}
+	return absolute, nil
 }
 
 // Cleanup runs for disabled capture, parse errors, and exhausted uploads alike.
@@ -95,7 +115,7 @@ func processSnapshot(ctx context.Context, path string, cfg config.Config, client
 	if err != nil {
 		return err
 	}
-	if info.Size() > 9*1024*1024 {
+	if info.Size() > maxSnapshotBytes {
 		return errors.New("OMP snapshot exceeds size limit")
 	}
 	body, err := os.ReadFile(path)

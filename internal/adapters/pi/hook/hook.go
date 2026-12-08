@@ -33,6 +33,7 @@ func RunCLI(args []string) int {
 	fs := flag.NewFlagSet("hook pi", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	snapshotPath := fs.String("snapshot", "", "Terminal snapshot file")
+	prepare := fs.Bool("prepare-snapshot", false, "Filter a terminal snapshot from stdin before writing it")
 	path := fs.String("config", agentfiles.ConfigPath(home, "pi"), "Runtime configuration")
 	drain := fs.Bool("drain", false, "Drain queued Pi snapshots")
 	workerLock := fs.String("worker-lock", "", "Pi worker lock file")
@@ -43,6 +44,17 @@ func RunCLI(args []string) int {
 	if err != nil {
 		return 1
 	}
+	if cfg.PrivacyInvalid {
+		appendLog(cfg.LogFile, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
+	}
+	if *prepare {
+		if err := prepareSnapshot(os.Stdin, *snapshotPath, cfg); err != nil {
+			appendLog(cfg.LogFile, "snapshot preparation failed", map[string]any{"code": "PREPARE_FAILED"})
+			return 1
+		}
+		return 0
+	}
+
 	var processErr error
 	if *drain {
 		processErr = DrainQueue(*snapshotPath, *workerLock, cfg, nil)
@@ -56,7 +68,7 @@ func RunCLI(args []string) int {
 	return 0
 }
 
-// ProcessFile handles one JS-owned handoff file. Upload failures keep the file
+// ProcessFile handles one connector handoff file. Upload failures keep the file
 // for a bounded opportunistic retry launched by a later terminal request.
 func ProcessFile(path string, cfg config.Config, client *http.Client) error {
 	absolute, err := validateSnapshotPath(path, cfg)
@@ -197,8 +209,8 @@ func processSnapshot(ctx context.Context, path string, cfg config.Config, client
 	if err != nil {
 		return err
 	}
-	if info.Size() > 9*1024*1024 {
-		return errors.New("Pi snapshot exceeds size limit")
+	if info.Size() > maxSnapshotBytes {
+		return errors.Join(errors.New("Pi snapshot exceeds size limit"), removeSnapshot(path, cfg))
 	}
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -212,6 +224,17 @@ func processSnapshot(ctx context.Context, path string, cfg config.Config, client
 		_ = removeSnapshot(path, cfg)
 		return err
 	}
+	filtered := snapshot.Filter(cfg)
+	if filtered.PrivacyRevision != snapshot.PrivacyRevision {
+		// A legacy or stale-policy snapshot can be retried later. Replace
+		// it before any network attempt so the queue retains safe content.
+		body, err = writeSnapshot(path, filtered)
+		if err != nil {
+			return errors.Join(err, removeSnapshot(path, cfg))
+		}
+		snapshot = filtered
+	}
+
 	if err := uploadSnapshotContext(ctx, snapshot, body, cfg, client); err != nil {
 		return err
 	}

@@ -17,33 +17,15 @@ func identityID(session, turn, kind, call string) string {
 }
 
 func linkedSpans(turn model.Turn, snapshot parse.Snapshot) []model.Span {
-	spans := buildSpans(turn)
-	if len(spans) == 0 {
-		return spans
-	}
-	ids := map[string]string{spans[0].SpanID: identityID(turn.SessionID, turn.TurnID, "root", "")}
-	for _, span := range spans {
-		if span.Attributes["gen_ai.operation.name"] == "execute_tool" {
-			if call, ok := span.Attributes["gen_ai.tool.call.id"].(string); ok && call != "" {
-				ids[span.SpanID] = identityID(turn.SessionID, turn.TurnID, "tool", call)
-			}
-		}
-	}
-	traceID := snapshot.TraceID
-	if decoded, err := hex.DecodeString(traceID); err != nil || len(decoded) != 16 || traceID == "00000000000000000000000000000000" {
-		traceID = spans[0].TraceID
-	}
-	for i := range spans {
-		spans[i].TraceID = traceID
-		if id, ok := ids[spans[i].SpanID]; ok {
-			spans[i].SpanID = id
-		}
-		if id, ok := ids[spans[i].ParentID]; ok {
-			spans[i].ParentID = id
+	turn.TraceID = snapshot.TraceID
+	turn.RootSpanID = identityID(turn.SessionID, turn.TurnID, "root", "")
+	for index := range turn.ToolCalls {
+		if call := &turn.ToolCalls[index]; call.CallID != "" {
+			call.SpanID = identityID(turn.SessionID, turn.TurnID, "tool", call.CallID)
 		}
 	}
 	if parent := snapshot.Parent; parent != nil {
-		spans[0].ParentID = identityID(parent.SessionID, parent.TurnID, "tool", parent.ToolCallID)
+		turn.ParentSpanID = identityID(parent.SessionID, parent.TurnID, "tool", parent.ToolCallID)
 	}
-	return spans
+	return buildSpans(turn)
 }

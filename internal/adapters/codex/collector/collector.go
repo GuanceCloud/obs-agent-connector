@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,6 +22,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/sidecar"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 	previewcore "github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/util"
 )
@@ -253,21 +256,28 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 		"received_at":  time.Now().UTC().Format(time.RFC3339Nano),
 	}
 
+	rootCapture := contentCapture{mode: cfg.CaptureContent, policy: cfg.Privacy, maxChars: maxChars}
+	userInput, userPreview := rootCapture.pair(privacy.UserInput, "gen_ai.input.messages.0.parts.0.content", turn.UserInput)
+	finalOutput, finalPreview := rootCapture.pair(privacy.AssistantOutput, "gen_ai.output.messages.0.parts.0.content", turn.FinalOutput)
+	instructions := buildSystemInstructions(sessionMeta, turn.InvocationParams, &rootCapture)
+	definitions := buildToolDefinitions(turn.InvocationParams, &rootCapture)
+	stopSequences := rootCapture.apply(privacy.SystemInstructions, attrRequestStopSequences, firstNonNil(turn.InvocationParams["stop_sequences"], turn.InvocationParams["stop"]))
+
 	rootAttrs := commonAttributes(cfg, sessionMeta)
 	setAttr(rootAttrs, "run_id", turn.TurnID)
 	setAttr(rootAttrs, "run_ids", turn.TurnID)
 	setAttr(rootAttrs, attrOperationName, "invoke_agent")
 	setAttr(rootAttrs, attrProviderName, sessionMeta.ModelProvider)
 	setModelAttrs(rootAttrs, turn.Model)
-	setRequestAttributes(rootAttrs, turn.InvocationParams, maxChars)
-	setAttr(rootAttrs, attrSystemInstructions, buildSystemInstructions(sessionMeta, turn.InvocationParams, maxChars))
+	setRequestAttributes(rootAttrs, turn.InvocationParams, definitions, stopSequences)
+	setAttr(rootAttrs, attrSystemInstructions, instructions)
 	setAttr(rootAttrs, attrResponseFinishReasons, []string{boolFinishReason(turn)})
-	setAttr(rootAttrs, "input_preview", preview(turn.UserInput, maxChars))
+	setAttr(rootAttrs, "input_preview", preview(userPreview, maxChars))
 	setAttr(rootAttrs, "input_length", strLen(turn.UserInput))
-	setAttr(rootAttrs, "output_preview", preview(turn.FinalOutput, maxChars))
+	setAttr(rootAttrs, "output_preview", preview(finalPreview, maxChars))
 	setAttr(rootAttrs, "output_length", strLen(turn.FinalOutput))
-	setAttr(rootAttrs, attrInputMessages, buildInputMessages(turn.UserInput, nil, maxChars))
-	setAttr(rootAttrs, attrOutputMessages, buildOutputMessages(turn.FinalOutput, "", nil, boolFinishReason(turn), maxChars))
+	setAttr(rootAttrs, attrInputMessages, buildInputMessages(userInput, nil, maxChars))
+	setAttr(rootAttrs, attrOutputMessages, buildOutputMessages(finalOutput, nil, nil, boolFinishReason(turn), maxChars))
 	setAttr(rootAttrs, "tool_count", countToolCalls(turn))
 	setAttr(rootAttrs, "final_status", statusFromTurn(turn))
 	setAttr(rootAttrs, "status", turnStatusValue(turn.Aborted))
@@ -283,11 +293,30 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 		makeSpan(traceID, rootSpanID, parentID, "invoke_agent", turn.StartTime, turn.EndTime, rootAttrs, resource, scope, ingest, spanStatus(turn.Aborted, "")),
 	}
 
+	privacy.AttachFindings(&spans[0], rootCapture.findings)
+
 	var previousToolResults any
 	var previousToolCalls []*model.ToolCall
 	for index, step := range turn.Steps {
 		generationSpanID := randomSpanID()
 		toolToSkill := buildSkillContexts(step.ToolCalls)
+		callCapture := contentCapture{mode: cfg.CaptureContent, policy: cfg.Privacy, maxChars: maxChars}
+		reasoning, reasoningPreview := callCapture.pair(privacy.AssistantOutput, "gen_ai.output.messages.0.parts.0.reasoning", step.Reasoning)
+		text, textPreview := callCapture.pair(privacy.AssistantOutput, "gen_ai.output.messages.0.parts.0.content", step.Text)
+		safeCalls := make([]*model.ToolCall, 0, len(step.ToolCalls))
+		previewCalls := make([]*model.ToolCall, 0, len(step.ToolCalls))
+		toolCaptures := make([]contentCapture, 0, len(step.ToolCalls))
+		for _, tc := range step.ToolCalls {
+			capture := contentCapture{mode: cfg.CaptureContent, policy: cfg.Privacy, maxChars: maxChars}
+			safe, forPreview := *tc, *tc
+			safe.Args, forPreview.Args = capture.pair(privacy.ToolArguments, attrToolCallArguments, tc.Args)
+			safe.Output, forPreview.Output = capture.pair(privacy.ToolResults, attrToolCallResult, tc.Output)
+			errorValue, errorPreview := capture.pair(privacy.ToolResults, attrToolCallResult+".error", tc.Error)
+			safe.Error, forPreview.Error = util.ToText(errorValue), util.ToText(errorPreview)
+			safeCalls = append(safeCalls, &safe)
+			previewCalls = append(previewCalls, &forPreview)
+			toolCaptures = append(toolCaptures, capture)
+		}
 		usage := usageDetailsFromMap(step.Usage)
 		llmRequestStart := llmRequestStartTime(turn, index)
 		ttft := int64(0)
@@ -296,8 +325,14 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 		}
 		generationInput := previousToolResults
 		if index == 0 {
-			generationInput = turn.UserInput
+			generationInput = userPreview
 		}
+
+		serializedTools, previewTools := safeCalls, previewCalls
+		if !cfg.Privacy.Allows(cfg.CaptureContent, privacy.ToolArguments) {
+			serializedTools, previewTools = nil, nil
+		}
+		generationOutput := buildGenerationOutput(textPreview, reasoningPreview, previewTools, maxChars)
 
 		llmAttrs := commonAttributes(cfg, sessionMeta)
 		setAttr(llmAttrs, "run_id", turn.TurnID)
@@ -305,15 +340,15 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 		setAttr(llmAttrs, attrOperationName, "chat")
 		setAttr(llmAttrs, attrProviderName, sessionMeta.ModelProvider)
 		setModelAttrs(llmAttrs, turn.Model)
-		setRequestAttributes(llmAttrs, turn.InvocationParams, maxChars)
-		setAttr(llmAttrs, attrSystemInstructions, buildSystemInstructions(sessionMeta, turn.InvocationParams, maxChars))
+		setRequestAttributes(llmAttrs, turn.InvocationParams, definitions, stopSequences)
+		setAttr(llmAttrs, attrSystemInstructions, instructions)
 		setAttr(llmAttrs, attrResponseFinishReasons, []string{stepFinishReason(step)})
 		setAttr(llmAttrs, "input_preview", preview(generationInput, maxChars))
 		setAttr(llmAttrs, "input_length", previewLen(generationInput, maxChars))
-		setAttr(llmAttrs, "output_preview", preview(buildGenerationOutput(step, maxChars), maxChars))
-		setAttr(llmAttrs, "output_length", previewLen(buildGenerationOutput(step, maxChars), maxChars))
-		setAttr(llmAttrs, attrInputMessages, buildInputMessages(firstStepInput(index, turn.UserInput), previousToolCalls, maxChars))
-		setAttr(llmAttrs, attrOutputMessages, buildOutputMessages(step.Text, step.Reasoning, step.ToolCalls, stepFinishReason(step), maxChars))
+		setAttr(llmAttrs, "output_preview", preview(generationOutput, maxChars))
+		setAttr(llmAttrs, "output_length", previewLen(generationOutput, maxChars))
+		setAttr(llmAttrs, attrInputMessages, buildInputMessages(firstStepInput(index, userInput), previousToolCalls, maxChars))
+		setAttr(llmAttrs, attrOutputMessages, buildOutputMessages(text, reasoning, serializedTools, stepFinishReason(step), maxChars))
 		setAttr(llmAttrs, "output_kind", outputKind(step))
 		setUsageAttrs(llmAttrs, usage)
 		setAttr(llmAttrs, "step_index", index)
@@ -333,7 +368,11 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 		}
 		spans = append(spans, makeSpan(traceID, generationSpanID, rootSpanID, "llm", llmStart, llmEnd, llmAttrs, resource, scope, ingest, model.SpanStatus{Code: "STATUS_CODE_OK"}))
 
+		privacy.AttachFindings(&spans[len(spans)-1], callCapture.findings)
+
 		for messageIndex, message := range assistantMessagesFromStep(step) {
+			assistantCapture := contentCapture{mode: cfg.CaptureContent, policy: cfg.Privacy, maxChars: maxChars}
+			text, textPreview := assistantCapture.pair(privacy.AssistantOutput, "gen_ai.output.messages.0.parts.0.content", message.Text)
 			assistantAttrs := commonAttributes(cfg, sessionMeta)
 			setAttr(assistantAttrs, "run_id", turn.TurnID)
 			setAttr(assistantAttrs, "run_ids", turn.TurnID)
@@ -341,9 +380,9 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 			setModelAttrs(assistantAttrs, turn.Model)
 			setAttr(assistantAttrs, attrOutputType, "text")
 			setAttr(assistantAttrs, "role", "assistant")
-			setAttr(assistantAttrs, "output_preview", preview(message.Text, maxChars))
+			setAttr(assistantAttrs, "output_preview", preview(textPreview, maxChars))
 			setAttr(assistantAttrs, "output_length", strLen(message.Text))
-			setAttr(assistantAttrs, attrOutputMessages, buildOutputMessages(message.Text, "", nil, "stop", maxChars))
+			setAttr(assistantAttrs, attrOutputMessages, buildOutputMessages(text, nil, nil, "stop", maxChars))
 			setAttr(assistantAttrs, "output_kind", "text")
 			setAttr(assistantAttrs, "assistant_message_start_time", isoFromMs(message.StartTime))
 			setAttr(assistantAttrs, "assistant_message_end_time", isoFromMs(message.EndTime))
@@ -354,13 +393,29 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 			setAttr(assistantAttrs, "message_index", messageIndex)
 			setAttr(assistantAttrs, "status", "ok")
 			spans = append(spans, makeSpan(traceID, randomSpanID(), rootSpanID, "assistant", message.StartTime, message.EndTime, assistantAttrs, resource, scope, ingest, model.SpanStatus{Code: "STATUS_CODE_OK"}))
+			privacy.AttachFindings(&spans[len(spans)-1], assistantCapture.findings)
 		}
 
-		for _, tc := range step.ToolCalls {
+		for toolIndex, tc := range step.ToolCalls {
+			safe, forPreview := safeCalls[toolIndex], previewCalls[toolIndex]
+			capture := &toolCaptures[toolIndex]
 			skill := toolToSkill[tc]
 			meta := skillMetadata{}
+			var skillPath, skillPathPreview any
 			if skill != nil {
 				meta = skillCache[skill.SkillFile]
+				_, description := capture.pair(privacy.ToolResults, attrSkillDescription, meta.Description)
+				meta.Description = util.ToText(description)
+				meta.Version = util.ToText(capture.apply(privacy.ToolResults, attrSkillVersion, meta.Version))
+				skillPath, skillPathPreview = capture.pair(privacy.ToolArguments, attrSkillPath, skill.SkillFile)
+				// The path can also come from a command rather than an explicit
+				// path argument. Do not reintroduce any edited argument here.
+				if util.ToText(tc.Args) != util.ToText(safe.Args) {
+					skillPath, skillPathPreview = nil, nil
+				}
+				if tc.Output != nil && util.ToText(tc.Output) != util.ToText(safe.Output) {
+					meta = skillMetadata{}
+				}
 			}
 			toolAttrs := commonAttributes(cfg, sessionMeta)
 			toolSpanID := randomSpanID()
@@ -372,20 +427,21 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 			setAttr(toolAttrs, attrToolName, firstNonEmptyString(tc.Name, "tool"))
 			setAttr(toolAttrs, attrToolCallID, tc.CallID)
 			setAttr(toolAttrs, attrTriggeredByLlmSpanID, generationSpanID)
-			setAttr(toolAttrs, "tool_command", preview(toolCommand(tc), maxChars))
-			setAttr(toolAttrs, attrToolCallArguments, preview(tc.Args, maxChars))
-			setAttr(toolAttrs, attrToolCallResult, capturedValue(tc.Output, maxChars))
-			setSkillAttributes(toolAttrs, skill, meta, skillResultStatus(tc), tc.CallID, maxChars)
+			setAttr(toolAttrs, "tool_command", preview(toolCommand(forPreview), maxChars))
+			setAttr(toolAttrs, attrToolCallArguments, preview(forPreview.Args, maxChars))
+			setAttr(toolAttrs, attrToolCallResult, capturedValue(safe.Output, maxChars))
+			setSkillAttributes(toolAttrs, skill, meta, skillResultStatus(tc), tc.CallID, maxChars, skillPath)
 			setAttr(toolAttrs, "tool_result_status", skillResultStatus(tc))
 			setAttr(toolAttrs, "status", toolStatusValue(tc))
-			setAttr(toolAttrs, "reason", preview(tc.Error, maxChars))
+			setAttr(toolAttrs, "reason", preview(forPreview.Error, maxChars))
 			setAttr(toolAttrs, "error.type", toolErrorType(tc))
 			toolEnd := step.EndTime
 			if tc.HasEnd {
 				toolEnd = tc.EndTime
 			}
-			spans = append(spans, makeSpan(traceID, toolSpanID, rootSpanID, "tool:"+firstNonEmptyString(tc.Name, "tool"), tc.StartTime, toolEnd, toolAttrs, resource, scope, ingest, spanStatus(tc.Error != "", tc.Error)))
+			spans = append(spans, makeSpan(traceID, toolSpanID, rootSpanID, "tool:"+firstNonEmptyString(tc.Name, "tool"), tc.StartTime, toolEnd, toolAttrs, resource, scope, ingest, spanStatus(tc.Error != "", safe.Error)))
 
+			privacy.AttachFindings(&spans[len(spans)-1], capture.findings)
 			if skill == nil {
 				continue
 			}
@@ -395,19 +451,19 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 			setAttr(skillAttrs, attrOperationName, "skill")
 			setAttr(skillAttrs, attrProviderName, sessionMeta.ModelProvider)
 			setModelAttrs(skillAttrs, turn.Model)
-			setSkillAttributes(skillAttrs, skill, meta, skillResultStatus(tc), tc.CallID, maxChars)
+			setSkillAttributes(skillAttrs, skill, meta, skillResultStatus(tc), tc.CallID, maxChars, skillPath)
 			setAttr(skillAttrs, "tool_count", 1)
-			setAttr(skillAttrs, "input_preview", preview(skill.SkillFile, maxChars))
-			setAttr(skillAttrs, "output_preview", preview(util.ToText(tc.Output), maxChars))
+			setAttr(skillAttrs, "input_preview", preview(skillPathPreview, maxChars))
+			setAttr(skillAttrs, "output_preview", preview(forPreview.Output, maxChars))
 			setAttr(skillAttrs, "status", toolStatusValue(tc))
-			setAttr(skillAttrs, "reason", preview(tc.Error, maxChars))
+			setAttr(skillAttrs, "reason", preview(forPreview.Error, maxChars))
 			setAttr(skillAttrs, "error.type", toolErrorType(tc))
-			spans = append(spans, makeSpan(traceID, randomSpanID(), toolSpanID, "skill:"+skill.SkillName, tc.StartTime, toolEnd, skillAttrs, resource, scope, ingest, spanStatus(tc.Error != "", tc.Error)))
+			spans = append(spans, makeSpan(traceID, randomSpanID(), toolSpanID, "skill:"+skill.SkillName, tc.StartTime, toolEnd, skillAttrs, resource, scope, ingest, spanStatus(tc.Error != "", safe.Error)))
 		}
 
-		previousToolResults = previousToolOutputs(step.ToolCalls, maxChars)
+		previousToolResults = previousToolOutputs(previewCalls, maxChars)
 		if len(step.ToolCalls) > 0 {
-			previousToolCalls = step.ToolCalls
+			previousToolCalls = safeCalls
 		} else {
 			previousToolCalls = nil
 		}
@@ -550,7 +606,13 @@ func isObservableTurn(turn *model.Turn, maxChars int) bool {
 }
 
 func preview(value any, maxChars int) any {
-	return previewcore.Attr(value, maxChars)
+	if value == nil || maxChars < 0 {
+		return nil
+	}
+	if text := privacy.FormatPreview(value, maxChars); text != "" {
+		return text
+	}
+	return nil
 }
 
 func strLen(value string) any {
@@ -561,7 +623,10 @@ func strLen(value string) any {
 }
 
 func previewLen(value any, maxChars int) any {
-	return previewcore.Length(value, maxChars)
+	if text, ok := preview(value, maxChars).(string); ok {
+		return strLen(text)
+	}
+	return nil
 }
 
 func setAttr(attributes map[string]any, key string, value any) {
@@ -701,8 +766,8 @@ func normalizeToolDefinition(definition any) any {
 	return normalized
 }
 
-func buildToolDefinitions(invocationParams map[string]any, maxChars int) any {
-	if invocationParams == nil || maxChars < 0 {
+func buildToolDefinitions(invocationParams map[string]any, capture *contentCapture) any {
+	if invocationParams == nil {
 		return nil
 	}
 	raw := invocationParams["tools"]
@@ -721,28 +786,58 @@ func buildToolDefinitions(invocationParams map[string]any, maxChars int) any {
 	}
 	out := make([]any, 0, len(items))
 	for _, item := range items {
-		out = append(out, util.ClipValue(normalizeToolDefinition(item), maxChars))
+		out = append(out, normalizeToolDefinition(item))
 	}
-	return out
+	return capturedValue(capture.apply(privacy.SystemInstructions, attrToolDefinitions, out), capture.maxChars)
 }
 
-func buildSystemInstructions(sessionMeta model.SessionMeta, invocationParams map[string]any, maxChars int) any {
+type contentCapture struct {
+	mode     string
+	policy   privacy.Policy
+	maxChars int
+	findings []privacy.Finding
+}
+
+func (c *contentCapture) apply(category privacy.Category, path string, value any) any {
+	if value == nil || value == "" {
+		return nil
+	}
+	// Preserve the observed representation of structured Codex fields until
+	// the platform can consume findings for credential alerting.
+	safe, findings := c.policy.ApplyObserved(c.mode, category, path, value, 0)
+	c.findings = append(c.findings, findings...)
+	return safe
+}
+
+// Previews historically run the connector's credential sanitizer. Keep the
+// two field formats while applying the same explicit rules to the raw value.
+func (c *contentCapture) pair(category privacy.Category, path string, value any) (any, any) {
+	safe := c.apply(category, path, value)
+	if safe == nil {
+		return nil, nil
+	}
+	preview, _ := c.policy.Apply(c.mode, category, path, value, math.MaxInt)
+	return safe, preview
+}
+
+func buildSystemInstructions(sessionMeta model.SessionMeta, invocationParams map[string]any, capture *contentCapture) any {
 	seen := map[string]bool{}
 	out := make([]map[string]any, 0, 2)
-	appendText := func(value string) {
+	appendText := func(index int, value string) {
 		trimmed := strings.TrimSpace(value)
 		if trimmed == "" || seen[trimmed] {
 			return
 		}
 		seen[trimmed] = true
-		if part := textPart(trimmed, maxChars); part != nil {
+		path := fmt.Sprintf("%s.%d.content", attrSystemInstructions, index)
+		if part := textPart(capture.apply(privacy.SystemInstructions, path, trimmed), capture.maxChars); part != nil {
 			out = append(out, part)
 		}
 	}
-	appendText(sessionMeta.BaseInstructions)
+	appendText(0, sessionMeta.BaseInstructions)
 	if settings, ok := invocationParams["collaboration_mode"].(map[string]any); ok {
 		if nested, ok := settings["settings"].(map[string]any); ok {
-			appendText(asString(nested["developer_instructions"]))
+			appendText(1, asString(nested["developer_instructions"]))
 		}
 	}
 	if len(out) == 0 {
@@ -755,7 +850,7 @@ func buildSystemInstructions(sessionMeta model.SessionMeta, invocationParams map
 	return parts
 }
 
-func setRequestAttributes(attributes map[string]any, invocationParams map[string]any, maxChars int) {
+func setRequestAttributes(attributes map[string]any, invocationParams map[string]any, definitions, stopSequences any) {
 	if attributes == nil {
 		return
 	}
@@ -775,8 +870,8 @@ func setRequestAttributes(attributes map[string]any, invocationParams map[string
 	setAttr(attributes, attrRequestMaxTokens, intOrNil(firstNonNil(invocationParams["max_tokens"], invocationParams["max_output_tokens"])))
 	setAttr(attributes, attrRequestPresencePenalty, floatOrNil(invocationParams["presence_penalty"]))
 	setAttr(attributes, attrRequestFrequencyPenalty, floatOrNil(invocationParams["frequency_penalty"]))
-	setAttr(attributes, attrRequestStopSequences, stringArrayAttr(firstNonNil(invocationParams["stop_sequences"], invocationParams["stop"])))
-	setAttr(attributes, attrToolDefinitions, buildToolDefinitions(invocationParams, maxChars))
+	setAttr(attributes, attrRequestStopSequences, stringArrayAttr(stopSequences))
+	setAttr(attributes, attrToolDefinitions, definitions)
 }
 
 func intOrNil(value any) any {
@@ -844,7 +939,7 @@ func countToolCalls(turn *model.Turn) int {
 	return count
 }
 
-func buildInputMessages(userInput string, toolCalls []*model.ToolCall, maxChars int) any {
+func buildInputMessages(userInput any, toolCalls []*model.ToolCall, maxChars int) any {
 	if maxChars < 0 {
 		return nil
 	}
@@ -925,7 +1020,7 @@ func toolCallResponsePart(tc *model.ToolCall, maxChars int) map[string]any {
 	return part
 }
 
-func buildOutputMessages(text, reasoning string, toolCalls []*model.ToolCall, finishReason string, maxChars int) any {
+func buildOutputMessages(text, reasoning any, toolCalls []*model.ToolCall, finishReason string, maxChars int) any {
 	if maxChars < 0 {
 		return nil
 	}
@@ -976,13 +1071,13 @@ func assistantMessagesFromStep(step *model.Step) []*model.AssistantMessage {
 	if len(step.AssistantMessages) > 0 {
 		out := make([]*model.AssistantMessage, 0, len(step.AssistantMessages))
 		for _, message := range step.AssistantMessages {
-			if preview(message.Text, 1) != nil {
+			if strings.TrimSpace(message.Text) != "" {
 				out = append(out, message)
 			}
 		}
 		return out
 	}
-	if preview(step.Text, 1) != nil {
+	if strings.TrimSpace(step.Text) != "" {
 		return []*model.AssistantMessage{{
 			Text:      step.Text,
 			StartTime: step.StartTime,
@@ -1015,27 +1110,29 @@ func llmRequestStartTime(turn *model.Turn, index int) int64 {
 	return latestStepChildEndTime(previous)
 }
 
-func buildGenerationOutput(step *model.Step, maxChars int) any {
+func buildGenerationOutput(text, reasoning any, calls []*model.ToolCall, maxChars int) any {
 	if maxChars < 0 {
 		return nil
 	}
 	output := map[string]any{}
-	if step.Text != "" {
-		output["content"] = util.ClipValue(step.Text, maxChars)
+	if text != nil {
+		output["content"] = util.ClipValue(text, maxChars)
 	}
-	if step.Reasoning != "" {
-		output["reasoning"] = util.ClipValue(step.Reasoning, maxChars)
+	if reasoning != nil {
+		output["reasoning"] = util.ClipValue(reasoning, maxChars)
 	}
-	if len(step.ToolCalls) > 0 {
-		toolCalls := make([]map[string]any, 0, len(step.ToolCalls))
-		for _, tc := range step.ToolCalls {
+	if len(calls) > 0 {
+		toolCalls := make([]map[string]any, 0, len(calls))
+		for _, tc := range calls {
 			toolCalls = append(toolCalls, map[string]any{
 				"id":        tc.CallID,
 				"name":      tc.Name,
 				"arguments": capturedValue(tc.Args, maxChars),
 			})
 		}
-		output["tool_calls"] = toolCalls
+		if len(toolCalls) > 0 {
+			output["tool_calls"] = toolCalls
+		}
 	}
 	if len(output) == 0 {
 		return nil
@@ -1284,7 +1381,7 @@ func extractSkillDescription(content string) string {
 	return ""
 }
 
-func setSkillAttributes(attributes map[string]any, skill *skillContext, metadata skillMetadata, resultStatus, skillCallID string, maxChars int) {
+func setSkillAttributes(attributes map[string]any, skill *skillContext, metadata skillMetadata, resultStatus, skillCallID string, maxChars int, skillPath any) {
 	description := preview(metadata.Description, maxChars)
 	if skill != nil {
 		setAttr(attributes, attrSkillNameCompat, skill.SkillName)
@@ -1293,8 +1390,8 @@ func setSkillAttributes(attributes map[string]any, skill *skillContext, metadata
 		setAttr(attributes, attrSkillName, skill.SkillName)
 		setAttr(attributes, attrSkillSourceType, skill.SkillSourceType)
 		if maxChars >= 0 {
-			setAttr(attributes, attrSkillPathCompat, skill.SkillFile)
-			setAttr(attributes, attrSkillPath, skill.SkillFile)
+			setAttr(attributes, attrSkillPathCompat, skillPath)
+			setAttr(attributes, attrSkillPath, skillPath)
 		}
 	}
 	setAttr(attributes, attrSkillDescriptionCompat, description)
@@ -1366,7 +1463,12 @@ func previousToolOutputs(toolCalls []*model.ToolCall, maxChars int) any {
 		if tc.Error != "" {
 			entry["error"] = util.ClipValue(tc.Error, maxChars)
 		}
-		out = append(out, entry)
+		if len(entry) > 1 {
+			out = append(out, entry)
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -1378,7 +1480,7 @@ func capturedValue(value any, maxChars int) any {
 	return util.ClipValue(value, maxChars)
 }
 
-func firstStepInput(index int, userInput string) string {
+func firstStepInput(index int, userInput any) any {
 	if index == 0 {
 		return userInput
 	}

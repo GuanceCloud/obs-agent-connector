@@ -1,0 +1,238 @@
+package parse
+
+import (
+	"fmt"
+	"path/filepath"
+	"slices"
+
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/omp/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
+)
+
+const (
+	toolArgumentsPath = "gen_ai.tool.call.arguments"
+	toolResultsPath   = "gen_ai.tool.call.result"
+)
+
+// Prepare filters new bridge data before it enters the queue.
+func (s Snapshot) Prepare(cfg config.Config) Snapshot {
+	s.PrivacyRevision = ""
+	return s.filter(cfg, cfg.Privacy.ApplyBridge)
+}
+
+// Filter enforces the current policy on legacy files and snapshots prepared
+// under a different policy. A same-policy retry reuses the stored safe values.
+func (s Snapshot) Filter(cfg config.Config) Snapshot {
+	return s.filter(cfg, cfg.Privacy.Apply)
+}
+
+type applyContent func(mode string, category privacy.Category, path string, value any, maxChars int) (any, []privacy.Finding)
+
+func (s Snapshot) filter(cfg config.Config, apply applyContent) Snapshot {
+	revision := fmt.Sprintf("1/%s/%s/%d", cfg.Privacy.Fingerprint(), cfg.CaptureContent, cfg.MaxChars)
+	if s.PrivacyRevision == revision {
+		return s
+	}
+	s.PrivacyRevision = revision
+	s.Events = slices.Clone(s.Events)
+	for i := range s.Events {
+		e := &s.Events[i]
+		e.Findings = nil
+		capture := snapshotCapture{cfg: cfg, applyPolicy: apply, findings: &e.Findings}
+		switch e.Type {
+		case "context":
+			e.Messages = slices.Clone(e.Messages)
+			for j, message := range e.Messages {
+				e.Messages[j] = filterMessage(message, cfg, apply, "input", j, s.Parent != nil)
+			}
+		case "input":
+			e.Message = filterMessage(e.Message, cfg, apply, "input", 0, s.Parent != nil)
+		case "assistant":
+			e.Message = filterMessage(e.Message, cfg, apply, "output", 0, false)
+		case "tool_start":
+			args, _ := e.Args.(map[string]any)
+			rawPath, _ := args["path"].(string)
+			if e.Name == "read" {
+				e.Skill = filterSkill(e.Skill, rawPath, capture)
+			} else {
+				e.Skill = nil
+			}
+			e.Args = capture.apply(privacy.ToolArguments, toolArgumentsPath, e.Args)
+			if e.Skill != nil && rawPath != "" {
+				safeArgs, _ := e.Args.(map[string]any)
+				if safeArgs["path"] != rawPath {
+					e.Skill.Path = ""
+				}
+			}
+		case "tool_end":
+			e.Result = capture.apply(privacy.ToolResults, toolResultsPath, omitResultImages(e.Result))
+		}
+		// Keep content only in the event slots that own it. Legacy queue
+		// files and future bridge updates may contain additional fields.
+		if e.Type != "input" && e.Type != "assistant" {
+			e.Message = Message{}
+		}
+		if e.Type != "context" {
+			e.Messages = nil
+		}
+		if e.Type != "tool_start" {
+			e.Args, e.Skill = nil, nil
+		}
+		if e.Type != "tool_end" {
+			e.Result = nil
+		}
+	}
+	return s
+}
+
+type snapshotCapture struct {
+	cfg         config.Config
+	applyPolicy applyContent
+	findings    *[]privacy.Finding
+}
+
+func (c snapshotCapture) apply(category privacy.Category, path string, value any) any {
+	if value == nil || value == "" {
+		return nil
+	}
+	value, findings := c.applyPolicy(c.cfg.CaptureContent, category, path, value, c.cfg.MaxChars)
+	*c.findings = append(*c.findings, findings...)
+	return value
+}
+
+func filterSkill(skill *SkillIdentity, rawPath string, capture snapshotCapture) *SkillIdentity {
+	if skill == nil && filepath.Base(rawPath) == "SKILL.md" {
+		skill = &SkillIdentity{Name: filepath.Base(filepath.Dir(rawPath)), Path: rawPath}
+	}
+	if skill == nil {
+		return nil
+	}
+	safe := *skill
+	safe.Name = privacy.Preview(skill.Name, 256)
+	if path, ok := capture.apply(privacy.ToolArguments, "gen_ai.skill.path", skill.Path).(string); ok {
+		safe.Path = path
+	} else {
+		safe.Path = ""
+	}
+	return &safe
+}
+
+func filterMessage(m Message, cfg config.Config, apply applyContent, direction string, index int, childInput bool) Message {
+	m.Findings = nil
+	capture := snapshotCapture{cfg: cfg, applyPolicy: apply, findings: &m.Findings}
+	path := fmt.Sprintf("gen_ai.%s.messages.%d.parts", direction, index)
+	if m.TextLength == nil {
+		length := messageLength(m)
+		m.TextLength = &length
+	}
+	m.HasText = m.HasText || textContent(m.Content) != ""
+	m.HasContent = m.HasContent || m.HasText
+	category := privacy.SystemInstructions
+	switch m.Role {
+	case "user":
+		if childInput || (!m.Synthetic && m.Attribution != "agent") {
+			category = privacy.UserInput
+		}
+	case "developer":
+		if m.UserInitiated {
+			category = privacy.UserInput
+		}
+	case "custom":
+		if m.Attribution != "user" {
+			m.Content, m.ErrorMessage = nil, ""
+			return m
+		}
+		category = privacy.UserInput
+	case "assistant":
+		category = privacy.AssistantOutput
+	case "toolResult", "tool":
+		category = privacy.ToolResults
+	case "system":
+	default:
+		m.Content, m.ErrorMessage = nil, ""
+		return m
+	}
+	if m.Role == "assistant" {
+		m.ErrorMessage, _ = capture.apply(privacy.AssistantOutput, "gen_ai.response.error", m.ErrorMessage).(string)
+	} else {
+		m.ErrorMessage = ""
+	}
+	if category == privacy.ToolResults {
+		m.Content = capture.apply(category, toolResultsPath, textContent(m.Content))
+		return m
+	}
+	switch raw := m.Content.(type) {
+	case string:
+		m.Content = capture.apply(category, path+".0.content", raw)
+	case []any:
+		parts := make([]any, 0, min(len(raw), 100))
+		for i, item := range raw[:min(len(raw), 100)] {
+			part, _ := item.(map[string]any)
+			switch part["type"] {
+			case "text", "thinking":
+				kind, _ := part["type"].(string)
+				partPath := fmt.Sprintf("%s.%d.content", path, i)
+				if safe, ok := capture.apply(category, partPath, part[kind]).(string); ok {
+					parts = append(parts, map[string]any{"type": kind, kind: safe})
+				} else {
+					// Preserve indices for replay under a changed policy.
+					parts = append(parts, map[string]any{"type": "omitted"})
+				}
+			case "toolCall":
+				safe := map[string]any{"type": "toolCall"}
+				if id, ok := part["id"].(string); ok {
+					safe["id"] = id
+				}
+				if name, ok := part["name"].(string); ok {
+					safe["name"] = privacy.Preview(name, cfg.MaxChars)
+				}
+				if args := capture.apply(privacy.ToolArguments, toolArgumentsPath, part["arguments"]); args != nil {
+					safe["arguments"] = args
+				}
+				parts = append(parts, safe)
+			default:
+				// Image bytes, opaque metadata and signatures are absent
+				// from captured message content in all modes.
+				parts = append(parts, map[string]any{"type": "omitted"})
+			}
+		}
+		m.Content = parts
+	default:
+		m.Content = nil
+	}
+	return m
+}
+
+func findingsAnnotation(findings []privacy.Finding) func(*model.Span) {
+	if len(findings) == 0 {
+		return nil
+	}
+	return func(span *model.Span) {
+		privacy.AttachFindings(span, findings)
+	}
+}
+
+// OMP's bridge has always omitted image bytes. Keep that behavior when a
+// legacy terminal snapshot contains a raw native result part.
+func omitResultImages(value any) any {
+	parts, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	var filtered []any
+	for i, raw := range parts {
+		part, _ := raw.(map[string]any)
+		if part["type"] != "image" {
+			continue
+		}
+		if filtered == nil {
+			filtered = slices.Clone(parts)
+		}
+		filtered[i] = map[string]any{"type": "omitted"}
+	}
+	if filtered == nil {
+		return value
+	}
+	return filtered
+}

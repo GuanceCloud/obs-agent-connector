@@ -2,16 +2,22 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, readdirSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// Pass the built connector as the first argument to override the repository binary.
+const binary = resolve(process.argv[2] ?? "obs-agent-connector");
 const root = mkdtempSync(join(tmpdir(), "connector-omp-extension-"));
 try {
+  const privacyConfig = join(root, "connector.json");
+  writeFileSync(privacyConfig, "{}");
+  process.env.OBS_AGENT_CONNECTOR_CONFIG = privacyConfig;
   const configFile = join(root, "gtrace.json");
   const cfg = { enabled: true, captureContent: "preview", maxChars: 20000 };
   writeFileSync(configFile, JSON.stringify(cfg));
   const source = readFileSync(new URL("../internal/adapters/omp/bridge/extension.js", import.meta.url), "utf8")
-    .replaceAll("__CONNECTOR_EXECUTABLE__", JSON.stringify(process.execPath))
+    .replace('import { spawn, spawnSync } from "node:child_process";', 'import { spawnSync } from "node:child_process"; const spawn = () => ({ once() {}, unref() {} });')
+    .replaceAll("__CONNECTOR_EXECUTABLE__", JSON.stringify(binary))
     .replaceAll("__CONNECTOR_CONFIG__", JSON.stringify(configFile));
   const moduleFile = join(root, "extension.mjs");
   writeFileSync(moduleFile, source);
@@ -81,5 +87,30 @@ try {
   for (let i = 0; i < 4001; i++) emit("turn_start", { timestamp: i });
   emit("agent_end");
   assert.equal(readdirSync(queue).length, 3, "overflow became a partial trace");
+  writeFileSync(privacyConfig, JSON.stringify({privacy: {agents: {omp: {
+    categories: {toolArguments: false, toolResults: false},
+    rules: [{id: "demo", pattern: "demo-value", action: "replace", replacement: "demo-value-safe", riskType: "demo"}],
+  }}}}));
+  const beforePrivacy = new Set(readdirSync(queue));
+  emit("agent_start");
+  emit("message_start", {message: {role: "user", content: "demo-value"}});
+  emit("context", {messages: [
+    {role: "toolResult", toolCallId: "history", content: [{type: "text", text: "history-result-secret"}]},
+    {role: "assistant", content: [{type: "toolCall", id: "demo-call", name: "read", arguments: {command: "history-args-secret"}}]},
+  ]});
+  emit("message_end", {message: {role: "assistant", content: [
+    {type: "text", text: "demo-value"},
+    {type: "toolCall", id: "demo-call", name: "read", arguments: {command: "output-args-secret"}},
+  ], timestamp: 3000, stopReason: "toolUse"}});
+  emit("tool_execution_start", {toolName: "read", toolCallId: "demo-call", args: {path: "runtime-args-secret"}});
+  emit("tool_execution_end", {toolName: "read", toolCallId: "demo-call", result: {content: [{type:"text",text:"runtime-result-secret"}]}});
+  emit("agent_end");
+  const filteredPath = readdirSync(queue).find(p => !beforePrivacy.has(p));
+  const filtered = readFileSync(join(queue, filteredPath), "utf8");
+  assert(!filtered.includes("-secret"), "disabled category was written to the queue");
+  assert.match(filtered, /"content":"demo-value-safe"/, "configured replacement missing");
+  const found = JSON.parse(filtered).events[0].message.findings;
+  assert(found.some(item => item.rule_id === "demo" && item.category === "userInput"));
+  assert(!JSON.stringify(found).includes("demo-value"), "queue finding retained raw text");
   console.log("OMP extension tests passed: retry, duplicates, privacy, policy changes, disabled and overflow.");
 } finally { rmSync(root, { recursive: true, force: true }); }

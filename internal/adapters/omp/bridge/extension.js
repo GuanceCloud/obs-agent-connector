@@ -1,10 +1,10 @@
 // obs-agent-connector: omp extension v1
 // Embedded into the connector and installed without npm dependencies.
-import { readFileSync, openSync, readSync, closeSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { readFileSync, openSync, readSync, closeSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve, relative, isAbsolute } from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const executable = __CONNECTOR_EXECUTABLE__;
 const configFile = __CONNECTOR_CONFIG__;
@@ -22,40 +22,21 @@ function config() {
   } catch { return null; }
 }
 
-function redact(text) {
-  return text
-    .replace(/-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----[\s\S]*?(?:-----END[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----|$)/g, "[REDACTED PRIVATE KEY]")
-    .replace(/\b(authorization|cookie)\s*:\s*[^\r\n]+/gi, "$1: [REDACTED]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/\b(password|passwd|secret|token|api[-_ ]?key|access[-_ ]?key)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, "$1=[REDACTED]")
-    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,})\b/g, "[REDACTED]");
-}
-
-function sanitize(value, cfg, depth = 0) {
+// The bridge collects only native fields that the adapter already exports.
+// Go applies the current privacy policy before anything is written to disk.
+function collect(value, cfg) {
   if (cfg.captureContent === "none" || cfg.capture_content === "none") return undefined;
-  if (depth >= 8) return "[TRUNCATED_DEPTH]";
-  const limit = Math.min(100000, Math.max(1, Number(cfg.maxChars ?? cfg.max_chars) || 20000));
-  if (typeof value === "string") return Array.from(redact(value)).slice(0, limit).join("");
-  if (Array.isArray(value)) return value.slice(0, 100).map(v => sanitize(v, cfg, depth + 1));
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [key, item] of Object.entries(value).slice(0, 100)) {
-      if (/(authorization|cookie|password|passwd|secret|token|api[-_]?key|credential|private[-_]?key)/i.test(key)) out[key] = "[REDACTED]";
-      else out[key] = sanitize(item, cfg, depth + 1);
-    }
-    return out;
-  }
   return value;
 }
 
 function content(value, cfg) {
-  if (typeof value === "string") return sanitize(value, cfg);
+  if (typeof value === "string") return collect(value, cfg);
   if (!Array.isArray(value)) return undefined;
   // Omit image bytes, provider payloads, signatures and opaque metadata.
   return value.slice(0, 100).map(part => {
-    if (part.type === "text") return { type: "text", text: sanitize(part.text, cfg) };
-    if (part.type === "thinking") return { type: "thinking", thinking: sanitize(part.thinking, cfg) };
-    if (part.type === "toolCall") return { type: "toolCall", id: part.id, name: part.name, arguments: sanitize(part.arguments, cfg) };
+    if (part.type === "text") return { type: "text", text: collect(part.text, cfg) };
+    if (part.type === "thinking") return { type: "thinking", thinking: collect(part.thinking, cfg) };
+    if (part.type === "toolCall") return { type: "toolCall", id: part.id, name: part.name, arguments: collect(part.arguments, cfg) };
     return { type: "omitted" };
   });
 }
@@ -71,7 +52,7 @@ function skillIdentity(event, ctx, cfg) {
   const path = resolve(ctx.cwd || process.cwd(), event.args.path);
   const within = root => { const rel = relative(root, path); return rel !== ".." && !rel.startsWith(".." + (process.platform === "win32" ? "\\" : "/")) && !isAbsolute(rel); };
   const source = within(process.env.PI_CODING_AGENT_DIR ? resolve(process.env.PI_CODING_AGENT_DIR) : join(homedir(), ".omp")) ? "user" : ctx.cwd && within(resolve(ctx.cwd)) ? "workspace" : undefined;
-  return { name: redact(basename(dirname(path))).slice(0, 256), path: sanitize(path, cfg), source };
+  return { name: basename(dirname(path)), path: collect(path, cfg), source };
 }
 
 function message(value, cfg) {
@@ -84,7 +65,7 @@ function message(value, cfg) {
   if (value.role === "assistant") {
     Object.assign(out, { provider: value.provider, model: value.model, responseId: value.responseId,
       stopReason: value.stopReason, duration: value.duration, ttft: value.ttft, completedAt: value.completedAt,
-      errorMessage: sanitize(value.errorMessage, cfg) });
+      errorMessage: collect(value.errorMessage, cfg) });
     const usage = value.usage || {};
     out.usage = Object.fromEntries(["input", "output", "cacheRead", "cacheWrite"].map(k => [k, Math.max(0, Number(usage[k]) || 0)]));
   }
@@ -118,7 +99,7 @@ function childEvent(event, cfg, ctx) {
     case "message_end":
       if (event.message?.role === "assistant") return {type:"assistant",at,message:message(event.message,cfg)};
       break;
-    case "tool_execution_start": return {type:"tool_start",at,call_id:event.toolCallId,name:event.toolName,args:sanitize(event.args,cfg),skill:skillIdentity(event,ctx,cfg)};
+    case "tool_execution_start": return {type:"tool_start",at,call_id:event.toolCallId,name:event.toolName,args:collect(event.args,cfg),skill:skillIdentity(event,ctx,cfg)};
     case "tool_execution_end": return {type:"tool_end",at,call_id:event.toolCallId,name:event.toolName,result:content(event.result?.content,cfg),is_error:event.isError};
   }
 }
@@ -176,38 +157,32 @@ export default function (pi) {
   };
   const append = event => {
     if (!active || active.overflow) return;
-    bytes += Buffer.byteLength(JSON.stringify(event));
+    const encoded = JSON.stringify(event);
+    bytes += Buffer.byteLength(encoded);
     if (active.events.length >= maxEvents || bytes > maxBytes) {
       active.overflow = true;
       active.events = [];
       return;
     }
-    active.events.push(event);
+    active.events.push(JSON.parse(encoded));
   };
-  const persist = (snapshot, cfg) => {
-    // Re-apply the current capture policy before persisting a turn that may
-    // have started under a different policy.
-    for (const item of snapshot.events) {
-      if (item.message) {
-        item.message.content = content(item.message.content, cfg);
-        item.message.errorMessage = sanitize(item.message.errorMessage, cfg);
-      }
-      if (item.messages) {
-        for (const value of item.messages) value.content = content(value.content, cfg);
-      }
-      if (item.skill) item.skill.path = sanitize(item.skill.path, cfg);
-      item.args = sanitize(item.args, cfg);
-      item.result = sanitize(item.result, cfg);
-    }
+  const persist = snapshot => {
     snapshot.ended_at ||= Date.now();
-    mkdirSync(queueDir, { recursive: true, mode: 0o700 });
     const path = join(queueDir, snapshot.turn_id + ".json");
-    const temp = path + ".tmp";
     try {
-      writeFileSync(temp, JSON.stringify(snapshot), { mode: 0o600 });
-      renameSync(temp, path);
+      // Keep this bounded: a one-shot host can exit immediately after its
+      // terminal hook. Only the already-filtered upload runs detached.
+      const prepared = spawnSync(executable, ["hook", "omp", "--config", configFile, "--snapshot", path, "--prepare-snapshot"], {
+        input: JSON.stringify(snapshot), stdio: ["pipe", "ignore", "ignore"],
+        timeout: 2000, killSignal: "SIGKILL", windowsHide: true,
+      });
+      if (prepared.error || prepared.status !== 0) {
+        remove(path);
+        report("prepare", prepared.error?.code || "PREPARE_FAILED");
+        return;
+      }
       launch(path);
-    } catch (error) { remove(temp); remove(path); report("persist", error.code); }
+    } catch (error) { remove(path); report("prepare", error.code); }
   };
   const busGuard = handler => payload => {
     try { const cfg = config(); if (cfg) handler(payload, cfg); else { for (const item of children.values()) childSessions.delete(item.file); children.clear(); } }
@@ -215,7 +190,7 @@ export default function (pi) {
   };
   const unsubscribers = [];
   if (pi.events?.on) {
-    unsubscribers.push(pi.events.on("task:subagent:lifecycle", busGuard((frame,cfg) => {
+    unsubscribers.push(pi.events.on("task:subagent:lifecycle", busGuard(frame => {
       if (typeof frame.id !== "string") return;
       if (frame.status === "started") {
         if (children.has(frame.id) || typeof frame.sessionFile !== "string" || !frame.sessionFile) return;
@@ -240,7 +215,7 @@ export default function (pi) {
       if (!item.snapshot.session_id) return;
       item.snapshot.terminal_status = frame.status;
       item.snapshot.ended_at = Date.now();
-      persist(item.snapshot,cfg);
+      persist(item.snapshot);
     })));
     unsubscribers.push(pi.events.on("task:subagent:event",busGuard((frame,cfg) => {
       const item = children.get(frame.id);
@@ -248,9 +223,10 @@ export default function (pi) {
       if (!item.snapshot.session_id) { const header = sessionHeader(item.file); if (header) { item.snapshot.session_id = header.id; item.cwd = header.cwd; } }
       const event = childEvent(frame.event,cfg,{cwd:item.cwd});
       if (!event) return;
-      item.bytes += Buffer.byteLength(JSON.stringify(event));
+      const encoded = JSON.stringify(event);
+      item.bytes += Buffer.byteLength(encoded);
       if (item.snapshot.events.length >= maxEvents || item.bytes > maxBytes) { item.snapshot.overflow=true; item.snapshot.events=[]; return; }
-      item.snapshot.events.push(event);
+      item.snapshot.events.push(JSON.parse(encoded));
     })));
   }
   pi.on("session_shutdown", () => {
@@ -272,9 +248,10 @@ export default function (pi) {
     try {
       const cfg=config(); if (!cfg || item.snapshot.overflow) return;
       const value={type:"context",at:Date.now(),messages:event.messages.slice(-100).map(m=>message(m,cfg))};
-      item.bytes+=Buffer.byteLength(JSON.stringify(value));
+      const encoded = JSON.stringify(value);
+      item.bytes+=Buffer.byteLength(encoded);
       if (item.snapshot.events.length>=maxEvents || item.bytes>maxBytes) {item.snapshot.overflow=true;item.snapshot.events=[];return;}
-      item.snapshot.events.push(value);
+      item.snapshot.events.push(JSON.parse(encoded));
     } catch { /* Content capture must not affect model context. */ }
   });
   pi.on("message_start", guarded((event, ctx, cfg) => {
@@ -286,17 +263,17 @@ export default function (pi) {
     if (event.message.role === "assistant") append({ type: "assistant", at: Date.now(), message: message(event.message, cfg) });
   }));
   pi.on("tool_execution_start", guarded((event, _ctx, cfg) => {
-    append({ type: "tool_start", at: Date.now(), call_id: event.toolCallId, name: event.toolName, args: sanitize(event.args, cfg), skill: skillIdentity(event, _ctx, cfg) });
+    append({ type: "tool_start", at: Date.now(), call_id: event.toolCallId, name: event.toolName, args: collect(event.args, cfg), skill: skillIdentity(event, _ctx, cfg) });
   }));
   pi.on("tool_execution_end", guarded((event, _ctx, cfg) => {
     append({ type: "tool_end", at: Date.now(), call_id: event.toolCallId, name: event.toolName,
       result: content(event.result?.content, cfg), is_error: event.isError });
   }));
-  pi.on("agent_end", guarded((event, _ctx, cfg) => {
+  pi.on("agent_end", guarded(event => {
     if (!active || event.willContinue) return;
     const snapshot = active;
     active = undefined;
     if (snapshot.overflow) return;
-    persist(snapshot, cfg);
+    persist(snapshot);
   }));
 }

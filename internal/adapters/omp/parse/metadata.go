@@ -72,7 +72,7 @@ func skillMetadata(text string, limit int) (description, version string) {
 		} else if strings.Contains(value, " #") {
 			value = strings.SplitN(value, " #", 2)[0]
 		}
-		value = privacy.Preview(value, limit)
+		value = privacy.FormatPreview(value, limit)
 		if key == "description" {
 			description = value
 		} else {

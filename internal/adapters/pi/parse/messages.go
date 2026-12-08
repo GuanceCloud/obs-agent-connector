@@ -31,7 +31,7 @@ func messageValue(m Message, output bool, cfg config.Config) map[string]any {
 	if role == "tool" {
 		response := textContent(m.Content)
 		if response != "" {
-			part := map[string]any{"type": "tool_call_response", "response": privacy.Sanitize(response, cfg.MaxChars)}
+			part := map[string]any{"type": "tool_call_response", "response": response}
 			if m.ToolCallID != "" {
 				part["id"] = m.ToolCallID
 			}
@@ -39,7 +39,7 @@ func messageValue(m Message, output bool, cfg config.Config) map[string]any {
 		}
 	} else if text, ok := m.Content.(string); ok {
 		if strings.TrimSpace(text) != "" {
-			parts = append(parts, map[string]any{"type": "text", "content": privacy.Sanitize(text, cfg.MaxChars)})
+			parts = append(parts, map[string]any{"type": "text", "content": text})
 		}
 	} else if content, ok := m.Content.([]any); ok {
 		for _, raw := range content {
@@ -51,19 +51,22 @@ func messageValue(m Message, output bool, cfg config.Config) map[string]any {
 					kind, field = "reasoning", "thinking"
 				}
 				if text, ok := p[field].(string); ok && strings.TrimSpace(text) != "" {
-					parts = append(parts, map[string]any{"type": kind, "content": privacy.Sanitize(text, cfg.MaxChars)})
+					parts = append(parts, map[string]any{"type": kind, "content": text})
 				}
 			case "toolCall":
+				if !cfg.Privacy.Allows(cfg.CaptureContent, privacy.ToolArguments) {
+					continue
+				}
 				name, _ := p["name"].(string)
 				if name == "" {
 					continue
 				}
-				part := map[string]any{"type": "tool_call", "name": privacy.Sanitize(name, cfg.MaxChars)}
+				part := map[string]any{"type": "tool_call", "name": name}
 				if id, ok := p["id"].(string); ok && id != "" {
 					part["id"] = id
 				}
 				if args := p["arguments"]; args != nil {
-					part["arguments"] = privacy.Sanitize(args, cfg.MaxChars)
+					part["arguments"] = args
 				}
 				parts = append(parts, part)
 			}

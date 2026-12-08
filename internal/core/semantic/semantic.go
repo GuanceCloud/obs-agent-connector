@@ -78,6 +78,7 @@ func (b Builder) Build(turn model.Turn) []model.Span {
 		traceID, rootID, parentID, "invoke_agent", start, end,
 		rootAttrs, resource, scope, turn.ErrorType,
 	)}
+	annotateSpan(&spans[0], turn.AnnotateSpan)
 	llmSpanByCallID := map[string]string{}
 
 	for _, call := range turn.LLMCalls {
@@ -107,6 +108,7 @@ func (b Builder) Build(turn model.Turn) []model.Span {
 			traceID, spanID, rootID, "llm", callStart, callEnd,
 			attrs, resource, scope, call.ErrorType,
 		))
+		annotateSpan(&spans[len(spans)-1], call.AnnotateSpan)
 		if call.CallID != "" {
 			llmSpanByCallID[call.CallID] = spanID
 		}
@@ -140,6 +142,7 @@ func (b Builder) Build(turn model.Turn) []model.Span {
 			attrs, resource, scope, tool.ErrorType,
 		))
 
+		annotateSpan(&spans[len(spans)-1], tool.AnnotateSpan)
 		if tool.Skill != nil && strings.TrimSpace(tool.Skill.Name) != "" {
 			skill := *tool.Skill
 			skillAttrs := commonAttrs(turn.SessionID, turn.AgentName, turn.AgentVersion)
@@ -178,6 +181,12 @@ func (b Builder) Build(turn model.Turn) []model.Span {
 		))
 	}
 	return spans
+}
+
+func annotateSpan(span *model.Span, annotate func(*model.Span)) {
+	if annotate != nil {
+		annotate(span)
+	}
 }
 
 func validOrRandomHex(value string, size int) string {

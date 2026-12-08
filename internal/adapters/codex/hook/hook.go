@@ -53,11 +53,11 @@ func RunCLIWithOptions(options RunOptions) int {
 	options.Config = &cfg
 	if err := RunWithOptions(options); err != nil {
 		_ = appendLog(cfg, "failed", map[string]any{
-			"error": err.Error(),
+			"code":  "RUN_FAILED",
 			"phase": "runHook",
 		})
 		if cfg.Debug {
-			fmt.Fprintf(os.Stderr, "[gtrace-codex-hook] failed: %v\n", err)
+			fmt.Fprintln(os.Stderr, "[gtrace-codex-hook] failed: RUN_FAILED")
 		}
 		if cfg.FailOnError {
 			return 1
@@ -77,6 +77,10 @@ func RunWithOptions(options RunOptions) error {
 	}
 	if !cfg.Enabled {
 		return appendLog(cfg, "gtrace disabled", nil)
+	}
+
+	if cfg.PrivacyInvalid {
+		_ = appendLog(cfg, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
 	}
 
 	input, err := resolveRunInput(options)
