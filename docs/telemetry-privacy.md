@@ -91,11 +91,18 @@ uses `[CONTACT]` for the same pattern in the content it still captures.
 }
 ```
 
-Each rule has an `id`, one or both of `fieldPath` and `pattern`, and an
-`action`. A field path selects a content field. Dots separate path segments
+Each new rule needs an `id`, an `action`, and one or both of `fieldPath` and
+`pattern`. A field path selects a content field. Dots separate path segments
 and `*` matches one segment. A pattern uses Go regular expression syntax.
 If both selectors are present, both must match. Actions are `keep`, `mask`,
-`replace`, and `drop`. Set `enabled` to `false` to disable a rule by ID.
+`replace`, and `drop`.
+
+`enabled` is optional. A new custom rule such as `test-phone` starts enabled.
+When you override an existing rule by `id`, omitting `enabled` preserves its
+inherited state. For example, `phone-number` and `email-address` are opt-in
+built-in rules. Set `"enabled": true` to activate them. Set `"enabled": false`
+to disable a rule by ID.
+
 Malformed privacy configuration disables content processing while allowing
 metadata collection to continue.
 
