@@ -119,18 +119,14 @@ func (p Policy) apply(mode string, category Category, fieldPath string, value an
 	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings}
 	if text, ok := value.(string); ok && category == ToolArguments {
 		if structured := jsonArgument(text); structured != nil {
-			walker.detect(structured, "", path)
 			// Preserve the legacy text representation until a configured rule
 			// addresses the decoded arguments.
-			result := walker.render(structured, "", path, 0, false, 0)
-			if result.configured {
-				if legacy {
-					walker.bounded = true
-					result = walker.render(structured, "", path, 0, true, 0)
-				}
+			if walker.detect(structured, "", path) {
+				walker.bounded = legacy
+				result := walker.render(structured, "", path, 0, legacy, 0)
 				return formatJSONArgument(text, structured, result.value, maxChars), findings.items
 			}
-			result = walker.renderText(text, "", path, legacy, false)
+			result := walker.renderText(text, "", path, legacy, false)
 			return clip(result.value.(string), maxChars), findings.items
 		}
 	}
@@ -196,14 +192,18 @@ type policyWalker struct {
 	bounded    bool
 }
 
-func (w policyWalker) detect(value any, key string, path []string) {
+// detect reports whether any explicitly configured rule matches the raw value.
+func (w policyWalker) detect(value any, key string, path []string) bool {
 	value = jsonValue(value)
 	text, scalar := scalarText(value)
+	configured := false
 	for _, rule := range w.rules {
-		if rule.riskType == "" || !rule.matches(key, path) {
+		if (rule.riskType == "" && !rule.configured) || !rule.matches(key, path) ||
+			(rule.pattern != nil && (!scalar || !rule.pattern.MatchString(text))) {
 			continue
 		}
-		if rule.pattern == nil || (scalar && rule.pattern.MatchString(text)) {
+		configured = configured || rule.configured
+		if rule.riskType != "" {
 			w.findings.add(Finding{
 				RuleID:    rule.id,
 				RiskType:  rule.riskType,
@@ -215,13 +215,14 @@ func (w policyWalker) detect(value any, key string, path []string) {
 	switch current := value.(type) {
 	case map[string]any:
 		for childKey, child := range current {
-			w.detect(child, childKey, append(path, childKey))
+			configured = w.detect(child, childKey, append(path, childKey)) || configured
 		}
 	case []any:
 		for index, item := range current {
-			w.detect(item, "", append(path, strconv.Itoa(index)))
+			configured = w.detect(item, "", append(path, strconv.Itoa(index))) || configured
 		}
 	}
+	return configured
 }
 
 func (w policyWalker) findingPath(path []string) string {
@@ -254,9 +255,8 @@ func (r rule) matches(key string, path []string) bool {
 }
 
 type rendered struct {
-	value      any
-	dropped    bool
-	configured bool
+	value   any
+	dropped bool
 }
 
 func (w policyWalker) render(value any, key string, path []string, depth int, legacy bool, maxChars int) rendered {
@@ -273,9 +273,9 @@ func (w policyWalker) render(value any, key string, path []string, depth int, le
 		}
 		if rule.action != "keep" {
 			if rule.action == "drop" {
-				return rendered{dropped: true, configured: true}
+				return rendered{dropped: true}
 			}
-			return rendered{value: clip(rule.wholeReplacement(), maxChars), configured: true}
+			return rendered{value: clip(rule.wholeReplacement(), maxChars)}
 		}
 		keep, legacy, legacyKey = true, false, false
 		break
@@ -289,7 +289,7 @@ func (w policyWalker) render(value any, key string, path []string, depth int, le
 	}
 	if text, scalar := scalarText(value); scalar {
 		if keep {
-			return rendered{value: clipStringValue(value, maxChars), configured: true}
+			return rendered{value: clipStringValue(value, maxChars)}
 		}
 		result := w.renderText(text, key, path, legacy, true)
 		if result.dropped {
@@ -308,17 +308,17 @@ func (w policyWalker) render(value any, key string, path []string, depth int, le
 
 	switch current := value.(type) {
 	case map[string]any:
-		return w.renderMap(current, path, depth, legacy, maxChars, keep)
+		return w.renderMap(current, path, depth, legacy, maxChars)
 	case []any:
-		return w.renderArray(current, path, depth, legacy, maxChars, keep)
+		return w.renderArray(current, path, depth, legacy, maxChars)
 	default:
-		return rendered{value: value, configured: keep}
+		return rendered{value: value}
 	}
 }
 
-func (w policyWalker) renderMap(current map[string]any, path []string, depth int, legacy bool, maxChars int, configured bool) rendered {
+func (w policyWalker) renderMap(current map[string]any, path []string, depth int, legacy bool, maxChars int) rendered {
 	if current == nil && !w.bounded {
-		return rendered{value: current, configured: configured}
+		return rendered{value: current}
 	}
 	keys := make([]string, 0, len(current))
 	for key := range current {
@@ -332,7 +332,6 @@ func (w policyWalker) renderMap(current map[string]any, path []string, depth int
 	out := make(map[string]any, limit)
 	for _, key := range keys[:limit] {
 		child := w.render(current[key], key, append(path, key), depth+1, legacy, maxChars)
-		configured = configured || child.configured
 		if !child.dropped {
 			out[key] = child.value
 		}
@@ -340,12 +339,12 @@ func (w policyWalker) renderMap(current map[string]any, path []string, depth int
 	if len(keys) > limit {
 		out["_truncated_items"] = len(keys) - limit
 	}
-	return rendered{value: out, configured: configured}
+	return rendered{value: out}
 }
 
-func (w policyWalker) renderArray(current []any, path []string, depth int, legacy bool, maxChars int, configured bool) rendered {
+func (w policyWalker) renderArray(current []any, path []string, depth int, legacy bool, maxChars int) rendered {
 	if current == nil && !w.bounded {
-		return rendered{value: current, configured: configured}
+		return rendered{value: current}
 	}
 	limit := len(current)
 	if w.bounded {
@@ -354,7 +353,6 @@ func (w policyWalker) renderArray(current []any, path []string, depth int, legac
 	out := make([]any, 0, limit)
 	for index, item := range current[:limit] {
 		child := w.render(item, "", append(path, strconv.Itoa(index)), depth+1, legacy, maxChars)
-		configured = configured || child.configured
 		if !child.dropped {
 			out = append(out, child.value)
 		}
@@ -362,7 +360,7 @@ func (w policyWalker) renderArray(current []any, path []string, depth int, legac
 	if len(current) > limit {
 		out = append(out, fmt.Sprintf("[TRUNCATED_%d_ITEMS]", len(current)-limit))
 	}
-	return rendered{value: out, configured: configured}
+	return rendered{value: out}
 }
 
 func clipStringValue(value any, maxChars int) any {

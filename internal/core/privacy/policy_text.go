@@ -28,7 +28,7 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 			}
 			configured = true
 			if rule.action == "drop" {
-				return rendered{dropped: true, configured: true}
+				return rendered{dropped: true}
 			}
 			edits = addEdits(text, edits, matches, rule)
 		}
@@ -54,7 +54,7 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 		}
 	}
 	if len(edits) == 0 {
-		return rendered{value: text, configured: configured}
+		return rendered{value: text}
 	}
 	var out strings.Builder
 	end := 0
@@ -64,7 +64,7 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 		end = edit.end
 	}
 	out.WriteString(text[end:])
-	return rendered{value: out.String(), configured: configured}
+	return rendered{value: out.String()}
 }
 
 // A higher-priority edit claims its original text range. Legacy detectors

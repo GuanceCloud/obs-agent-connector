@@ -14,7 +14,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 )
 
-var errInvalidPolicy = errors.New("privacy policy is unavailable or invalid; content collection is disabled")
+var errInvalidPolicy = errors.New("content collection is disabled because the privacy policy is unavailable or invalid")
 
 type policyFile struct {
 	Defaults json.RawMessage            `json:"defaults"`
