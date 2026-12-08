@@ -27,6 +27,12 @@ metadata such as usernames, work email addresses, hosts, working directories, an
 session IDs remain available. These settings apply to connector telemetry and its
 handoff data. Agent applications manage their own transcripts independently.
 
+The OMP and Pi bridges buffer native events in memory and send the terminal
+snapshot to the local connector over stdin. The connector filters the data
+before writing the queue file and reevaluates queued content if the policy
+changes. Preparing the queue file can block the terminal handler for up to two
+seconds. The upload runs in a separate background process.
+
 ## Shared settings and agent overrides
 
 Set shared values under `privacy.defaults` and override them under
@@ -91,10 +97,12 @@ clipping. A rule with `riskType` can also report a finding. Findings are written
 to the OTLP span attribute `gtrace.risk.findings` as a JSON array containing
 rule ID, risk type, category, field path, trace ID, and span ID. Findings omit
 the matched values. Asterisks in a finding path represent nested keys and array
-indexes supplied by the captured content.
+indexes supplied by the captured content. Each span exports up to 32 distinct
+findings.
 
 The connector retains the existing credential replacement defaults. Validate
 the platform's alert behavior with your rules before adopting an explicit
 credential replacement. Local OTLP acceptance verifies the span attribute and
 redacted payload are transmitted. Platform alert verification requires an alert
-event correlated to the synthetic trace and span.
+event correlated to the synthetic trace and span. See [telemetry privacy
+validation](privacy-validation.md) for the local test suite and platform checks.
