@@ -10,6 +10,7 @@ import (
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
 
@@ -23,6 +24,8 @@ type Config struct {
 	Transport          transport.Config
 	ResourceAttributes map[string]any
 	CaptureContent     string
+	Privacy            privacy.Policy
+	PrivacyInvalid     bool
 	MaxChars           int
 	Debug              bool
 	UserID             string
@@ -116,8 +119,11 @@ func Resolve(options ResolveOptions) Config {
 	}
 	headers := stringMap(merged["headers"])
 	resources := primitiveMap(merged["resourceAttributes"])
+	policy, policyErr := privacy.LoadPolicy(home, adapter)
 	return Config{
-		Enabled: enabled,
+		Privacy:        policy,
+		PrivacyInvalid: policyErr != nil,
+		Enabled:        enabled,
 		Transport: transport.Config{
 			Endpoint:    strings.TrimRight(endpoint, "/"),
 			TracePath:   tracePath,

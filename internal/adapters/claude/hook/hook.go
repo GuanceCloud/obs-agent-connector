@@ -22,6 +22,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/hooklog"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
@@ -121,6 +122,10 @@ func RunWithOptions(options RunOptions) error {
 	surface := desktopSurface(options.Entrypoint, messages)
 	if surface != "" {
 		parsedPayload.AgentRuntime = desktop.Name
+		if !options.Desktop {
+			policy, policyErr := privacy.LoadPolicy("", desktop.Name)
+			cfg.Privacy, cfg.PrivacyInvalid = policy, policyErr != nil
+		}
 		cfg.ResourceAttributes = maps.Clone(cfg.ResourceAttributes)
 		if cfg.ResourceAttributes == nil {
 			cfg.ResourceAttributes = map[string]any{}
@@ -129,6 +134,9 @@ func RunWithOptions(options RunOptions) error {
 	} else if options.Desktop {
 		appendLog(cfg, "unsupported Claude Desktop session", map[string]any{"event": parsedPayload.EventName})
 		return nil
+	}
+	if cfg.PrivacyInvalid {
+		appendLog(cfg, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
 	}
 	turns := claudeparse.Normalize(parsedPayload, cfg, messages)
 	if len(turns) == 0 {

@@ -1,6 +1,6 @@
 # Telemetry privacy
 
-Codex, OMP, and Pi read telemetry privacy settings from the `privacy` object in
+Claude Code, Claude Desktop, Codex, OMP, and Pi read telemetry privacy settings from the `privacy` object in
 `~/.obs-agent-connector/config.json`. A process can select a different connector
 config file with `OBS_AGENT_CONNECTOR_CONFIG`.
 
@@ -27,6 +27,12 @@ metadata such as usernames, work email addresses, hosts, working directories, an
 session IDs remain available. These settings apply to connector telemetry and its
 handoff data. Agent applications manage their own transcripts independently.
 
+Claude Code and Claude Desktop read the transcript at turn completion. The
+policy applies to tool commands, error details, skill previews, and copies of
+tool results in later model inputs. Claude's tool-injected context is controlled
+by both `toolResults` and `systemInstructions`. Attachment blocks carried by a
+tool result are controlled by both `toolResults` and `attachments`.
+
 The OMP and Pi bridges buffer native events in memory and send the terminal
 snapshot to the local connector over stdin. The connector filters the data
 before writing the queue file and reevaluates queued content if the policy
@@ -36,7 +42,8 @@ seconds. The upload runs in a separate background process.
 ## Shared settings and agent overrides
 
 Set shared values under `privacy.defaults` and override them under
-`privacy.agents.codex`, `privacy.agents.omp`, or `privacy.agents.pi`. Category
+`privacy.agents.claude`, `privacy.agents.claude-desktop`, `privacy.agents.codex`,
+`privacy.agents.omp`, or `privacy.agents.pi`. Category
 overrides apply to individual switches. Rule overrides use the rule's `id`.
 
 This example disables tool results for every supported adapter, disables assistant
