@@ -14,7 +14,7 @@ type textEdit struct {
 	replacement string
 }
 
-func (w policyWalker) renderText(text, key string, path []string, legacy, configuredRules bool) rendered {
+func (w policyWalker) renderText(text, key string, path []string, legacy, configuredRules bool, maxChars int) rendered {
 	var edits []textEdit
 	configured := false
 	if configuredRules {
@@ -34,6 +34,21 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 		}
 	}
 
+	if legacy && w.bridge {
+		for _, rule := range bridgeCredentialRules {
+			if !w.implicitBridgeRuleEnabled(rule.id) {
+				continue
+			}
+			if configured {
+				edits = addEdits(text, edits, rule.pattern.FindAllStringSubmatchIndex(text, -1), rule)
+			} else {
+				text = rule.pattern.ReplaceAllString(text, rule.replacement)
+			}
+		}
+		if !configured {
+			text = clip(text, min(maxChars, 100_000))
+		}
+	}
 	if legacy {
 		for _, rule := range w.rules {
 			if rule.configured || !rule.matches(key, path) {

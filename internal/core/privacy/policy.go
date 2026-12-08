@@ -59,9 +59,10 @@ func credentialTextRule(id string, pattern *regexp.Regexp, replacement string) r
 
 // Policy controls capture and redaction. The zero value uses the built-in rules.
 type Policy struct {
-	closed     bool
-	categories map[Category]*bool
-	rules      []rule
+	closed      bool
+	categories  map[Category]*bool
+	rules       []rule
+	fingerprint string
 }
 
 func validCategory(category Category) bool {
@@ -92,7 +93,16 @@ func (p Policy) Apply(mode string, category Category, fieldPath string, value an
 	if maxChars <= 0 {
 		maxChars = 20_000
 	}
-	return p.apply(mode, category, fieldPath, value, maxChars, true)
+	return p.apply(mode, category, fieldPath, value, maxChars, true, false)
+}
+
+// ApplyBridge processes content originating in the OMP or Pi event bridge.
+// Its implicit redaction follows the JavaScript bridge stage and the Go stage.
+func (p Policy) ApplyBridge(mode string, category Category, fieldPath string, value any, maxChars int) (any, []Finding) {
+	if maxChars <= 0 {
+		maxChars = 20_000
+	}
+	return p.apply(mode, category, fieldPath, value, maxChars, true, true)
 }
 
 // ApplyObserved detects the same risks and applies explicit rules. It leaves
@@ -100,10 +110,10 @@ func (p Policy) Apply(mode string, category Category, fieldPath string, value an
 // without the legacy sanitizer. A nonpositive limit leaves string clipping to
 // the caller.
 func (p Policy) ApplyObserved(mode string, category Category, fieldPath string, value any, maxChars int) (any, []Finding) {
-	return p.apply(mode, category, fieldPath, value, maxChars, false)
+	return p.apply(mode, category, fieldPath, value, maxChars, false, false)
 }
 
-func (p Policy) apply(mode string, category Category, fieldPath string, value any, maxChars int, legacy bool) (any, []Finding) {
+func (p Policy) apply(mode string, category Category, fieldPath string, value any, maxChars int, legacy, bridge bool) (any, []Finding) {
 	if !p.Allows(mode, category) || value == nil {
 		return nil, nil
 	}
@@ -116,7 +126,7 @@ func (p Policy) apply(mode string, category Category, fieldPath string, value an
 		rules = builtinRules
 	}
 	var findings findingSet
-	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings}
+	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings, bridge: bridge}
 	if text, ok := value.(string); ok && category == ToolArguments {
 		if structured := jsonArgument(text); structured != nil {
 			// Preserve the legacy text representation until a configured rule
@@ -126,7 +136,10 @@ func (p Policy) apply(mode string, category Category, fieldPath string, value an
 				result := walker.render(structured, "", path, 0, legacy, 0)
 				return formatJSONArgument(text, structured, result.value, maxChars), findings.items
 			}
-			result := walker.renderText(text, "", path, legacy, false)
+			if bridge {
+				walker.detectBridgeText(text, path)
+			}
+			result := walker.renderText(text, "", path, legacy, false, maxChars)
 			return clip(result.value.(string), maxChars), findings.items
 		}
 	}
@@ -190,6 +203,7 @@ type policyWalker struct {
 	rootLength int
 	findings   *findingSet
 	bounded    bool
+	bridge     bool
 }
 
 // detect reports whether any explicitly configured rule matches the raw value.
@@ -198,8 +212,10 @@ func (w policyWalker) detect(value any, key string, path []string) bool {
 	text, scalar := scalarText(value)
 	configured := false
 	for _, rule := range w.rules {
-		if (rule.riskType == "" && !rule.configured) || !rule.matches(key, path) ||
-			(rule.pattern != nil && (!scalar || !rule.pattern.MatchString(text))) {
+		if (rule.riskType == "" && !rule.configured) || !rule.matches(key, path) {
+			continue
+		}
+		if rule.pattern != nil && (!scalar || !w.matchPattern(rule, text)) {
 			continue
 		}
 		configured = configured || rule.configured
@@ -291,7 +307,7 @@ func (w policyWalker) render(value any, key string, path []string, depth int, le
 		if keep {
 			return rendered{value: clipStringValue(value, maxChars)}
 		}
-		result := w.renderText(text, key, path, legacy, true)
+		result := w.renderText(text, key, path, legacy, true, maxChars)
 		if result.dropped {
 			return result
 		}
@@ -336,7 +352,7 @@ func (w policyWalker) renderMap(current map[string]any, path []string, depth int
 			out[key] = child.value
 		}
 	}
-	if len(keys) > limit {
+	if !w.bridge && len(keys) > limit {
 		out["_truncated_items"] = len(keys) - limit
 	}
 	return rendered{value: out}
@@ -357,7 +373,7 @@ func (w policyWalker) renderArray(current []any, path []string, depth int, legac
 			out = append(out, child.value)
 		}
 	}
-	if len(current) > limit {
+	if !w.bridge && len(current) > limit {
 		out = append(out, fmt.Sprintf("[TRUNCATED_%d_ITEMS]", len(current)-limit))
 	}
 	return rendered{value: out}

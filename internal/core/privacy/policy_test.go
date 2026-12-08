@@ -301,3 +301,67 @@ func writeTestConfig(t *testing.T, path string, data []byte) {
 		t.Fatal(err)
 	}
 }
+
+func TestPolicyBridgePreservesLegacyCredentialStages(t *testing.T) {
+	const value = "token=Bearer fixture-bearer\nBearer\u00a0fixture-nbsp\nAuthorization\u3000: fixture-header"
+	want := "token=[REDACTED] [REDACTED]\nBearer [REDACTED]\nAuthorization: [REDACTED]"
+	safe, findings := (Policy{}).ApplyBridge("full", ToolArguments, "tool.arguments", value, 4000)
+	if safe != want {
+		t.Fatalf("bridge credential output changed: got %q, want %q", safe, want)
+	}
+	for _, id := range []string{"credential-assignment", "credential-bearer", "credential-header"} {
+		if !hasFinding(findings, id, "tool.arguments") {
+			t.Errorf("missing bridge risk finding for %s: %#v", id, findings)
+		}
+	}
+	safe, _ = (Policy{}).Apply("full", ToolArguments, "tool.arguments", "token=Bearer fixture-value", 4000)
+	if safe != "token=[REDACTED] fixture-value" {
+		t.Fatalf("bridge ordering changed the legacy Go-only path: %q", safe)
+	}
+	safe, _ = (Policy{}).ApplyBridge("full", ToolArguments, "tool.arguments", "token=Bearer Kfixture", 4000)
+	if safe != "token=[REDACTED] Kfixture" {
+		t.Fatalf("bridge matching changed the legacy ASCII case folds: %q", safe)
+	}
+
+	disabled := testPolicy(t, `{"defaults":{"rules":[{"id":"credential-bearer","enabled":false}]}}`)
+	safe, findings = disabled.ApplyBridge("preview", UserInput, "user.input", "Bearer\u00a0fixture-nbsp", 4000)
+	if safe != "Bearer\u00a0fixture-nbsp" || len(findings) != 0 {
+		t.Fatalf("disabling a bridge credential rule left one stage active: %q, %#v", safe, findings)
+	}
+	keep := testPolicy(t, `{"defaults":{"rules":[{"id":"keep-fixture","pattern":"Bearer.fixture-nbsp","action":"keep"}]}}`)
+	safe, findings = keep.ApplyBridge("preview", UserInput, "user.input", "Bearer\u00a0fixture-nbsp", 4000)
+	if safe != "Bearer\u00a0fixture-nbsp" || !hasFinding(findings, "credential-bearer", "user.input") {
+		t.Fatalf("explicit keep or bridge detection was lost: %q, %#v", safe, findings)
+	}
+}
+
+func TestPolicyBridgePreservesCollectionLimitAndDetection(t *testing.T) {
+	items := make([]any, maxItems+1)
+	items[maxItems] = "Bearer fixture-bearer"
+	safe, findings := (Policy{}).ApplyBridge("full", ToolArguments, "tool.arguments", items, 4000)
+	if len(safe.([]any)) != maxItems || !hasFinding(findings, "credential-bearer", "tool.arguments.*") {
+		t.Fatalf("bridge collection limit or detection changed: %#v", findings)
+	}
+}
+
+func TestPolicyFingerprintReflectsEffectivePolicy(t *testing.T) {
+	baseline := (Policy{}).Fingerprint()
+	if len(baseline) != 64 || baseline != testPolicy(t, `{"defaults":{"categories":{"userInput":true}}}`).Fingerprint() {
+		t.Fatal("equivalent defaults should share the same fingerprint")
+	}
+	first := testPolicy(t, `{"defaults":{"categories":{"toolResults":false,"userInput":true},"rules":[{"id":"phone-number","enabled":true}]}}`)
+	second := testPolicy(t, `{"defaults":{"rules":[{"enabled":true,"id":"phone-number"}],"categories":{"userInput":true,"toolResults":false}}}`)
+	if first.Fingerprint() == baseline || first.Fingerprint() != second.Fingerprint() {
+		t.Fatal("fingerprint depends on JSON key ordering or ignored an effective change")
+	}
+	if first.Fingerprint() == testPolicy(t, `{"defaults":{"categories":{"toolResults":false}}}`).Fingerprint() ||
+		first.Fingerprint() == testPolicy(t, `{"defaults":{"rules":[{"id":"phone-number","enabled":true}]}}`).Fingerprint() ||
+		baseline == (Policy{closed: true}).Fingerprint() {
+		t.Fatal("fingerprint missed a rule, category, or fail-closed change")
+	}
+	rulesA := testPolicy(t, `{"defaults":{"rules":[{"id":"a","pattern":"fixture","action":"keep"},{"id":"b","pattern":"fixture","action":"drop"}]}}`)
+	rulesB := testPolicy(t, `{"defaults":{"rules":[{"id":"b","pattern":"fixture","action":"drop"},{"id":"a","pattern":"fixture","action":"keep"}]}}`)
+	if rulesA.Fingerprint() == rulesB.Fingerprint() {
+		t.Fatal("fingerprint missed a rule ordering change")
+	}
+}

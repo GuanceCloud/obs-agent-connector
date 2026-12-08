@@ -71,6 +71,7 @@ func LoadPolicy(home, agent string) (Policy, error) {
 	if err != nil {
 		return Policy{closed: true}, errInvalidPolicy
 	}
+	policy.fingerprint = policy.computeFingerprint()
 	return policy, nil
 }
 
