@@ -45,6 +45,9 @@ func messageValue(m Message, output bool, cfg config.Config) map[string]any {
 			parts = append(parts, map[string]any{"type": "text", "content": text})
 		}
 	} else if content, ok := m.Content.([]any); ok {
+		if m.JoinedText != "" {
+			parts = append(parts, map[string]any{"type": "text", "content": m.JoinedText})
+		}
 		for _, raw := range content {
 			p, _ := raw.(map[string]any)
 			switch p["type"] {
@@ -101,4 +104,11 @@ func finishReason(reason string) string {
 	default:
 		return reason
 	}
+}
+
+func messageText(m Message) string {
+	if m.JoinedText != "" {
+		return m.JoinedText
+	}
+	return textContent(m.Content)
 }

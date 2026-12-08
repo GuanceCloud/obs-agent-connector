@@ -46,6 +46,16 @@ with a top-level array can use `gen_ai.tool.call.result.0.text`. Queued
 findings survive policy changes while their category and rule remain enabled
 and the risk type and field selector still apply. On upgrade, legacy flattened
 tool-result history is omitted because its nested fields cannot be recovered.
+Dropping an array element in a queued snapshot leaves a `null` slot so an
+indexed rule still targets the original position during replay. Older queued
+arrays are omitted when an indexed rule could refer to a lost position.
+
+Pi image parts follow both the attachment policy and rules on their enclosing
+tool result. OMP and Pi also check joined message text for matches spanning
+multiple parts. A joined copy uses `gen_ai.output.messages.<index>.content`
+for assistant output or `gen_ai.input.messages.<index>.content` for inputs.
+The connector discards the joined copy when the queued policy revision changes
+because it no longer has the original part boundaries.
 
 ## Shared settings and agent overrides
 

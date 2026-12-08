@@ -26,7 +26,10 @@ func (s Snapshot) Prepare(cfg config.Config) Snapshot {
 // Filter enforces the current policy on legacy files and snapshots prepared
 // under a different policy. A same-policy retry reuses the stored safe values.
 func (s Snapshot) Filter(cfg config.Config) Snapshot {
-	return s.filter(cfg, cfg.Privacy.Apply)
+	if strings.HasPrefix(s.PrivacyRevision, "1/") || strings.HasPrefix(s.PrivacyRevision, "2/") {
+		return s.filter(cfg, cfg.Privacy.ApplyLegacyQueued)
+	}
+	return s.filter(cfg, cfg.Privacy.ApplyQueued)
 }
 
 type applyContent func(mode string, category privacy.Category, path string, value any, maxChars int) (any, []privacy.Finding)
@@ -42,7 +45,7 @@ func (r snapshotReplay) resultIsWrapped(callID string) bool {
 }
 
 func (s Snapshot) filter(cfg config.Config, apply applyContent) Snapshot {
-	revision := fmt.Sprintf("2/%s/%s/%d", cfg.Privacy.Fingerprint(), cfg.CaptureContent, cfg.MaxChars)
+	revision := fmt.Sprintf("3/%s/%s/%d", cfg.Privacy.Fingerprint(), cfg.CaptureContent, cfg.MaxChars)
 	if s.PrivacyRevision == revision {
 		return s
 	}
@@ -164,6 +167,9 @@ func filterSkill(skill *SkillIdentity, rawPath string, capture snapshotCapture) 
 func filterMessage(m Message, cfg config.Config, apply applyContent, direction string, index int, childInput bool, replay snapshotReplay) (result Message) {
 	stored := m.Findings
 	m.Findings = nil
+	// A joined copy has no per-part paths. Reuse it only under the same
+	// revision, which returns before filtering messages.
+	m.JoinedText = ""
 	capture := snapshotCapture{cfg: cfg, applyPolicy: apply, findings: &m.Findings}
 	path := fmt.Sprintf("gen_ai.%s.messages.%d.parts", direction, index)
 	if m.TextLength == nil {
@@ -252,6 +258,10 @@ func filterMessage(m Message, cfg config.Config, apply applyContent, direction s
 				parts = append(parts, map[string]any{"type": "omitted"})
 			}
 		}
+		joined, findings := cfg.Privacy.FilterJoinedText(cfg.CaptureContent, category,
+			fmt.Sprintf("gen_ai.%s.messages.%d.content", direction, index), raw[:min(len(raw), 100)], parts, cfg.MaxChars)
+		m.JoinedText = joined
+		m.Findings = append(m.Findings, findings...)
 		m.Content = parts
 	default:
 		m.Content = nil

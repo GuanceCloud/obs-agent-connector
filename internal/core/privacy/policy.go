@@ -111,7 +111,7 @@ func (p Policy) Apply(mode string, category Category, fieldPath string, value an
 	if maxChars <= 0 {
 		maxChars = 20_000
 	}
-	return p.apply(mode, category, fieldPath, value, maxChars, true, false)
+	return p.apply(mode, category, fieldPath, value, maxChars, true, false, compactArray)
 }
 
 // ApplyBridge processes content originating in the OMP or Pi event bridge.
@@ -120,7 +120,7 @@ func (p Policy) ApplyBridge(mode string, category Category, fieldPath string, va
 	if maxChars <= 0 {
 		maxChars = 20_000
 	}
-	return p.apply(mode, category, fieldPath, value, maxChars, true, true)
+	return p.apply(mode, category, fieldPath, value, maxChars, true, true, preserveArrayPositions)
 }
 
 // ApplyObserved detects the same risks and applies explicit rules. It leaves
@@ -128,10 +128,35 @@ func (p Policy) ApplyBridge(mode string, category Category, fieldPath string, va
 // without the legacy sanitizer. A nonpositive limit leaves string clipping to
 // the caller.
 func (p Policy) ApplyObserved(mode string, category Category, fieldPath string, value any, maxChars int) (any, []Finding) {
-	return p.apply(mode, category, fieldPath, value, maxChars, false, false)
+	return p.apply(mode, category, fieldPath, value, maxChars, false, false, compactArray)
 }
 
-func (p Policy) apply(mode string, category Category, fieldPath string, value any, maxChars int, legacy, bridge bool) (any, []Finding) {
+type arrayPositionMode uint8
+
+const (
+	compactArray arrayPositionMode = iota
+	preserveArrayPositions
+	unknownArrayPositions
+)
+
+// ApplyQueued keeps array slots stable so later policies can use the same paths.
+func (p Policy) ApplyQueued(mode string, category Category, fieldPath string, value any, maxChars int) (any, []Finding) {
+	return p.apply(mode, category, fieldPath, value, queueLimit(maxChars), true, false, preserveArrayPositions)
+}
+
+// ApplyLegacyQueued omits arrays whose original indices cannot be recovered.
+func (p Policy) ApplyLegacyQueued(mode string, category Category, fieldPath string, value any, maxChars int) (any, []Finding) {
+	return p.apply(mode, category, fieldPath, value, queueLimit(maxChars), true, false, unknownArrayPositions)
+}
+
+func queueLimit(maxChars int) int {
+	if maxChars <= 0 {
+		return 20_000
+	}
+	return maxChars
+}
+
+func (p Policy) apply(mode string, category Category, fieldPath string, value any, maxChars int, legacy, bridge bool, positions arrayPositionMode) (any, []Finding) {
 	if !p.Allows(mode, category) || value == nil {
 		return nil, nil
 	}
@@ -144,7 +169,7 @@ func (p Policy) apply(mode string, category Category, fieldPath string, value an
 		rules = builtinRules
 	}
 	var findings findingSet
-	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings, bridge: bridge}
+	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings, bridge: bridge, positions: positions}
 	if text, ok := value.(string); ok && category == ToolArguments {
 		if structured := jsonArgument(text); structured != nil {
 			// Preserve the legacy text representation until a configured rule
@@ -222,11 +247,15 @@ type policyWalker struct {
 	findings   *findingSet
 	bounded    bool
 	bridge     bool
+	positions  arrayPositionMode
 }
 
 // detect reports whether any explicitly configured rule matches the raw value.
 func (w policyWalker) detect(value any, key string, path []string) bool {
 	value = jsonValue(value)
+	if _, array := value.([]any); array && w.hasUnknownPositions(path) {
+		return true
+	}
 	text, scalar := scalarText(value)
 	configured := false
 	for _, rule := range w.rules {
@@ -377,6 +406,9 @@ func (w policyWalker) renderMap(current map[string]any, path []string, depth int
 }
 
 func (w policyWalker) renderArray(current []any, path []string, depth int, legacy bool, maxChars int) rendered {
+	if w.hasUnknownPositions(path) {
+		return rendered{dropped: true}
+	}
 	if current == nil && !w.bounded {
 		return rendered{value: current}
 	}
@@ -389,12 +421,40 @@ func (w policyWalker) renderArray(current []any, path []string, depth int, legac
 		child := w.render(item, "", append(path, strconv.Itoa(index)), depth+1, legacy, maxChars)
 		if !child.dropped {
 			out = append(out, child.value)
+		} else if w.positions != compactArray {
+			out = append(out, nil)
 		}
 	}
 	if !w.bridge && len(current) > limit {
 		out = append(out, fmt.Sprintf("[TRUNCATED_%d_ITEMS]", len(current)-limit))
 	}
 	return rendered{value: out}
+}
+
+func (w policyWalker) hasUnknownPositions(path []string) bool {
+	if w.positions != unknownArrayPositions {
+		return false
+	}
+	for _, rule := range w.rules {
+		if !rule.enabled || len(rule.path) <= len(path) {
+			continue
+		}
+		index, err := strconv.Atoi(rule.path[len(path)])
+		if err != nil || index < 0 {
+			continue
+		}
+		matches := true
+		for i, segment := range path {
+			if rule.path[i] != "*" && rule.path[i] != segment {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return true
+		}
+	}
+	return false
 }
 
 func clipStringValue(value any, maxChars int) any {

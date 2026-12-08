@@ -52,6 +52,7 @@ type Message struct {
 	TextLength    *int              `json:"text_length"`
 	Role          string            `json:"role"`
 	Content       any               `json:"content,omitempty"`
+	JoinedText    string            `json:"joined_text,omitempty"`
 	Timestamp     int64             `json:"timestamp"`
 	CompletedAt   int64             `json:"completedAt"`
 	Duration      float64           `json:"duration"`
@@ -131,9 +132,8 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 		case "input":
 			m := e.Message
 			user := (m.Role == "user" && !m.Synthetic && m.Attribution != "agent") || (m.Role == "developer" && m.UserInitiated) || (m.Role == "custom" && m.Attribution == "user")
-			if user && (m.HasContent || textContent(m.Content) != "") {
+			if text := messageText(m); user && (m.HasContent || text != "") {
 				hasUser = true
-				text := textContent(m.Content)
 				if t.InputMessages == nil && t.InputLength == 0 {
 					rootFindings = append(rootFindings, m.Findings...)
 					t.InputMessages = messageList(m, false, cfg)
@@ -180,7 +180,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			if first := firstTokens[callID]; first >= start {
 				ttft = float64(first - start)
 			}
-			call := model.LLMCall{CallID: callID, StartUnixNano: a, EndUnixNano: b, Provider: m.Provider, RequestModel: m.Model, ResponseModel: m.Model, OutputMessages: messageList(m, true, cfg), OutputPreview: preview(textContent(m.Content)), Usage: usage, TTFTMs: ttft, FinishReasons: []string{finishReason(m.StopReason)}, Status: "ok"}
+			call := model.LLMCall{CallID: callID, StartUnixNano: a, EndUnixNano: b, Provider: m.Provider, RequestModel: m.Model, ResponseModel: m.Model, OutputMessages: messageList(m, true, cfg), OutputPreview: preview(messageText(m)), Usage: usage, TTFTMs: ttft, FinishReasons: []string{finishReason(m.StopReason)}, Status: "ok"}
 			call.ExtraAttributes = map[string]any{"output_length": messageLength(m)}
 			call.OutputKind = outputKind(m)
 			if m.HasText || textContent(m.Content) != "" {
@@ -217,7 +217,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 					trigger[id] = callID
 				}
 			}
-			text := textContent(m.Content)
+			text := messageText(m)
 			t.OutputMessages, t.OutputPreview, t.OutputLength = nil, "", 0
 			delete(t.ExtraAttributes, "gen_ai.output.type")
 			if m.HasText || text != "" {

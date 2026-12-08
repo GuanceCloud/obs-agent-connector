@@ -39,6 +39,32 @@ func TestPolicyPreservesLegacyCredentialBehaviorAndObservesRawFields(t *testing.
 	}
 }
 
+func TestJoinedAssistantTextReportsFindingsWithKeepOrDroppedParts(t *testing.T) {
+	const path = "gen_ai.output.messages.0.content"
+	raw := []any{
+		map[string]any{"type": "text", "text": "Bearer"},
+		map[string]any{"type": "text", "text": "fixture-split-value"},
+	}
+	kept := append([]any(nil), raw...)
+	configPath := filepath.Join(t.TempDir(), "connector.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", configPath)
+	writeTestConfig(t, configPath, []byte(`{"privacy":{"defaults":{"rules":[
+		{"id":"keep-joined","fieldPath":"gen_ai.output.messages.0.content","action":"keep"}
+	]}}}`))
+	policy, err := LoadPolicy("", "pi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined, findings := policy.FilterJoinedText("full", AssistantOutput, path, raw, kept, 100)
+	if joined != "" || !reflect.DeepEqual(kept, raw) || !hasFinding(findings, "credential-bearer", path) {
+		t.Fatalf("configured keep did not retain multipart text and risk findings: %q, %v", joined, findings)
+	}
+	joined, findings = (Policy{}).FilterJoinedText("full", AssistantOutput, path, raw, nil, 100)
+	if joined != "" || !hasFinding(findings, "credential-bearer", path) {
+		t.Fatalf("dropped parts were restored or their risk was lost: %q, %v", joined, findings)
+	}
+}
+
 func TestLoadPolicyMergesCategoriesAndRules(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", "")
