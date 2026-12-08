@@ -1,0 +1,22 @@
+# Telemetry privacy validation
+
+Run the local acceptance suite with `go test ./internal/integration -count=1`. The tests use a synthetic Codex rollout, synthetic OMP/Pi terminal snapshots, temporary connector configurations, and a loopback OTLP/HTTP receiver. The receiver decodes both protobuf signals.
+
+The suite checks category selection across span attributes, previews, and mixed-role model history. It checks redaction and findings on the exported wire data, and compares the span structure, timing, status, token usage, resource metadata, and metrics with the legacy configuration. The retry case rejects the first metrics upload, reprocesses the same turn, and verifies that only the missing metrics signal is sent before the turn is marked complete. The OMP harness resubmits the fixture after its failed handoff is removed. The Pi case uses the queue worker.
+
+With Node.js available, the suite also replays synthetic lifecycle events into the embedded OMP and Pi bridges. Each bridge starts a temporary connector executable through its normal hook command. The receiver checks the persisted handoff during upload for the safe replacements, the credential finding, and the absence of suppressed or raw values.
+
+## Guance alert acceptance
+
+Guance documents Agent Behavior Analysis (ABA) detection on tool and model spans. The published sensitive-credential example, `AI_AGENT_002`, describes detection based on sensitive file paths, successful access, or credential patterns in results. Redacted evidence in a resulting alert is a documented output of that rule. [Agent Behavior Analytics](https://www.guance.com/en/product/agent-behavior-analytics)
+
+Guance documents custom ABA scripts and alert policy associations. It also documents opening risk events and drilling down to the Agent Trace and Span. These documents leave the input schema for connector-generated findings unspecified. In particular, they do not identify `gtrace.risk.findings` as an accepted detection input or establish that findings can preserve an existing raw-content rule match. [Security rule API](https://docs.guance.com/en/open-api/security-rule__add/) · [Agent Monitoring](https://docs.guance.com/en/agent/)
+
+Local tests verify the OTLP span attribute and its linkage to the originating trace and span. Platform acceptance remains open. This assessment used public documentation and a local receiver.
+
+A platform owner can complete acceptance in an isolated, authorized test workspace.
+
+1. Identify the exact existing ABA rule that detects a credential in a tool argument. Confirm its input field and match conditions. Exercise an inert synthetic match under the legacy policy and record the signal, alert status, and corresponding Trace and Span IDs.
+2. Reproduce the same condition on a distinct turn with explicit replacement. Confirm that the stored Trace and Span contain the replacement and the finding, and that the original synthetic value is absent. Verify that the detection engine can access the stored field and parse its JSON array.
+3. Confirm that a signal and alert are emitted from the finding with equivalent risk classification, severity, and policy routing. Open the signal and verify that it resolves to the correct tool span and that alert evidence contains no raw value. If this requires a new ABA mapping or rule, record that dependency and verify the mapped path separately.
+4. Repeat without a matching credential and with the tool-arguments category disabled. Verify that neither run generates the finding or the corresponding alert. Record the workspace edition, ingestion route, and rule revision along with the results.

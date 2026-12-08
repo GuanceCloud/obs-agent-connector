@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "terminal_status": "completed",
+  "session_id": "privacy-fixture-session",
+  "turn_id": "privacy-fixture-turn",
+  "trace_id": "1234567890abcdef1234567890abcdef",
+  "root_span_id": "1234567890abcdef",
+  "started_at": 1768471201000,
+  "ended_at": 1768471210000,
+  "events": [
+    {"type":"input","at":1768471203000,"message":{"role":"user","has_content":true,"has_text":true,"content":[{"type":"text","text":"privacy-user-marker +1-202-555-0147"},{"type":"image","data":"privacy-attachment-marker"}]}},
+    {"type":"context","at":1768471203100,"messages":[
+      {"role":"system","content":"privacy-system-marker"},
+      {"role":"developer","content":"privacy-developer-marker"},
+      {"role":"user","content":"privacy-user-marker +1-202-555-0147"}
+    ]},
+    {"type":"turn_start","at":1768471203200},
+    {"type":"assistant","at":1768471205000,"message":{"role":"assistant","timestamp":1768471204000,"duration":1000,"provider":"fixture-provider","model":"fixture-model","stopReason":"toolUse","usage":{"input":11,"output":7},"content":[
+      {"type":"text","text":"privacy-assistant-marker"},
+      {"type":"toolCall","id":"fixture-call","name":"exec_command","arguments":{"command":"privacy-command-marker","items":[{"name":"privacy-arguments-marker","token":"fixture-credential-DO-NOT-USE"}]}}
+    ]}},
+    {"type":"tool_start","at":1768471206000,"call_id":"fixture-call","name":"exec_command","args":{"command":"privacy-command-marker","items":[{"name":"privacy-arguments-marker","token":"fixture-credential-DO-NOT-USE"}]}},
+    {"type":"tool_end","at":1768471207000,"call_id":"fixture-call","name":"exec_command","is_error":true,"result":[{"type":"text","text":"privacy-result-marker privacy-error-marker"}]},
+    {"type":"context","at":1768471207100,"messages":[
+      {"role":"system","content":"privacy-system-marker"},
+      {"role":"developer","content":"privacy-developer-marker"},
+      {"role":"user","content":"privacy-user-marker +1-202-555-0147"},
+      {"role":"assistant","content":[
+        {"type":"text","text":"privacy-assistant-marker"},
+        {"type":"toolCall","id":"fixture-call","name":"exec_command","arguments":{"command":"privacy-command-marker","items":[{"name":"privacy-arguments-marker","token":"fixture-credential-DO-NOT-USE"}]}}
+      ]},
+      {"role":"toolResult","toolCallId":"fixture-call","content":[{"type":"text","text":"privacy-result-marker privacy-error-marker"}]}
+    ]},
+    {"type":"turn_start","at":1768471207200},
+    {"type":"assistant","at":1768471209000,"message":{"role":"assistant","timestamp":1768471208000,"duration":1000,"provider":"fixture-provider","model":"fixture-model","stopReason":"stop","usage":{"input":19,"output":9},"content":[{"type":"text","text":"privacy-assistant-marker"}]}}
+  ]
+}
