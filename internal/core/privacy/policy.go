@@ -51,6 +51,24 @@ var builtinRules = []rule{
 		action:   "mask",
 		riskType: "phone-number",
 	},
+	{
+		id:       "email-address",
+		pattern:  regexp.MustCompile(`(?i)\b[A-Z0-9_%+.-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)*\.[A-Z]{2,}\b`),
+		action:   "mask",
+		riskType: "email-address",
+	},
+	{
+		id:       "ipv4-address",
+		pattern:  regexp.MustCompile(`\b(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\b`),
+		action:   "mask",
+		riskType: "ipv4-address",
+	},
+	{
+		id:       "credential-jwt",
+		pattern:  regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}`),
+		action:   "mask",
+		riskType: "credential",
+	},
 }
 
 func credentialTextRule(id string, pattern *regexp.Regexp, replacement string) rule {

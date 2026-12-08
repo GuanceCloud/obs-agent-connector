@@ -691,3 +691,42 @@ func TestPrivacyPreservesObservedCredentialDefaultsAndFiltersCopies(t *testing.T
 		t.Fatal("tool status or originating risk finding was lost")
 	}
 }
+
+func TestJoinedCodexCommandAppliesPolicy(t *testing.T) {
+	const command = "echo Bearer fixture-cross-token"
+	raw := &model.ToolCall{Args: map[string]any{"command": []any{"echo", "Bearer", "fixture-cross-token"}}}
+	for _, explicitKeep := range []bool{false, true} {
+		capture := contentCapture{mode: "preview", maxChars: 1024}
+		if explicitKeep {
+			path := filepath.Join(t.TempDir(), "connector.json")
+			t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", path)
+			policy := `{"privacy":{"defaults":{"rules":[{"id":"keep-fixture","fieldPath":"gen_ai.tool.call.arguments.command","pattern":"Bearer fixture-cross-token","action":"keep"}]}}}`
+			if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			capture.policy, err = privacy.LoadPolicy("", "codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		safe, forPreview := *raw, *raw
+		safe.Args, forPreview.Args = capture.pair(privacy.ToolArguments, attrToolCallArguments, raw.Args)
+		want := "echo Bearer [REDACTED]"
+		if explicitKeep {
+			want = command
+		}
+		if got := capture.command(raw, &safe, &forPreview); got != want {
+			t.Errorf("joined command with explicit keep=%t = %q, want %q", explicitKeep, got, want)
+		}
+		found := false
+		for _, finding := range capture.findings {
+			if finding.RuleID == "credential-bearer" && finding.FieldPath == attrToolCallArguments+".command" {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("missing finding for the joined command")
+		}
+	}
+}

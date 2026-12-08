@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 )
@@ -23,6 +24,45 @@ type spanFinding struct {
 	Finding
 	TraceID string `json:"trace_id"`
 	SpanID  string `json:"span_id"`
+}
+
+// RetainFindings keeps queued evidence while its category and rule still apply.
+// A finding can have wildcards where a key or index came from captured content.
+func (p Policy) RetainFindings(mode string, findings []Finding) []Finding {
+	rules := p.rules
+	if rules == nil {
+		rules = builtinRules
+	}
+	var retained findingSet
+	for _, finding := range findings {
+		if !p.Allows(mode, finding.Category) {
+			continue
+		}
+		for _, rule := range rules {
+			if rule.id == finding.RuleID && rule.enabled && rule.riskType == finding.RiskType && rule.riskType != "" &&
+				findingPathMatches(rule.path, finding.FieldPath) {
+				retained.add(finding)
+				break
+			}
+		}
+	}
+	return retained.items
+}
+
+func findingPathMatches(selector []string, fieldPath string) bool {
+	if len(selector) == 0 {
+		return true
+	}
+	path := strings.Split(fieldPath, ".")
+	if len(selector) != len(path) {
+		return false
+	}
+	for i, segment := range selector {
+		if segment != "*" && path[i] != "*" && segment != path[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // AttachFindings adds a bounded, deduplicated JSON array to the originating

@@ -48,11 +48,11 @@ func TestMetadataSurvivesContentSuppression(t *testing.T) {
 }
 
 func TestSkillMetadataAndFinalOutput(t *testing.T) {
-	d, v := skillMetadata("---\ndescription: 'A skill'\nversion: \"1.2\"\n---\nbody", 20000)
+	d, v := skillMetadata("---\ndescription: 'A skill'\nversion: \"1.2\"\n---\nbody")
 	if d != "A skill" || v != "1.2" {
 		t.Fatalf("metadata %q %q", d, v)
 	}
-	d, v = skillMetadata("---\ndescription: |\n  unsupported\nversion: [bad]\n---", 20000)
+	d, v = skillMetadata("---\ndescription: |\n  unsupported\nversion: [bad]\n---")
 	if d != "" || v != "" {
 		t.Fatal("guessed unsupported YAML")
 	}

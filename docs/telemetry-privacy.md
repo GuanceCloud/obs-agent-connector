@@ -39,6 +39,14 @@ before writing the queue file and reevaluates queued content if the policy
 changes. Preparing the queue file can block the terminal handler for up to two
 seconds. The upload runs in a separate background process.
 
+OMP and Pi apply nested tool-result rules to subsequent model inputs before
+extracting the text of a result. For example, a Pi result with a `content`
+array can use `gen_ai.tool.call.result.content.0.text`, while an OMP result
+with a top-level array can use `gen_ai.tool.call.result.0.text`. Queued
+findings survive policy changes while their category and rule remain enabled
+and the risk type and field selector still apply. On upgrade, legacy flattened
+tool-result history is omitted because its nested fields cannot be recovered.
+
 ## Shared settings and agent overrides
 
 Set shared values under `privacy.defaults` and override them under
@@ -90,9 +98,50 @@ structured arguments object. Custom rules run ahead of implicit credential
 redaction. Rule fields inherit the settings of the same rule ID from lower
 layers.
 
-The built-in `phone-number` rule is opt-in. Set
-`{"id":"phone-number","enabled":true}` to mask supported mobile and North
-American phone-number formats. The built-in credential rule IDs are
+## Built-in rules for common scenarios
+
+The following rules use `[REDACTED]` and are opt-in. Add an entry with the
+rule ID and `"enabled": true` to `privacy.defaults.rules` to apply it to all
+supported adapters. Use `privacy.agents.<agent>.rules` to enable or disable a
+rule for a single adapter.
+
+| Rule ID | What it matches in captured content | Example use |
+| --- | --- | --- |
+| `phone-number` | Mainland China mobile numbers and formatted North American numbers | Customer phone numbers in prompts and tool results |
+| `email-address` | Common ASCII email address formats | Contact addresses in support transcripts |
+| `ipv4-address` | IPv4 addresses with decimal octets | Internal IP addresses in command output |
+| `credential-jwt` | Three-part JWT-shaped strings with base64url segments | Tokens pasted into messages or printed by tools |
+
+The IPv4 pattern can also match four-part version strings. The JWT pattern
+matches token shape and does not verify signatures. Resource identity metadata,
+including the work email and hostname attached to a span, keeps its existing
+format. These rules operate on captured content.
+
+This example masks contact information across adapters, masks JWTs in Codex
+content, and disables tool result capture for Claude Desktop.
+
+```json
+{
+  "privacy": {
+    "defaults": {
+      "rules": [
+        { "id": "phone-number", "enabled": true },
+        { "id": "email-address", "enabled": true }
+      ]
+    },
+    "agents": {
+      "codex": {
+        "rules": [{ "id": "credential-jwt", "enabled": true }]
+      },
+      "claude-desktop": {
+        "categories": { "toolResults": false }
+      }
+    }
+  }
+}
+```
+
+The existing credential rule IDs are
 `credential-key`, `credential-private-key-block`,
 `credential-private-key-remainder`, `credential-header`, `credential-assignment`,
 `credential-bearer`, and `credential-token`.

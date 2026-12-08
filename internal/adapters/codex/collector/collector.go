@@ -427,7 +427,7 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 			setAttr(toolAttrs, attrToolName, firstNonEmptyString(tc.Name, "tool"))
 			setAttr(toolAttrs, attrToolCallID, tc.CallID)
 			setAttr(toolAttrs, attrTriggeredByLlmSpanID, generationSpanID)
-			setAttr(toolAttrs, "tool_command", preview(toolCommand(forPreview), maxChars))
+			setAttr(toolAttrs, "tool_command", preview(capture.command(tc, safe, forPreview), maxChars))
 			setAttr(toolAttrs, attrToolCallArguments, preview(forPreview.Args, maxChars))
 			setAttr(toolAttrs, attrToolCallResult, capturedValue(safe.Output, maxChars))
 			setSkillAttributes(toolAttrs, skill, meta, skillResultStatus(tc), tc.CallID, maxChars, skillPath)
@@ -1140,15 +1140,42 @@ func buildGenerationOutput(text, reasoning any, calls []*model.ToolCall, maxChar
 	return output
 }
 
-func toolCommand(tc *model.ToolCall) string {
-	args, ok := tc.Args.(map[string]any)
-	if !ok {
+func (c *contentCapture) command(raw, safe, forPreview *model.ToolCall) string {
+	field, value := commandArgument(raw)
+	filtered := toolCommand(forPreview)
+	if _, array := value.([]any); !array {
+		return filtered
+	}
+	original := toolCommand(raw)
+	structured := toolCommand(safe)
+	if structured == "" {
 		return ""
 	}
-	command := args["cmd"]
-	if command == nil {
-		command = args["command"]
+	joined, findings := c.policy.Apply(c.mode, privacy.ToolArguments, attrToolCallArguments+"."+field, original, math.MaxInt)
+	c.findings = append(c.findings, findings...)
+	text := util.ToText(joined)
+	// The joined representation can match patterns spanning multiple tokens.
+	// If both representations changed, only export a consistent preview.
+	switch {
+	case structured == original:
+		return text
+	case text == original || text == filtered:
+		return filtered
+	default:
+		return ""
 	}
+}
+
+func commandArgument(tc *model.ToolCall) (string, any) {
+	args, _ := tc.Args.(map[string]any)
+	if command := args["cmd"]; command != nil {
+		return "cmd", command
+	}
+	return "command", args["command"]
+}
+
+func toolCommand(tc *model.ToolCall) string {
+	_, command := commandArgument(tc)
 	switch current := command.(type) {
 	case []any:
 		parts := make([]string, 0, len(current))

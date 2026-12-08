@@ -29,7 +29,10 @@ func messageValue(m Message, output bool, cfg config.Config) map[string]any {
 	}
 	parts := []any{}
 	if role == "tool" {
-		response := textContent(m.Content)
+		response := resultText(m.Content)
+		if runes := []rune(response); cfg.MaxChars > 0 && len(runes) > cfg.MaxChars {
+			response = string(runes[:cfg.MaxChars])
+		}
 		if response != "" {
 			part := map[string]any{"type": "tool_call_response", "response": response}
 			if m.ToolCallID != "" {

@@ -60,7 +60,7 @@ func TestMessagePrivacyDoesNotDamageSchema(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.MaxChars = 1
 	msg := Message{Role: "assistant", StopReason: "aborted", Content: []any{map[string]any{"type": "thinking", "thinking": "A thought"}, map[string]any{"type": "text", "text": "Hello"}}}
-	value := messageValue(filterMessage(msg, cfg, cfg.Privacy.Apply, "output", 0, false), true, cfg)
+	value := messageValue(filterMessage(msg, cfg, cfg.Privacy.Apply, "output", 0, false, snapshotReplay{}), true, cfg)
 	if value["role"] != "assistant" || value["finish_reason"] != "cancelled" {
 		t.Fatal("clipped structural values")
 	}

@@ -250,7 +250,6 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			}
 			_, b := bounds(tool.StartUnixNano/1e6, e.At)
 			tool.EndUnixNano = b
-			toolFindings[e.CallID] = append(toolFindings[e.CallID], e.Findings...)
 			tool.Result = e.Result
 			tool.OutputPreview = preview(e.Result)
 			tool.Status = "ok"
@@ -263,8 +262,14 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			if tool.Skill != nil {
 				tool.Skill.Status = skillStatus(tool.Status)
 				tool.Skill.ErrorType = tool.ErrorType
-				tool.Skill.Description, tool.Skill.Version = skillMetadata(textContent(e.Result), cfg.MaxChars)
+				description, version := skillMetadata(resultText(e.Result))
+				var derivedFindings []privacy.Finding
+				capture := snapshotCapture{cfg: cfg, applyPolicy: cfg.Privacy.Apply, findings: &derivedFindings}
+				tool.Skill.Description = privacy.FormatPreview(capture.apply(privacy.ToolResults, "gen_ai.skill.description", description), cfg.MaxChars)
+				tool.Skill.Version = privacy.FormatPreview(capture.apply(privacy.ToolResults, "gen_ai.skill.version", version), cfg.MaxChars)
+				toolFindings[e.CallID] = append(toolFindings[e.CallID], derivedFindings...)
 			}
+			toolFindings[e.CallID] = append(toolFindings[e.CallID], e.Findings...)
 		}
 	}
 	for key, value := range map[string]string{"gen_ai.provider.name": last.Provider, "gen_ai.request.model": last.Model, "gen_ai.response.model": last.Model} {
@@ -323,6 +328,13 @@ func textContent(value any) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(texts, "\n"))
+}
+
+func resultText(value any) string {
+	if object, ok := value.(map[string]any); ok {
+		return textContent(object["content"])
+	}
+	return textContent(value)
 }
 
 func DecodeSnapshot(body []byte) (Snapshot, error) {

@@ -3,8 +3,6 @@ package parse
 import (
 	"strconv"
 	"strings"
-
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
 // Length counts Unicode text characters before clipping when the extension
@@ -40,7 +38,7 @@ func skillStatus(status string) string {
 // Read only unambiguous scalar frontmatter from the actual read-tool result.
 // Unsupported YAML (including block scalars) is omitted rather than guessed.
 // Do not open arbitrary paths in the collector or add a YAML dependency.
-func skillMetadata(text string, limit int) (description, version string) {
+func skillMetadata(text string) (description, version string) {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
 		return
@@ -72,7 +70,6 @@ func skillMetadata(text string, limit int) (description, version string) {
 		} else if strings.Contains(value, " #") {
 			value = strings.SplitN(value, " #", 2)[0]
 		}
-		value = privacy.FormatPreview(value, limit)
 		if key == "description" {
 			description = value
 		} else {

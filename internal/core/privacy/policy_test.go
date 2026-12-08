@@ -271,6 +271,31 @@ func TestAttachFindingsIsBoundedStableAndDeduplicated(t *testing.T) {
 	}
 }
 
+func TestOptInBuiltInScenarios(t *testing.T) {
+	policy := testPolicy(t, `{"defaults":{"rules":[
+		{"id":"email-address","enabled":true},
+		{"id":"ipv4-address","enabled":true},
+		{"id":"credential-jwt","enabled":true}
+	]}}`)
+	const path = "gen_ai.tool.call.result"
+	for _, item := range []struct{ value, rule string }{
+		{"fixture.user+tag@example.invalid", "email-address"},
+		{"192.0.2.42", "ipv4-address"},
+		{"eyJmaXh0dXJl.eyJzeW50aGV0aWM.fixture-signature", "credential-jwt"},
+	} {
+		if value, findings := (Policy{}).Apply("full", ToolResults, path, item.value, 1024); value != item.value || len(findings) != 0 {
+			t.Fatalf("%s should be disabled by default", item.rule)
+		}
+		value, findings := policy.ApplyObserved("full", ToolResults, path, item.value, 1024)
+		if value != masked || !hasFinding(findings, item.rule, path) {
+			t.Fatalf("%s did not mask and report the enabled scenario", item.rule)
+		}
+		if len((Policy{}).RetainFindings("full", findings)) != 0 || len(policy.RetainFindings("none", findings)) != 0 {
+			t.Fatalf("%s survived replay with the rule or capture disabled", item.rule)
+		}
+	}
+}
+
 func hasFinding(findings []Finding, id, path string) bool {
 	for _, finding := range findings {
 		if finding.RuleID == id && finding.FieldPath == path {
