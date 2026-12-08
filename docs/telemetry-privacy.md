@@ -61,11 +61,11 @@ because it no longer has the original part boundaries.
 
 Set shared values under `privacy.defaults` and override them under
 `privacy.agents.claude`, `privacy.agents.claude-desktop`, `privacy.agents.codex`,
-`privacy.agents.omp`, or `privacy.agents.pi`. Category
-overrides apply to individual switches. Rule overrides use the rule's `id`.
+`privacy.agents.omp`, or `privacy.agents.pi`.
 
-This example disables tool results for every supported adapter, disables assistant
-output in Pi, and replaces a test phone-number pattern in collected content.
+This example disables tool results across supported adapters and replaces a
+test phone-number pattern with `[PHONE]`. Pi also disables assistant output and
+uses `[CONTACT]` for the same pattern in the content it still captures.
 
 ```json
 {
@@ -82,7 +82,10 @@ output in Pi, and replaces a test phone-number pattern in collected content.
       ]
     },
     "agents": {
-      "pi": { "categories": { "assistantOutput": false } }
+      "pi": {
+        "categories": { "assistantOutput": false },
+        "rules": [{ "id": "test-phone", "replacement": "[CONTACT]" }]
+      }
     }
   }
 }
@@ -104,16 +107,61 @@ metadata collection to continue.
 Tool rules can target `gen_ai.tool.call.arguments` and
 `gen_ai.tool.call.result`, including nested fields. For example,
 `gen_ai.tool.call.arguments.customer.phone` selects `customer.phone` under a
-structured arguments object. Custom rules run ahead of implicit credential
-redaction. Rule fields inherit the settings of the same rule ID from lower
-layers.
+structured arguments object.
 
-## Built-in rules for common scenarios
+### Policy precedence
 
-The following rules use `[REDACTED]` and are opt-in. Add an entry with the
-rule ID and `"enabled": true` to `privacy.defaults.rules` to apply it to all
-supported adapters. Use `privacy.agents.<agent>.rules` to enable or disable a
-rule for a single adapter.
+1. **Capture mode and category.** `captureContent: none` disables content
+   processing. In `preview` or `full`, each category uses the agent setting
+   when present, then `privacy.defaults`, then the built-in default of `true`.
+   A disabled category skips both rule actions and risk detection.
+2. **Configuration layers.** Rules listed for the selected agent come first,
+   followed by shared rules and then any remaining built-in rules. Each
+   configured list keeps its JSON array order. An entry with an existing `id`
+   replaces the inherited entry and inherits any fields it leaves out. In the
+   example above, Pi inherits the pattern and action from `test-phone`.
+3. **Whole-field actions.** The first matching configured rule without a
+   `pattern` governs the field before any regex-based edits on that value.
+   For a scalar, a whole-field `keep` returns the captured value subject to
+   size limits.
+   For an object or array, `keep` skips implicit credential redaction in the
+   subtree and configured rules can still apply to its children.
+4. **Regex-based actions.** The connector matches configured patterns against
+   the original value. Earlier rules claim overlapping text ranges and edits to
+   separate ranges can coexist. Any matching regex `drop` removes the whole
+   value, even when an earlier regex matches part of it. Where the adapter
+   applies implicit credential redaction, it can still mask portions of a
+   credential match that the configured edits leave uncovered.
+
+Risk detection checks enabled rules before the connector applies these actions.
+A `keep` or `drop` can therefore still produce a finding.
+
+## Built-in rules
+
+Put a built-in rule ID in `privacy.defaults.rules` to configure it across
+supported adapters, or in `privacy.agents.<agent>.rules` to configure it for
+one adapter. Set `"enabled": true` to turn on an opt-in rule or
+`"enabled": false` to disable a rule and its findings. Overlapping rules can
+still match the same content. Existing credential rules apply their default
+redaction where the adapter already sanitizes the field. Configure a rule
+explicitly by ID to apply it to matching captured fields that otherwise only
+report credential findings.
+
+### Credentials enabled by default
+
+| Rule ID | What it matches in captured content | Default redaction |
+| --- | --- | --- |
+| `credential-key` | Structured keys containing credential names such as `authorization`, `cookie`, `password`, `token`, or `api_key` | Masks the entire field value with `[REDACTED]` |
+| `credential-private-key-block` | A private-key block with a header and footer | Replaces the block with `[REDACTED PRIVATE KEY]` |
+| `credential-private-key-remainder` | A private-key header followed by the remaining text | Replaces the remainder with `[REDACTED PRIVATE KEY]` |
+| `credential-header` | Header-style `Authorization` and `Cookie` entries | Keeps the header name and replaces the value with `[REDACTED]` |
+| `credential-assignment` | Assignments with names such as `password`, `secret`, `token`, `api-key`, or `access-key` | Keeps the name and replaces the value with `[REDACTED]` |
+| `credential-bearer` | Bearer credentials in text | Replaces the match with `Bearer [REDACTED]` |
+| `credential-token` | Tokens with recognized `sk-` or GitHub token prefixes | Replaces the match with `[REDACTED]` |
+
+### Opt-in rules
+
+The following rules mask matches with `[REDACTED]` once enabled.
 
 | Rule ID | What it matches in captured content | Example use |
 | --- | --- | --- |
@@ -150,11 +198,6 @@ content, and disables tool result capture for Claude Desktop.
   }
 }
 ```
-
-The existing credential rule IDs are
-`credential-key`, `credential-private-key-block`,
-`credential-private-key-remainder`, `credential-header`, `credential-assignment`,
-`credential-bearer`, and `credential-token`.
 
 ## Risk findings
 
