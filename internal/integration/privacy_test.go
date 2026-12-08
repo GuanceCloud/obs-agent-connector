@@ -67,7 +67,7 @@ func TestPrivacyOTLP(t *testing.T) {
 			baseline := decodeUpload(t, requests())
 			baseline.assertMetadata(t)
 			baseline.assertContent(t, "")
-			baseline.assertCopies(t, adapter)
+			baseline.assertCopies(t, adapter, "")
 			baseline.assertTraceMarker(t, credential, adapter == "codex")
 
 			for _, disabled := range categories {
@@ -98,6 +98,7 @@ func TestPrivacyOTLP(t *testing.T) {
 					}
 					got := decodeUpload(t, requests())
 					got.assertContent(t, disabled.key)
+					got.assertCopies(t, adapter, disabled.key)
 					got.assertSameTelemetry(t, baseline)
 				})
 			}
@@ -388,25 +389,32 @@ func (got upload) assertContent(t *testing.T, disabled string) {
 	}
 }
 
-func (got upload) assertCopies(t *testing.T, adapter string) {
+func (got upload) assertCopies(t *testing.T, adapter, disabled string) {
 	t.Helper()
-	type contentCopy struct{ span, key, content string }
+	type contentCopy struct{ category, span, key, content string }
 	want := []contentCopy{
-		{"invoke_agent", "input_preview", "privacy-user-marker"},
-		{"assistant", "output_preview", "privacy-assistant-marker"},
-		{"tool:exec_command", "tool_command", "privacy-command-marker"},
-		{"tool:exec_command", "gen_ai.tool.call.arguments", "privacy-arguments-marker"},
-		{"tool:exec_command", "gen_ai.tool.call.result", "privacy-result-marker"},
-		{"llm", "gen_ai.input.messages", "privacy-result-marker"},
-		{"llm", "gen_ai.output.messages", "privacy-arguments-marker"},
+		{"userInput", "invoke_agent", "input_preview", "privacy-user-marker"},
+		{"userInput", "llm", "gen_ai.input.messages", "privacy-user-marker"},
+		{"assistantOutput", "assistant", "output_preview", "privacy-assistant-marker"},
+		{"toolArguments", "tool:exec_command", "tool_command", "privacy-command-marker"},
+		{"toolArguments", "tool:exec_command", "gen_ai.tool.call.arguments", "privacy-arguments-marker"},
+		{"toolResults", "tool:exec_command", "gen_ai.tool.call.result", "privacy-result-marker"},
+		{"toolResults", "llm", "gen_ai.input.messages", "privacy-result-marker"},
+		{"toolArguments", "llm", "gen_ai.output.messages", "privacy-arguments-marker"},
 	}
-	if adapter != "codex" {
+	if adapter == "codex" {
+		want = append(want, contentCopy{"systemInstructions", "llm", "gen_ai.system_instructions", "privacy-developer-marker"})
+	} else {
 		want = append(want,
-			contentCopy{"llm", "gen_ai.input.messages", "privacy-developer-marker"},
-			contentCopy{"llm", "gen_ai.input.messages", "privacy-assistant-marker"},
+			contentCopy{"systemInstructions", "llm", "gen_ai.input.messages", "privacy-developer-marker"},
+			contentCopy{"assistantOutput", "llm", "gen_ai.input.messages", "privacy-assistant-marker"},
+			contentCopy{"toolArguments", "llm", "gen_ai.input.messages", "privacy-arguments-marker"},
 		)
 	}
 	for _, copy := range want {
+		if copy.category == disabled {
+			continue
+		}
 		var present bool
 		for _, span := range got.spans {
 			if span.Name != copy.span {
