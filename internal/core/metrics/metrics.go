@@ -1,7 +1,9 @@
 package metrics
 
 import (
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 )
@@ -79,7 +81,7 @@ func llmMetrics(span model.Span) []model.Metric {
 		setAttr(operationAttributes, "error.type", firstNonNil(span.Attributes["error.type"], "_OTHER"))
 	}
 	out := []model.Metric{metric(operationCount, span, 1, countAttrs(span))}
-	if duration := positiveFloat(float64(span.DurationMs)); duration > 0 {
+	if duration := operationDurationMs(span); duration > 0 {
 		out = append(out, metric(operationDuration, span, duration, operationAttributes))
 	}
 
@@ -113,7 +115,7 @@ func toolMetrics(span model.Span) []model.Metric {
 	setAttr(attributes, "gen_ai.skill.name", span.Attributes["gen_ai.skill.name"])
 
 	out := []model.Metric{metric(operationCount, span, 1, countAttrs(span))}
-	if duration := positiveFloat(float64(span.DurationMs)); duration > 0 {
+	if duration := operationDurationMs(span); duration > 0 {
 		out = append(out, metric(operationDuration, span, duration, attributes))
 	}
 	return out
@@ -135,7 +137,7 @@ func skillMetrics(span model.Span) []model.Metric {
 	}
 
 	out := []model.Metric{metric(operationCount, span, 1, countAttrs(span))}
-	if duration := positiveFloat(float64(span.DurationMs)); duration > 0 {
+	if duration := operationDurationMs(span); duration > 0 {
 		out = append(out, metric(operationDuration, span, duration, attributes))
 	}
 	return out
@@ -236,6 +238,18 @@ func legacyOperationName(span model.Span) any {
 	default:
 		return nil
 	}
+}
+
+func operationDurationMs(span model.Span) float64 {
+	start, startErr := strconv.ParseUint(strings.TrimSpace(span.StartTimeUnixNano), 10, 64)
+	end, endErr := strconv.ParseUint(strings.TrimSpace(span.EndTimeUnixNano), 10, 64)
+	if startErr == nil && endErr == nil && start > 0 && end > start {
+		// The span builders use one nanosecond to keep synthetic windows ordered.
+		if elapsed := end - start; elapsed > 1 {
+			return float64(elapsed) / float64(time.Millisecond)
+		}
+	}
+	return positiveFloat(float64(span.DurationMs))
 }
 
 func spanDurationSeconds(span model.Span) float64 {
