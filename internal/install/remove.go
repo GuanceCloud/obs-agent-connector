@@ -21,18 +21,16 @@ type RemoveResult struct {
 	HookRemoved         bool
 	TrustRemoved        bool
 	ConfigRemoved       bool
-	ConfigDisabled      bool
 	StatePurged         bool
 	ManagedFilesRemoved bool
 }
 
 type RemoveOptions struct {
-	PurgeConfig                bool
-	PurgeState                 bool
-	PurgeManaged               bool
-	ConnectorOnly              bool
-	KeepClaudeLedger           bool
-	DisableClaudeDesktopConfig bool
+	PurgeConfig      bool
+	PurgeState       bool
+	PurgeManaged     bool
+	ConnectorOnly    bool
+	KeepClaudeLedger bool
 }
 
 func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, error) {
@@ -97,18 +95,6 @@ func removeClaudeDesktopUserFiles(home string, options RemoveOptions) (RemoveRes
 			return result, err
 		}
 		result.ConfigRemoved = true
-	} else if options.DisableClaudeDesktopConfig && !options.PurgeManaged {
-		config, exists, err := ReadRuntimeConfig(result.ConfigFile)
-		if err != nil {
-			return result, fmt.Errorf("read Claude Desktop config %s: %w", result.ConfigFile, err)
-		}
-		if exists && config["enabled"] != false {
-			config["enabled"] = false
-			if err := WriteClaudeDesktopUserConfig(result.ConfigFile, config); err != nil {
-				return result, fmt.Errorf("disable Claude Desktop collection in %s: %w", result.ConfigFile, err)
-			}
-			result.ConfigDisabled = true
-		}
 	}
 	if options.PurgeState {
 		if err := removeFileIfExists(agentfiles.HookLogPath(home, desktop.Name)); err != nil {

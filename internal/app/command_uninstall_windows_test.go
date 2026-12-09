@@ -92,7 +92,7 @@ func TestUninstallRejectsWindowsMachineRuntimePathAliases(t *testing.T) {
 			}
 			// Dry-run also keeps the real user PATH out of the test if the guard fails.
 			err := Run([]string{"uninstall", "--dry-run"})
-			if err == nil || !strings.Contains(err.Error(), "remove claude-desktop") {
+			if err == nil || !strings.Contains(err.Error(), "run obs-agent-connector uninstall from the regular connector CLI") {
 				t.Fatalf("expected rejection of the machine runtime alias, got %v", err)
 			}
 		})

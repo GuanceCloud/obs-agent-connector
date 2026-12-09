@@ -19,7 +19,7 @@ var currentEvalSymlinks = filepath.EvalSymlinks
 func uninstallConnector(args []string) error {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	yes := fs.Bool("yes", false, "Skip confirmation")
+	yes := fs.Bool("yes", false, "Skip connector confirmation")
 	dryRun := fs.Bool("dry-run", false, "Print what would be removed")
 	keepConfig := fs.Bool("keep-config", false, "Keep connector config files")
 	if err := fs.Parse(args); err != nil {
@@ -29,12 +29,18 @@ func uninstallConnector(args []string) error {
 		return fmt.Errorf("unrecognized uninstall arguments: %s", strings.Join(fs.Args(), " "))
 	}
 
-	executablePath, err := uninstallExecutablePath()
+	desktopPaths, desktopPathsErr := managedDesktopPaths()
+	executablePath, err := uninstallExecutablePath(desktopPaths.RuntimePath)
 	if err != nil {
 		return err
 	}
 
 	configPath, err := connectorConfigPath()
+	if err != nil {
+		return err
+	}
+
+	removeDesktopMachine, err := uninstallDesktopMachineFilesPresent(desktopPathsErr)
 	if err != nil {
 		return err
 	}
@@ -51,14 +57,8 @@ func uninstallConnector(args []string) error {
 		managedFilesMode = "Keep managed config and remove Hooks, logs, and state."
 	}
 	rows = append(rows, [2]string{"Built-in Agents", "Clean up current-user integrations for claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. " + managedFilesMode})
-	if claudeDesktopKeepsUploadLedger() {
-		desktopConfigMode := "remove this account's config and Hook log"
-		if *keepConfig {
-			desktopConfigMode = "disable collection in this account's existing config and remove its Hook log"
-		}
-		rows = append(rows, [2]string{"Claude Desktop user files", desktopConfigMode})
-		rows = append(rows, [2]string{"Claude Desktop managed Hooks", "For machine-wide removal, run obs-agent-connector remove claude-desktop before uninstalling. Administrator authorization is required."})
-		rows = append(rows, [2]string{"Shared Claude upload state", "keep the ledger and state_dir declarations"})
+	if removeDesktopMachine {
+		rows = append(rows, managedDesktopPlan(desktopPaths)...)
 	}
 	if *keepConfig {
 		rows = append(rows, [2]string{"Config", "keep " + configPath})
@@ -91,13 +91,36 @@ func uninstallConnector(args []string) error {
 			printSingleDetail("Result", "canceled")
 			return nil
 		}
+		present, err := uninstallDesktopMachineFilesPresent(desktopPathsErr)
+		if err != nil {
+			return err
+		}
+		if present && !removeDesktopMachine {
+			printDetails(managedDesktopPlan(desktopPaths))
+		}
+		removeDesktopMachine = present
 	}
+
+	desktopHome, err := uninstallDesktopHome(removeDesktopMachine)
+	if err != nil {
+		return err
+	}
+	if removeDesktopMachine {
+		if err := uninstallDesktopMachineFiles(); err != nil {
+			return err
+		}
+	}
+
 	for _, adapter := range []string{desktop.Name, "claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
 		selected := agent.ResolveForRemove([]agent.Definition{agent.Get(adapter)})
 		if len(selected) == 0 {
 			continue
 		}
-		if err := removeBuiltinAdapter(selected[0], telemetryinstall.RemoveOptions{
+		home := ""
+		if adapter == desktop.Name {
+			home = desktopHome
+		}
+		if err := removeBuiltinAdapter(selected[0], home, telemetryinstall.RemoveOptions{
 			PurgeState:   true,
 			PurgeManaged: !*keepConfig,
 		}); err != nil {
@@ -145,7 +168,7 @@ func uninstallConnector(args []string) error {
 	return nil
 }
 
-func uninstallExecutablePath() (string, error) {
+func uninstallExecutablePath(machineRuntime string) (string, error) {
 	path, err := currentExecutable()
 	if err != nil {
 		return "", fmt.Errorf("resolve current executable: %w", err)
@@ -154,18 +177,17 @@ func uninstallExecutablePath() (string, error) {
 	if resolved, err := currentEvalSymlinks(path); err == nil {
 		resolvedPath = resolved
 	}
-	if isManagedDesktopExecutable(path, resolvedPath) {
-		return "", errors.New("uninstall must run from the regular obs-agent-connector CLI. Use it to run remove claude-desktop, then uninstall")
+	if isManagedDesktopExecutable(path, resolvedPath, machineRuntime) {
+		return "", errors.New("run obs-agent-connector uninstall from the regular connector CLI to remove the Claude Desktop machine registration and connector")
 	}
 	return resolvedPath, nil
 }
 
-func isManagedDesktopExecutable(path, resolvedPath string) bool {
-	paths, err := managedDesktopPaths()
-	if err != nil || paths.RuntimePath == "" {
+func isManagedDesktopExecutable(path, resolvedPath, machineRuntime string) bool {
+	if machineRuntime == "" {
 		return false
 	}
-	runtimePath := filepath.Clean(paths.RuntimePath)
+	runtimePath := filepath.Clean(machineRuntime)
 	if runtimePath == filepath.Clean(path) || runtimePath == filepath.Clean(resolvedPath) {
 		return true
 	}
@@ -175,6 +197,52 @@ func isManagedDesktopExecutable(path, resolvedPath string) bool {
 	}
 	executableInfo, err := os.Stat(resolvedPath)
 	return err == nil && os.SameFile(runtimeInfo, executableInfo)
+}
+
+func uninstallDesktopHome(machineFilesPresent bool) (string, error) {
+	if !desktop.SupportsManagedOS(currentGOOS) {
+		return "", nil
+	}
+	home, err := managedDesktopHome()
+	if err == nil {
+		return home, nil
+	}
+	if machineFilesPresent && !errors.Is(err, desktop.ErrNotSessionAccount) {
+		return "", fmt.Errorf("resolve Claude Desktop account home: %w", err)
+	}
+	return "", nil
+}
+
+func uninstallDesktopMachineFilesPresent(pathsErr error) (bool, error) {
+	if !desktop.SupportsManagedOS(currentGOOS) {
+		return false, nil
+	}
+	state, err := managedDesktopState()
+	if err != nil {
+		return false, fmt.Errorf("inspect Claude Desktop machine files for uninstall: %w", err)
+	}
+	if !state.Policy && !state.Runtime {
+		return false, nil
+	}
+	if pathsErr != nil {
+		return false, fmt.Errorf("resolve Claude Desktop machine paths for uninstall: %w", pathsErr)
+	}
+	return true, nil
+}
+
+func uninstallDesktopMachineFiles() error {
+	if err := removeManagedDesktop(""); err != nil {
+		return fmt.Errorf("remove Claude Desktop machine files: %w", err)
+	}
+	state, err := managedDesktopState()
+	if err != nil {
+		return fmt.Errorf("verify Claude Desktop machine file removal: %w", err)
+	}
+	if state.Policy || state.Runtime {
+		return errors.New("Claude Desktop machine files remain after removal. Retry uninstall from the regular connector CLI")
+	}
+	printSingleDetail("Claude Desktop registration", "Machine Hook policy and runtime removed.")
+	return nil
 }
 
 func pathCleanupCandidates(pathLine string) []string {

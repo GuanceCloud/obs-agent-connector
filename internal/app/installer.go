@@ -377,10 +377,11 @@ func removeOne(p agent.Definition, purgeConfig bool) error {
 		{"Agent", p.Name},
 	})
 	if p.IsBuiltin() {
-		return removeBuiltinAdapter(p, telemetryinstall.RemoveOptions{
-			PurgeConfig:  purgeConfig,
-			PurgeState:   purgeConfig,
-			PurgeManaged: true,
+		return removeBuiltinAdapter(p, "", telemetryinstall.RemoveOptions{
+			PurgeConfig:      purgeConfig,
+			PurgeState:       purgeConfig,
+			PurgeManaged:     true,
+			KeepClaudeLedger: p.Name == "claude" && claudeDesktopKeepsUploadLedger(),
 		})
 	}
 
