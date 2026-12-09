@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/collector"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 )
 
 func TestBuildMetricsFromCollectedSpans(t *testing.T) {
@@ -244,14 +247,104 @@ func TestBuildNormalizesStatusAndKeepsToolResultOutOfMetrics(t *testing.T) {
 	toolDuration := findMetric(built, "gen_ai.agent.operation.duration", map[string]any{
 		"gen_ai.operation.name": "execute_tool",
 	})
-	if workflow == nil || workflow.Attributes["status"] != "completed" {
-		t.Fatalf("unexpected workflow status: %#v", workflow)
+	if workflow == nil || workflow.Value != 1 || workflow.Attributes["status"] != "completed" {
+		t.Fatalf("unexpected workflow duration metric: %#v", workflow)
 	}
 	if toolDuration == nil || toolDuration.Attributes["status"] != "ok" {
 		t.Fatalf("unexpected operation status: %#v", toolDuration)
 	}
 	if _, exists := toolDuration.Attributes["tool_result_status"]; exists {
 		t.Fatalf("tool_result_status must remain trace-only: %#v", toolDuration.Attributes)
+	}
+}
+
+func TestOperationDurationOTLPPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation string
+		start, end      string
+		want            float64
+	}{
+		{"llm", "chat", "1780480800123456789", "1780480800123828789", 0.372},
+		{"tool:Bash", "execute_tool", "1780480800123828789", "1780480800124680789", 0.852},
+		{"skill:dashboard", "skill", "1780480800124680789", "1780480800125930789", 1.25},
+	} {
+		t.Run(tc.operation, func(t *testing.T) {
+			span := model.Span{
+				Name:              tc.name,
+				StartTimeUnixNano: tc.start,
+				EndTimeUnixNano:   tc.end,
+				DurationMs:        1,
+				Attributes:        map[string]any{"gen_ai.operation.name": tc.operation},
+			}
+			request := otlp.MetricsToProtoRequest(Build([]model.Span{span}))
+			decoded, err := proto.DecodeExportMetricsServiceRequest(proto.EncodeExportMetricsServiceRequest(request))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(decoded.ResourceMetrics) != 1 || len(decoded.ResourceMetrics[0].ScopeMetrics) != 1 {
+				t.Fatalf("unexpected decoded metric groups: %#v", decoded)
+			}
+			for _, metric := range decoded.ResourceMetrics[0].ScopeMetrics[0].Metrics {
+				if metric.Name != "gen_ai.agent.operation.duration" {
+					continue
+				}
+				histogram := metric.Histogram
+				if metric.Unit != "ms" || histogram == nil || histogram.AggregationTemporality != 1 || len(histogram.DataPoints) != 1 {
+					t.Fatalf("unexpected operation duration metric: %#v", metric)
+				}
+				point := histogram.DataPoints[0]
+				if point.Count != 1 || point.Sum != tc.want || point.Min != tc.want || point.Max != tc.want {
+					t.Fatalf("expected one observation of %v ms, got count=%d sum=%v min=%v max=%v", tc.want, point.Count, point.Sum, point.Min, point.Max)
+				}
+				bounds := []float64{10, 20, 40, 80, 160, 320, 640, 1280, 2560, 5120, 10240, 20480, 40960, 81920}
+				buckets := make([]uint64, len(bounds)+1)
+				buckets[0] = 1
+				if !slices.Equal(point.ExplicitBounds, bounds) || !slices.Equal(point.BucketCounts, buckets) {
+					t.Fatalf("unexpected histogram bounds or buckets: %#v", point)
+				}
+				return
+			}
+			t.Fatal("missing operation duration metric")
+		})
+	}
+}
+
+func TestOperationDurationFallback(t *testing.T) {
+	const epoch = "1780480800123456789"
+	for _, tc := range []struct {
+		name, start, end string
+		durationMs       int64
+		want             float64
+	}{
+		{"whole milliseconds", epoch, "1780480800223456789", 100, 100},
+		{"timestamps without legacy duration", epoch, "1780480800123828789", 0, 0.372},
+		{"missing timestamps", "", "", 42, 42},
+		{"malformed end", epoch, "invalid", 42, 42},
+		{"overflowing end", epoch, "18446744073709551616", 42, 42},
+		{"negative start", "-1", epoch, 42, 42},
+		{"zero start", "0", epoch, 42, 42},
+		{"equal timestamps", epoch, epoch, 42, 42},
+		{"reversed timestamps", "1780480800123456790", epoch, 42, 42},
+		{"placeholder timestamps", "1", "2", 42, 42},
+		{"synthetic window", epoch, "1780480800123456790", 1, 1},
+		{"no positive duration", "", "", -1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			built := Build([]model.Span{{
+				Name:              "llm",
+				StartTimeUnixNano: tc.start,
+				EndTimeUnixNano:   tc.end,
+				DurationMs:        tc.durationMs,
+			}})
+			point := findMetric(built, "gen_ai.agent.operation.duration", nil)
+			if tc.want == 0 {
+				if point != nil {
+					t.Fatalf("expected no operation duration metric, got %#v", point)
+				}
+			} else if point == nil || point.Value != tc.want {
+				t.Fatalf("expected operation duration of %v ms, got %#v", tc.want, point)
+			}
+		})
 	}
 }
 
