@@ -27,7 +27,7 @@ func skillForAt(name string, args any, callID string, cfg config.Config, cwd str
 		if !skillIdentifier(n) {
 			return nil
 		}
-		return &model.SkillUse{Name: privacy.Text(n, cfg.MaxChars), CallID: callID}
+		return &model.SkillUse{Name: privacy.CaptureText(n, cfg.MaxChars), CallID: callID}
 	}
 	var path string
 	switch name {
@@ -47,14 +47,14 @@ func skillForAt(name string, args any, callID string, cfg config.Config, cwd str
 	if !skillIdentifier(n) {
 		return nil
 	}
-	skill := &model.SkillUse{Name: privacy.Text(n, cfg.MaxChars), CallID: callID, Path: privacy.Text(path, cfg.MaxChars)}
+	skill := &model.SkillUse{Name: privacy.CaptureText(n, cfg.MaxChars), CallID: callID, Path: privacy.CaptureText(path, cfg.MaxChars)}
 	meta := skillMetadata(path)
 	if skillIdentifier(meta["name"]) {
-		skill.Name = privacy.Text(meta["name"], cfg.MaxChars)
+		skill.Name = privacy.CaptureText(meta["name"], cfg.MaxChars)
 	}
-	skill.Version = privacy.Text(meta["version"], cfg.MaxChars)
+	skill.Version = privacy.CaptureText(meta["version"], cfg.MaxChars)
 	if cfg.CaptureContent != "none" {
-		skill.Description = privacy.Text(meta["description"], cfg.MaxChars)
+		skill.Description = privacy.CaptureText(meta["description"], cfg.MaxChars)
 	}
 	skill.SourceType = skillSource(path, cfg.ProfileDir)
 	return skill

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
@@ -105,7 +104,7 @@ func readModernTurn(session modernSession, options Options) (model.Turn, bool, e
 	if err != nil {
 		return model.Turn{}, false, err
 	}
-	expectedPrompt := latestEventString(options.Events, "UserPromptSubmit", "prompt")
+	expectedPrompt, _, digest := latestPrompt(options.Events)
 	promptTime := latestEventTime(options.Events, "UserPromptSubmit")
 	stopTime := latestEventTime(options.Events, "Stop")
 	selected := -1
@@ -137,7 +136,7 @@ func readModernTurn(session modernSession, options Options) (model.Turn, bool, e
 			}
 			break
 		}
-		if current.Terminal && (expectedPrompt == "" || strings.TrimSpace(current.Prompt) == strings.TrimSpace(expectedPrompt)) {
+		if current.Terminal && ((expectedPrompt == "" && digest == "") || matchesPrompt(current.Prompt, expectedPrompt, digest)) {
 			selected = index
 			break
 		}
@@ -311,9 +310,10 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 	status, errorType, reason := modernFinalStatus(raw.UsageStatus, raw.StopReason)
 	output := modernAssistantText(raw.Assistants)
 	outputTimingSource := "kiro_message_journal"
+	var outputSource any
 	if output == "" {
-		output = options.AssistantResponse
-		if output != "" {
+		output, outputSource = options.AssistantResponse, options.AssistantSource
+		if output != "" || privacy.SourceObserved(outputSource) {
 			outputTimingSource = "kiro_hook"
 		}
 	}
@@ -336,9 +336,9 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 	}
 	if options.CaptureContent != "none" {
 		turn.InputMessages = textMessage("user", raw.Prompt, options.MaxChars)
-		turn.OutputMessages = textMessage("assistant", output, options.MaxChars)
-		turn.InputPreview = preview.Text(raw.Prompt, options.MaxChars)
-		turn.OutputPreview = preview.Text(output, options.MaxChars)
+		turn.OutputMessages = sourcedTextMessage("assistant", output, options.MaxChars, outputSource)
+		turn.InputPreview = privacy.CapturePreview(raw.Prompt, options.MaxChars)
+		turn.OutputPreview = privacy.CapturePreview(output, options.MaxChars)
 	}
 
 	requestIDs := append([]string(nil), raw.RequestIDs...)
@@ -361,11 +361,11 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 		if options.CaptureContent != "none" {
 			if index == 0 {
 				call.InputMessages = textMessage("user", raw.Prompt, options.MaxChars)
-				call.InputPreview = preview.Text(raw.Prompt, options.MaxChars)
+				call.InputPreview = privacy.CapturePreview(raw.Prompt, options.MaxChars)
 			}
 			if assistantTextByCall[index] != "" {
 				call.OutputMessages = textMessage("assistant", assistantTextByCall[index], options.MaxChars)
-				call.OutputPreview = preview.Text(assistantTextByCall[index], options.MaxChars)
+				call.OutputPreview = privacy.CapturePreview(assistantTextByCall[index], options.MaxChars)
 				call.OutputKind = "text"
 			}
 		}
@@ -394,8 +394,8 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 		if toolEnd <= toolStart {
 			toolEnd = toolStart + 1
 		}
-		arguments := firstNonNil(rawTool.Arguments, pre.Payload["tool_input"], pre.Payload["toolInput"])
-		result := firstNonNil(rawTool.Result, post.Payload["tool_response"], post.Payload["toolResponse"], post.Payload["tool_output"], post.Payload["toolOutput"])
+		arguments := firstNonNil(rawTool.Arguments, pre.Content.Source(pre.Payload, "tool_input", "toolInput"))
+		result := firstNonNil(rawTool.Result, post.Content.Source(post.Payload, "tool_response", "toolResponse", "tool_output", "toolOutput"))
 		toolStatus, resultStatus, toolError := modernToolStatus(rawTool, post)
 		triggeringCall := ""
 		if len(requestIDs) > 0 {
@@ -408,16 +408,16 @@ func normalizeModern(session modernSession, raw modernTurn, options Options) mod
 			ExtraAttributes: map[string]any{"timing.source": timingSource, "correlation.source": "kiro_request_order"},
 		}
 		if options.CaptureContent != "none" {
-			tool.Arguments = privacy.Sanitize(arguments, options.MaxChars)
-			tool.Result = privacy.Sanitize(result, options.MaxChars)
-			tool.InputPreview = preview.Text(arguments, options.MaxChars)
-			tool.OutputPreview = preview.Text(result, options.MaxChars)
+			tool.Arguments = privacy.CaptureValue(arguments, options.MaxChars)
+			tool.Result = privacy.CaptureValue(result, options.MaxChars)
+			tool.InputPreview = privacy.CapturePreview(arguments, options.MaxChars)
+			tool.OutputPreview = privacy.CapturePreview(result, options.MaxChars)
 			tool.Command = commandValue(arguments, options.MaxChars)
 		}
 		turn.ToolCalls = append(turn.ToolCalls, tool)
 	}
 
-	if output != "" {
+	if output != "" || privacy.SourceObserved(outputSource) {
 		assistantStart := latestModernAssistantTime(raw.Assistants)
 		if assistantStart <= 0 || assistantStart >= end {
 			assistantStart = end - 1

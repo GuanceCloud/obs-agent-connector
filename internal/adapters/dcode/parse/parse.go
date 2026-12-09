@@ -2,38 +2,42 @@ package parse
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
 type JournalEvent struct {
-	Event        string         `json:"event"`
-	RecordedNano int64          `json:"recorded_unix_nano"`
-	Payload      map[string]any `json:"payload"`
+	Content      privacy.JournalContent `json:"privacy,omitempty"`
+	Event        string                 `json:"event"`
+	RecordedNano int64                  `json:"recorded_unix_nano"`
+	Payload      map[string]any         `json:"payload"`
 }
 
 type Options struct {
-	TranscriptPath     string
-	SessionID          string
-	TurnID             string
-	Cwd                string
-	LastAssistant      string
-	AgentVersion       string
-	CaptureContent     string
-	MaxChars           int
-	ResourceAttributes map[string]any
-	Events             []JournalEvent
+	TranscriptPath      string
+	SessionID           string
+	TurnID              string
+	Cwd                 string
+	LastAssistant       string
+	LastAssistantSource any
+	EnrichedTranscript  []byte
+	AgentVersion        string
+	CaptureContent      string
+	MaxChars            int
+	ResourceAttributes  map[string]any
+	Events              []JournalEvent
 }
 
 type transcriptUsage struct {
@@ -95,18 +99,23 @@ func ReadTurn(options Options) (model.Turn, bool, error) {
 	if strings.TrimSpace(options.TranscriptPath) == "" {
 		return model.Turn{}, false, errors.New("dcode transcript_path is empty")
 	}
-	records, err := readTranscript(options.TranscriptPath)
+	records, err := readTranscript(options.TranscriptPath, options.EnrichedTranscript)
 	if err != nil {
 		return model.Turn{}, false, err
 	}
 	prompt := latestEventString(options.Events, "UserPromptSubmit", "prompt")
-	transcriptPrompt, assistants := currentTurn(records, prompt)
-	if prompt == "" {
-		prompt = transcriptPrompt
+	transcriptPrompt, assistants := currentTurn(records, prompt, latestPromptDigest(options.Events))
+	var promptSource any
+	if event := latestPromptEvent(options.Events); event != nil {
+		_, promptSource = event.Content.TextSource(event.Payload, "prompt")
 	}
+	if prompt == "" && transcriptPrompt != "" {
+		prompt, promptSource = transcriptPrompt, nil
+	}
+
 	tools := collectTools(options.Events)
 	output := strings.TrimSpace(options.LastAssistant)
-	if output == "" {
+	if !privacy.SourceObserved(options.LastAssistantSource) && output == "" {
 		for index := len(assistants) - 1; index >= 0; index-- {
 			if text := strings.TrimSpace(assistants[index].Text); text != "" {
 				output = text
@@ -114,28 +123,34 @@ func ReadTurn(options Options) (model.Turn, bool, error) {
 			}
 		}
 	}
-	if len(assistants) == 0 && output != "" {
+	if len(assistants) == 0 && (output != "" || privacy.SourceObserved(options.LastAssistantSource)) {
 		assistants = append(assistants, rawAssistant{ID: derivedID(options.TurnID, "assistant"), Content: output, Text: output})
 	}
 	_, failedSession := failedSessionEnd(options.Events)
-	if strings.TrimSpace(prompt) == "" || (len(assistants) == 0 && len(tools) == 0 && output == "" && !failedSession) {
+	if (strings.TrimSpace(prompt) == "" && !privacy.SourceObserved(promptSource)) || (len(assistants) == 0 && len(tools) == 0 && output == "" && !failedSession) {
 		return model.Turn{}, false, nil
 	}
-	turn := normalize(options, prompt, output, assistants, tools)
+	turn := normalize(options, prompt, output, assistants, tools, promptSource, transcriptPrompt)
 	if turn.TurnID == "" || turn.FinalStatus == model.FinalStatusUnset {
 		return model.Turn{}, false, nil
 	}
 	return turn, true, nil
 }
 
-func readTranscript(path string) ([]transcriptRecord, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
+func readTranscript(path string, enriched []byte) ([]transcriptRecord, error) {
+	var input io.Reader
+	if len(enriched) > 0 {
+		input = bytes.NewReader(enriched)
+	} else {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer file.Close()
+		input = file
 	}
-	defer file.Close()
 	records := make([]transcriptRecord, 0)
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for scanner.Scan() {
 		var record transcriptRecord
@@ -159,11 +174,11 @@ func recordsThreadID(records []transcriptRecord, fallback string) string {
 	return fallback
 }
 
-func currentTurn(records []transcriptRecord, expectedPrompt string) (string, []rawAssistant) {
+func currentTurn(records []transcriptRecord, expectedPrompt, digest string) (string, []rawAssistant) {
 	start := -1
-	if expectedPrompt != "" {
+	if expectedPrompt != "" || digest != "" {
 		for index := len(records) - 1; index >= 0; index-- {
-			if records[index].Role == "user" && equivalentText(contentText(records[index].Content), expectedPrompt) {
+			if records[index].Role == "user" && matchesPrompt(contentText(records[index].Content), expectedPrompt, digest) {
 				start = index
 				break
 			}
@@ -263,7 +278,7 @@ func collectTools(events []JournalEvent) []toolBoundary {
 	return out
 }
 
-func normalize(options Options, prompt, output string, assistants []rawAssistant, tools []toolBoundary) model.Turn {
+func normalize(options Options, prompt, output string, assistants []rawAssistant, tools []toolBoundary, promptSource any, transcriptPrompt string) model.Turn {
 	start := latestEventTime(options.Events, "UserPromptSubmit")
 	end := latestEventTime(options.Events, "Stop")
 	sessionEnd, failedSession := failedSessionEnd(options.Events)
@@ -278,7 +293,12 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 	}
 	turnID := strings.TrimSpace(options.TurnID)
 	if turnID == "" {
-		turnID = derivedID(options.SessionID, fmt.Sprintf("%d", start), prompt)
+		identity := prompt
+		if options.MaxChars == privacy.RawContent {
+			// Use the source identity before redaction so retries stay deduplicated.
+			identity = firstNonEmpty(transcriptPrompt, latestPromptDigest(options.Events), prompt)
+		}
+		turnID = derivedID(options.SessionID, fmt.Sprintf("%d", start), identity)
 	}
 	resource := copyMap(options.ResourceAttributes)
 	resource["agent_runtime"] = "dcode"
@@ -300,10 +320,10 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 		ExtraAttributes: extraAttributes, ErrorType: errorType, Reason: reason,
 	}
 	if options.CaptureContent != "none" {
-		turn.InputMessages = textMessage("user", prompt, options.MaxChars)
-		turn.OutputMessages = textMessage("assistant", output, options.MaxChars)
-		turn.InputPreview = preview.Text(prompt, options.MaxChars)
-		turn.OutputPreview = preview.Text(output, options.MaxChars)
+		turn.InputMessages = sourcedTextMessage("user", prompt, options.MaxChars, promptSource)
+		turn.OutputMessages = sourcedTextMessage("assistant", output, options.MaxChars, options.LastAssistantSource)
+		turn.InputPreview = privacy.CapturePreview(prompt, options.MaxChars)
+		turn.OutputPreview = privacy.CapturePreview(output, options.MaxChars)
 	}
 
 	triggeringCalls := toolTriggeringCalls(assistants)
@@ -334,7 +354,7 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 			if call.InputMessages == nil {
 				call.InputMessages = turn.InputMessages
 			}
-			call.InputPreview = preview.Text(call.InputMessages, options.MaxChars)
+			call.InputPreview = privacy.CapturePreview(call.InputMessages, options.MaxChars)
 			call.ExtraAttributes["input.source"] = "dcode_transcript_reconstruction"
 			content := assistant.Content
 			text := assistant.Text
@@ -343,7 +363,10 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 				text = output
 			}
 			call.OutputMessages = assistantMessage(content, options.MaxChars)
-			call.OutputPreview = preview.Text(text, options.MaxChars)
+			if index == len(assistants)-1 && privacy.SourceObserved(options.LastAssistantSource) {
+				call.OutputMessages = sourcedTextMessage("assistant", output, options.MaxChars, options.LastAssistantSource)
+			}
+			call.OutputPreview = privacy.CapturePreview(text, options.MaxChars)
 			call.OutputKind = "text"
 			if strings.TrimSpace(text) == "" && len(tools) > 0 {
 				call.OutputKind = "tool_call"
@@ -355,21 +378,10 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 			call.OutputKind = "tool_call"
 			if options.CaptureContent != "none" {
 				call.OutputMessages = []any{map[string]any{"role": "assistant", "parts": parts}}
-				call.OutputPreview = preview.Text(parts, options.MaxChars)
+				call.OutputPreview = privacy.CapturePreview(parts, options.MaxChars)
 			}
 		}
 
-		// Preserve structured records separately while presenting the complete
-		// reconstructed conversation to receivers that display only message 0.
-		if options.CaptureContent != "none" {
-			call.ExtraAttributes["dcode.input.messages"] = messageJSON(call.InputMessages)
-			call.ExtraAttributes["dcode.output.messages"] = messageJSON(call.OutputMessages)
-			call.InputMessages = conversationText(call.InputMessages, options.MaxChars)
-			call.InputPreview = preview.Text(call.InputMessages, options.MaxChars)
-			if hasTools {
-				call.OutputMessages = conversationText(call.OutputMessages, options.MaxChars)
-			}
-		}
 		call.Usage = assistant.Usage
 		turn.Usage.InputTokens += call.Usage.InputTokens
 		turn.Usage.OutputTokens += call.Usage.OutputTokens
@@ -380,7 +392,7 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 
 	for index, raw := range tools {
 		toolStart, toolEnd, timingSource := toolWindow(raw, start, end)
-		arguments := firstNonNil(raw.Pre.Payload["tool_input"], raw.Post.Payload["tool_input"])
+		arguments := firstNonNil(raw.Pre.Content.Source(raw.Pre.Payload, "tool_input", "toolInput"), raw.Post.Content.Source(raw.Post.Payload, "tool_input", "toolInput"))
 		if arguments == nil {
 			for _, assistant := range assistants {
 				for _, call := range assistant.ToolCalls {
@@ -390,7 +402,7 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 				}
 			}
 		}
-		result := raw.Post.Payload["tool_response"]
+		result := raw.Post.Content.Source(raw.Post.Payload, "tool_response", "toolResponse")
 		tool := model.ToolCall{
 			CallID: raw.ID, Name: firstNonEmpty(raw.Name, eventToolName(raw.Pre.Payload), eventToolName(raw.Post.Payload), "unknown"),
 			StartUnixNano: toolStart, EndUnixNano: toolEnd, Status: "ok", ResultStatus: "completed",
@@ -403,8 +415,8 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 			tool.Status = "error"
 			tool.ResultStatus = "error"
 			tool.ErrorType = "tool_error"
-			tool.Reason = stringValue(raw.Post.Payload, "error")
-			result = firstNonNil(raw.Post.Payload["error"], result)
+			tool.Reason, tool.CapturedReason = raw.Post.Content.TextSource(raw.Post.Payload, "error")
+			result = firstNonNil(tool.CapturedReason, result)
 		}
 		if raw.Interrupted {
 			tool.ResultStatus = "cancelled"
@@ -422,16 +434,16 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 			}
 		}
 		if options.CaptureContent != "none" {
-			tool.Arguments = privacy.Sanitize(arguments, options.MaxChars)
-			tool.Result = privacy.Sanitize(result, options.MaxChars)
+			tool.Arguments = privacy.CaptureValue(arguments, options.MaxChars)
+			tool.Result = privacy.CaptureValue(result, options.MaxChars)
 			tool.Command = commandValue(arguments, options.MaxChars)
-			tool.InputPreview = preview.Text(arguments, options.MaxChars)
-			tool.OutputPreview = preview.Text(result, options.MaxChars)
+			tool.InputPreview = privacy.CapturePreview(arguments, options.MaxChars)
+			tool.OutputPreview = privacy.CapturePreview(result, options.MaxChars)
 		}
 		turn.ToolCalls = append(turn.ToolCalls, tool)
 	}
 
-	if output != "" {
+	if output != "" || privacy.SourceObserved(options.LastAssistantSource) {
 		assistantStart := end - 1
 		if assistantStart < start {
 			assistantStart = start
@@ -446,7 +458,38 @@ func normalize(options Options, prompt, output string, assistants []rawAssistant
 		}
 		turn.AssistantOutputs = append(turn.AssistantOutputs, assistant)
 	}
+	if options.MaxChars != privacy.RawContent {
+		FormatConversation(&turn, options.MaxChars)
+	}
 	return turn
+}
+
+// FormatConversation preserves the structured and flattened forms from the
+// same filtered call messages.
+func FormatConversation(turn *model.Turn, maxChars int) {
+	for index := range turn.LLMCalls {
+		call := &turn.LLMCalls[index]
+		call.ExtraAttributes["dcode.input.messages"] = messageJSON(call.InputMessages)
+		call.ExtraAttributes["dcode.output.messages"] = messageJSON(call.OutputMessages)
+		if call.InputMessages != nil {
+			derivedPreview := call.InputPreview != "" && call.InputPreview == privacy.FormatPreview(call.InputMessages, maxChars)
+			call.InputMessages = privacy.LimitText(conversationText(call.InputMessages, privacy.RawContent), maxChars)
+			if derivedPreview {
+				call.InputPreview = privacy.FormatPreview(call.InputMessages, maxChars)
+			}
+		}
+		if call.OutputKind == "tool_call" && call.OutputMessages != nil {
+			call.OutputMessages = privacy.LimitText(conversationText(call.OutputMessages, privacy.RawContent), maxChars)
+		}
+	}
+}
+
+func sourcedTextMessage(role, text string, maxChars int, source any) any {
+	if _, ok := source.(privacy.Prepared); ok {
+		message := []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": source}}}}
+		return message
+	}
+	return textMessage(role, text, maxChars)
 }
 
 func conversationText(value any, maxChars int) string {
@@ -461,16 +504,16 @@ func conversationText(value any, maxChars int) string {
 			part, _ := item.(map[string]any)
 			switch part["type"] {
 			case "text":
-				lines = append(lines, privacy.Text(part["content"], maxChars))
+				lines = append(lines, privacy.CaptureText(part["content"], maxChars))
 			case "tool_call":
-				lines = append(lines, "tool_call "+privacy.Text(part["name"], maxChars)+" ("+privacy.Text(part["id"], maxChars)+") arguments: "+privacy.Text(part["arguments"], maxChars))
+				lines = append(lines, "tool_call "+privacy.CaptureText(part["name"], maxChars)+" ("+privacy.CaptureText(part["id"], maxChars)+") arguments: "+privacy.CaptureText(part["arguments"], maxChars))
 			case "tool_call_response":
-				lines = append(lines, "tool_result "+privacy.Text(part["name"], maxChars)+" ("+privacy.Text(part["id"], maxChars)+"): "+privacy.Text(part["response"], maxChars))
+				lines = append(lines, "tool_result "+privacy.CaptureText(part["name"], maxChars)+" ("+privacy.CaptureText(part["id"], maxChars)+"): "+privacy.CaptureText(part["response"], maxChars))
 			}
 		}
 		lines = append(lines, "")
 	}
-	return privacy.Text(strings.TrimSpace(strings.Join(lines, "\n")), maxChars)
+	return privacy.CaptureText(strings.TrimSpace(strings.Join(lines, "\n")), maxChars)
 }
 
 func messageJSON(messages any) any {
@@ -497,9 +540,9 @@ func historyMessages(records []transcriptRecord, tools []toolBoundary, triggers 
 		case "assistant":
 			parts, _ = assistantParts(firstNonEmpty(record.MessageID, record.RecordID), record.Content, record.ToolCalls, tools, triggers, maxChars)
 		case "tool":
-			parts = []any{map[string]any{"type": "tool_call_response", "id": record.ToolCallID, "name": record.Name, "response": privacy.Sanitize(record.Content, maxChars)}}
+			parts = []any{map[string]any{"type": "tool_call_response", "id": record.ToolCallID, "name": record.Name, "response": privacy.CaptureValue(record.Content, maxChars)}}
 		case "user", "system":
-			parts = []any{map[string]any{"type": "text", "content": privacy.Text(record.Content, maxChars)}}
+			parts = []any{map[string]any{"type": "text", "content": privacy.CaptureText(record.Content, maxChars)}}
 		default:
 			continue
 		}
@@ -516,7 +559,7 @@ func historyMessages(records []transcriptRecord, tools []toolBoundary, triggers 
 func assistantParts(id string, content any, calls []transcriptToolCall, tools []toolBoundary, triggers []string, maxChars int) ([]any, bool) {
 	var parts []any
 	if text := contentText(content); text != "" {
-		parts = append(parts, map[string]any{"type": "text", "content": privacy.Text(text, maxChars)})
+		parts = append(parts, map[string]any{"type": "text", "content": privacy.CaptureText(text, maxChars)})
 	}
 	seen := map[string]bool{}
 	hasTools := false
@@ -526,14 +569,14 @@ func assistantParts(id string, content any, calls []transcriptToolCall, tools []
 		}
 		seen[id] = true
 		hasTools = true
-		parts = append(parts, map[string]any{"type": "tool_call", "id": id, "name": name, "arguments": privacy.Sanitize(args, maxChars)})
+		parts = append(parts, map[string]any{"type": "tool_call", "id": id, "name": name, "arguments": privacy.CaptureValue(args, maxChars)})
 	}
 	for _, call := range calls {
 		add(call.ID, call.Name, call.Args)
 	}
 	for ti, raw := range tools {
 		if ti < len(triggers) && triggers[ti] == id && id != "" {
-			add(raw.ID, raw.Name, firstNonNil(raw.Pre.Payload["tool_input"], raw.Post.Payload["tool_input"]))
+			add(raw.ID, raw.Name, firstNonNil(raw.Pre.Content.Source(raw.Pre.Payload, "tool_input", "toolInput"), raw.Post.Content.Source(raw.Post.Payload, "tool_input", "toolInput")))
 		}
 	}
 	return parts, hasTools
@@ -698,14 +741,14 @@ func textMessage(role, text string, maxChars int) any {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.Text(text, maxChars)}}}}
+	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.CaptureText(text, maxChars)}}}}
 }
 
 func commandValue(value any, maxChars int) string {
-	current, _ := value.(map[string]any)
+	current, _ := privacy.SourceValue(value).(map[string]any)
 	for _, key := range []string{"command", "cmd", "script"} {
 		if text := stringValue(current, key); text != "" {
-			return privacy.Text(text, maxChars)
+			return privacy.CaptureText(text, maxChars)
 		}
 	}
 	return ""
@@ -807,4 +850,27 @@ func firstNonNil(values ...any) any {
 func derivedID(values ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(values, "\x00")))
 	return hex.EncodeToString(sum[:12])
+}
+
+func latestPromptEvent(events []JournalEvent) *JournalEvent {
+	for index := len(events) - 1; index >= 0; index-- {
+		if strings.EqualFold(events[index].Event, "UserPromptSubmit") {
+			return &events[index]
+		}
+	}
+	return nil
+}
+
+func latestPromptDigest(events []JournalEvent) string {
+	if event := latestPromptEvent(events); event != nil {
+		return event.Content.PromptDigest
+	}
+	return ""
+}
+
+func matchesPrompt(text, expected, digest string) bool {
+	if digest != "" {
+		return privacy.PromptDigest(text) == digest
+	}
+	return equivalentText(text, expected)
 }

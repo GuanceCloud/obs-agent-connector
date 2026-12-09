@@ -15,6 +15,7 @@ import (
 
 	kiroconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/kiro/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
@@ -101,6 +102,17 @@ func TestProcessQueueRetriesOnlyFailedMetricsSignal(t *testing.T) {
 }
 
 func TestModernHookQueuesRecoverConsecutiveAndCancelledTurns(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	path := filepath.Join(home, "connector.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", path)
+	if err := os.WriteFile(path, []byte(`{"privacy":{"agents":{"kiro":{"rules":[
+		{"id":"modern-prompt","pattern":"repeat this question","action":"replace","replacement":"configured prompt","riskType":"fixture_prompt"}
+	]}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	var mu sync.Mutex
 	requests := map[string]int{}
 	var traces [][]otlp.Span
@@ -144,6 +156,10 @@ func TestModernHookQueuesRecoverConsecutiveAndCancelledTurns(t *testing.T) {
 	payload := map[string]any{"session_id": sessionID, "cwd": "/workspace", "prompt": "repeat this question"}
 	options := RunOptions{Config: &cfg, HTTPClient: server.Client(), SkipWait: true}
 	firstRecovery := recordTestHook(t, "UserPromptSubmit", payload, cfg)
+	queueBody, err := os.ReadFile(firstRecovery)
+	if err != nil || strings.Contains(string(queueBody), "repeat this question") || !strings.Contains(string(queueBody), "configured prompt") {
+		t.Fatalf("modern prompt was not filtered before queuing: %v", err)
+	}
 	appendModernRecords(t, journal, modernHookRecords("first", time.Now(), false))
 	firstStop := recordTestHook(t, "Stop", payload, cfg)
 	for _, queue := range []string{firstStop, firstRecovery} {
@@ -180,6 +196,9 @@ func TestModernHookQueuesRecoverConsecutiveAndCancelledTurns(t *testing.T) {
 			t.Fatalf("trace %d did not carry request %q: %#v", i, want, spans)
 		}
 		root := spans[0]
+		if preview := traceString(root, "input_preview"); preview != "configured prompt" || traceString(root, "gtrace.risk.findings") == "" {
+			t.Fatalf("modern replay missed the filtered prompt or its finding: %q", preview)
+		}
 		credit := traceAttribute(root, "gen_ai.usage.credit").DoubleValue
 		status := traceString(root, "final_status")
 		if i == 2 {
@@ -226,11 +245,16 @@ func TestPayloadForStorageHonorsCaptureModeAndRedactsSecrets(t *testing.T) {
 		"session_id": "session-3", "cwd": "/workspace", "prompt": "secret prompt",
 		"tool_input": map[string]any{"X-Token": "agent_secret", "command": "go test ./..."},
 	}
-	disabled := payloadForStorage(payload, kiroconfig.Config{CaptureContent: "none", MaxChars: 20_000})
+	storage := func(mode string) map[string]any {
+		cfg := kiroconfig.Config{CaptureContent: mode, MaxChars: 20_000}
+		content := privacy.NewCollector("kiro", mode, cfg.MaxChars).ProtectJournal(payload, journalFields)
+		return content.Payload(payloadForStorage(payload, cfg), journalFields)
+	}
+	disabled := storage("none")
 	if disabled["session_id"] != "session-3" || disabled["prompt"] != nil || disabled["tool_input"] != nil {
 		t.Fatalf("capture=none retained content or removed identity: %#v", disabled)
 	}
-	enabled := payloadForStorage(payload, kiroconfig.Config{CaptureContent: "preview", MaxChars: 20_000})
+	enabled := storage("preview")
 	toolInput := enabled["tool_input"].(map[string]any)
 	if toolInput["X-Token"] != "[REDACTED]" || toolInput["command"] != "go test ./..." {
 		t.Fatalf("tool input was not sanitized: %#v", toolInput)

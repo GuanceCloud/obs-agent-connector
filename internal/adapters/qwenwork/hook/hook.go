@@ -21,6 +21,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
@@ -245,7 +246,9 @@ func Run(o RunOptions) error {
 	incomplete := false
 	for {
 		observedAt++ // Keep successive snapshots ordered within this replay.
-		current, pending, usage, err := parse.ReadWithUsage(in, cfg, readEvents(cfg, in))
+		parseConfig := cfg
+		parseConfig.MaxChars = privacy.RawContent
+		current, pending, usage, err := parse.ReadWithUsage(in, parseConfig, readEvents(cfg, in))
 		if err == nil {
 			_ = diagnostics.Write(cfg.StateDir, diagnostics.Observation{Kind: "usage", At: observedAt, SourceAt: usage.ObservedAt, Calls: usage.LLMCalls, ObservedCalls: usage.ObservedCalls, Fields: usage.Fields})
 		}
@@ -302,8 +305,10 @@ func export(cfg config.Config, turn model.Turn, httpClient *http.Client, appVers
 	if strings.TrimSpace(turn.AgentVersion) == "" {
 		turn.AgentVersion = appVersion()
 	}
+	found := privacy.NewCollector("qwenwork-cn", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-qwenwork-cn-collector", ScopeVersion: buildinfo.Version}).Build(turn)
 	stableSpanIDs(spans, turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}

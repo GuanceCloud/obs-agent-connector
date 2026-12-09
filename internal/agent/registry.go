@@ -211,3 +211,16 @@ func lookupAgentCommand(command string) (string, bool) {
 	}
 	return "", false
 }
+
+// BuiltinNames returns every built-in installation target, including hidden
+// targets that can still be selected explicitly.
+func BuiltinNames() []string {
+	var names []string
+	for name, definition := range definitions {
+		if definition.IsBuiltin() {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}

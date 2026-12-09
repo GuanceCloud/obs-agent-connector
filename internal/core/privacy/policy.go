@@ -157,6 +157,18 @@ func queueLimit(maxChars int) int {
 }
 
 func (p Policy) apply(mode string, category Category, fieldPath string, value any, maxChars int, legacy, bridge bool, positions arrayPositionMode) (any, []Finding) {
+	return p.applyContent(mode, category, fieldPath, value, maxChars, contentOptions{legacy: legacy, bridge: bridge, positions: positions})
+}
+
+type contentOptions struct {
+	legacy, bridge, filterAttachments bool
+	positions                         arrayPositionMode
+	alias                             string
+	aliasOnly                         bool
+}
+
+func (p Policy) applyContent(mode string, category Category, fieldPath string, value any, maxChars int, options contentOptions) (any, []Finding) {
+	legacy, bridge := options.legacy, options.bridge
 	if !p.Allows(mode, category) || value == nil {
 		return nil, nil
 	}
@@ -169,8 +181,13 @@ func (p Policy) apply(mode string, category Category, fieldPath string, value an
 		rules = builtinRules
 	}
 	var findings findingSet
-	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings, bridge: bridge, positions: positions}
-	if text, ok := value.(string); ok && category == ToolArguments {
+	walker := policyWalker{rules: rules, category: category, rootLength: len(path), findings: &findings, bridge: bridge, positions: options.positions, aliasOnly: options.aliasOnly}
+	if options.alias != "" && validFieldPath(options.alias) {
+		walker.alias = strings.Split(options.alias, ".")
+	}
+	walker.filterAttachments = options.filterAttachments && category == ToolResults
+	walker.attachmentsAllowed = p.Allows(mode, Attachments)
+	if text, ok := value.(string); ok && (category == ToolArguments || walker.filterAttachments) {
 		if structured := jsonArgument(text); structured != nil {
 			// Preserve the legacy text representation until a configured rule
 			// addresses the decoded arguments.
@@ -241,25 +258,33 @@ func FormatPreview(value any, maxChars int) string {
 }
 
 type policyWalker struct {
-	rules      []rule
-	category   Category
-	rootLength int
-	findings   *findingSet
-	bounded    bool
-	bridge     bool
-	positions  arrayPositionMode
+	rules              []rule
+	category           Category
+	rootLength         int
+	findings           *findingSet
+	bounded            bool
+	bridge             bool
+	positions          arrayPositionMode
+	alias              []string
+	aliasOnly          bool
+	filterAttachments  bool
+	attachmentsAllowed bool
 }
 
 // detect reports whether any explicitly configured rule matches the raw value.
 func (w policyWalker) detect(value any, key string, path []string) bool {
 	value = jsonValue(value)
+	w, allowed := w.contentCategory(value)
+	if !allowed {
+		return true
+	}
 	if _, array := value.([]any); array && w.hasUnknownPositions(path) {
 		return true
 	}
 	text, scalar := scalarText(value)
 	configured := false
 	for _, rule := range w.rules {
-		if (rule.riskType == "" && !rule.configured) || !rule.matches(key, path) {
+		if (rule.riskType == "" && !rule.configured) || !w.matches(rule, key, path) {
 			continue
 		}
 		if rule.pattern != nil && (!scalar || !w.matchPattern(rule, text)) {
@@ -289,7 +314,11 @@ func (w policyWalker) detect(value any, key string, path []string) bool {
 }
 
 func (w policyWalker) findingPath(path []string) string {
-	safe := strings.Join(path[:w.rootLength], ".")
+	base := path[:w.rootLength]
+	if w.aliasOnly {
+		base = w.alias
+	}
+	safe := strings.Join(base, ".")
 	for index := w.rootLength; index < len(path); index++ {
 		if len(safe)+2 > maxFieldPathLength {
 			break
@@ -297,6 +326,31 @@ func (w policyWalker) findingPath(path []string) string {
 		safe += ".*"
 	}
 	return safe
+}
+
+func (w policyWalker) matches(r rule, key string, path []string) bool {
+	if r.matches(key, path) {
+		return !w.aliasOnly
+	}
+	if len(w.alias) == 0 || len(r.path) != len(w.alias)+len(path)-w.rootLength {
+		return false
+	}
+	alias := append(append([]string(nil), w.alias...), path[w.rootLength:]...)
+	return r.matches(key, alias)
+}
+
+func (w policyWalker) contentCategory(value any) (policyWalker, bool) {
+	if w.filterAttachments {
+		if object, ok := value.(map[string]any); ok {
+			switch object["type"] {
+			case "image", "image_url", "input_image", "file", "attachment", "audio":
+				w.category = Attachments
+				w.filterAttachments = false
+				return w, w.attachmentsAllowed
+			}
+		}
+	}
+	return w, true
 }
 
 func (r rule) matches(key string, path []string) bool {
@@ -324,10 +378,14 @@ type rendered struct {
 
 func (w policyWalker) render(value any, key string, path []string, depth int, legacy bool, maxChars int) rendered {
 	value = jsonValue(value)
+	w, allowed := w.contentCategory(value)
+	if !allowed {
+		return rendered{dropped: true}
+	}
 	keep := false
 	legacyKey := false
 	for _, rule := range w.rules {
-		if rule.pattern != nil || !rule.matches(key, path) {
+		if rule.pattern != nil || !w.matches(rule, key, path) {
 			continue
 		}
 		if !rule.configured {

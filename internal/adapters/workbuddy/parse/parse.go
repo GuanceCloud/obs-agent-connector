@@ -433,13 +433,13 @@ func capture(v any, c config.Config) any {
 	if c.CaptureContent == "none" {
 		return nil
 	}
-	return privacy.Sanitize(v, c.MaxChars)
+	return privacy.CaptureValue(v, c.MaxChars)
 }
 func captureText(v any, c config.Config) string {
 	if c.CaptureContent == "none" || v == nil {
 		return ""
 	}
-	return privacy.Preview(v, c.MaxChars)
+	return privacy.CapturePreview(v, c.MaxChars)
 }
 
 func skillFor(name string, args any, cwd string, cfg config.Config) *model.SkillUse {
@@ -511,7 +511,7 @@ func skillFor(name string, args any, cwd string, cfg config.Config) *model.Skill
 		} else if strings.HasPrefix(p, filepath.Join(cfg.ProfileDir, "skills")+string(filepath.Separator)) {
 			source = "user"
 		}
-		return &model.SkillUse{Name: firstText(meta["name"], filepath.Base(filepath.Dir(p))), Path: p, SourceType: source, Description: privacy.Text(meta["description"], cfg.MaxChars), Version: meta["version"]}
+		return &model.SkillUse{Name: firstText(meta["name"], filepath.Base(filepath.Dir(p))), Path: p, SourceType: source, Description: privacy.CaptureText(meta["description"], cfg.MaxChars), Version: meta["version"]}
 	}
 	return nil
 }

@@ -17,6 +17,7 @@ type Usage struct {
 }
 
 type LLMCall struct {
+	CapturedReason  any         `json:"-"`
 	AnnotateSpan    func(*Span) `json:"-"`
 	CallID          string
 	StartUnixNano   int64
@@ -53,6 +54,7 @@ type SkillUse struct {
 }
 
 type ToolCall struct {
+	CapturedReason    any         `json:"-"`
 	AnnotateSpan      func(*Span) `json:"-"`
 	CallID            string
 	SpanID            string
@@ -91,6 +93,8 @@ type AssistantOutput struct {
 }
 
 type Turn struct {
+	CapturedReason   any         `json:"-"`
+	ObservedContent  bool        `json:",omitempty"`
 	AnnotateSpan     func(*Span) `json:"-"`
 	SessionID        string
 	TurnID           string

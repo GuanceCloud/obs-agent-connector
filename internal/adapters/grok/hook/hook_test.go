@@ -16,6 +16,7 @@ import (
 	grokconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/config"
 	grokparse "github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/parse"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
@@ -665,11 +666,17 @@ func TestPayloadStorageRedactsSecretsAndHonorsCaptureNone(t *testing.T) {
 		"sessionId": "session-secret", "promptId": "prompt-secret", "transcriptPath": "/synthetic/updates.jsonl",
 		"prompt": "sensitive prompt", "toolInput": map[string]any{"Authorization": "Bearer hidden", "command": "go test ./..."},
 	}
-	disabled := payloadForStorage(payload, grokconfig.Config{CaptureContent: "none", MaxChars: 20_000}, "PreToolUse")
+	storage := func(mode string) map[string]any {
+		cfg := grokconfig.Config{CaptureContent: mode, MaxChars: 20_000}
+		schema := eventFields("PreToolUse")
+		content := privacy.NewCollector("grok", mode, cfg.MaxChars).ProtectJournal(payload, schema)
+		return content.Payload(payloadForStorage(payload, cfg, "PreToolUse"), schema)
+	}
+	disabled := storage("none")
 	if disabled["sessionId"] != "session-secret" || disabled["prompt"] != nil || disabled["toolInput"] != nil {
 		t.Fatalf("capture=none retained content or removed identity: %#v", disabled)
 	}
-	enabled := payloadForStorage(payload, grokconfig.Config{CaptureContent: "preview", MaxChars: 20_000}, "PreToolUse")
+	enabled := storage("preview")
 	input := enabled["toolInput"].(map[string]any)
 	if input["Authorization"] != "[REDACTED]" || input["command"] != "go test ./..." {
 		t.Fatalf("tool input was not recursively sanitized: %#v", input)

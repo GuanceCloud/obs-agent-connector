@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
@@ -42,21 +41,21 @@ type chatHistoryCall struct {
 // enrichCallsFromChatHistory maps the persisted conversation for one prompt to
 // its already-proven LLM boundaries. chat_history.jsonl is used for content and
 // model identity only; it does not contain per-call usage in Grok Build 1.0.5.
-func enrichCallsFromChatHistory(turn *model.Turn, transcriptPath string, terminal transcriptRecord, maxChars int) {
+func enrichCallsFromChatHistory(turn *model.Turn, transcriptPath string, terminal transcriptRecord, maxChars, weightLimit int) ([]int64, []int64) {
 	if turn == nil || len(turn.LLMCalls) == 0 {
-		return
+		return nil, nil
 	}
 	promptIndex, ok, err := promptIndexBeforeTerminal(transcriptPath, terminal)
 	if err != nil || !ok {
-		return
+		return nil, nil
 	}
 	items, err := readChatHistoryPrompt(filepath.Join(filepath.Dir(transcriptPath), "chat_history.jsonl"), promptIndex)
 	if err != nil {
-		return
+		return nil, nil
 	}
 	calls := buildChatHistoryCalls(items, maxChars)
 	if len(calls) != len(turn.LLMCalls) {
-		return
+		return nil, nil
 	}
 
 	triggerByToolID := make(map[string]string)
@@ -88,6 +87,25 @@ func enrichCallsFromChatHistory(turn *model.Turn, transcriptPath string, termina
 		}
 	}
 	enrichAssistantOutputs(turn, calls)
+	if weightLimit <= 0 {
+		return nil, nil
+	}
+
+	// Keep the previous bounded projection for token apportionment. The
+	// untrimmed projection is used only for privacy processing and export.
+	legacy := buildChatHistoryCalls(items, weightLimit)
+	if len(legacy) != len(calls) {
+		return nil, nil
+	}
+	weights := make([]model.LLMCall, len(calls))
+	for i, call := range turn.LLMCalls {
+		weights[i] = model.LLMCall{
+			StartUnixNano: call.StartUnixNano, EndUnixNano: call.EndUnixNano,
+			InputMessages: legacy[i].InputMessages, OutputMessages: legacy[i].OutputMessages,
+			InputPreview: legacy[i].InputPreview, OutputPreview: legacy[i].OutputPreview,
+		}
+	}
+	return usageWeights(weights, true), usageWeights(weights, false)
 }
 
 // enrichAssistantOutputs emits a local assistant event only when the persisted
@@ -301,8 +319,8 @@ func chatUserMessage(content any, maxChars int) any {
 }
 
 func chatToolResultMessage(item chatHistoryItem, maxChars int) any {
-	response := privacy.Sanitize(item.Content, maxChars)
-	if response == nil || strings.TrimSpace(preview.Text(response, maxChars)) == "" {
+	response := privacy.CaptureValue(item.Content, maxChars)
+	if response == nil || strings.TrimSpace(privacy.CapturePreview(response, maxChars)) == "" {
 		return nil
 	}
 	part := map[string]any{"type": "tool_call_response", "response": response}
@@ -361,13 +379,13 @@ func chatTextPreview(parts []any, maxChars int) string {
 			texts = append(texts, text)
 		}
 	}
-	return preview.Text(strings.Join(texts, "\n"), maxChars)
+	return privacy.CapturePreview(strings.Join(texts, "\n"), maxChars)
 }
 
 func chatTextParts(content any, maxChars int) []any {
 	parts := make([]any, 0)
 	appendText := func(value any) {
-		text := privacy.Text(value, maxChars)
+		text := privacy.CaptureText(value, maxChars)
 		if strings.TrimSpace(text) != "" {
 			parts = append(parts, map[string]any{"type": "text", "content": text})
 		}
@@ -396,17 +414,17 @@ func chatTextParts(content any, maxChars int) []any {
 func sanitizedJSONValue(value any, maxChars int) any {
 	text, ok := value.(string)
 	if !ok || !json.Valid([]byte(text)) {
-		return privacy.Sanitize(value, maxChars)
+		return privacy.CaptureValue(value, maxChars)
 	}
 	var decoded any
 	if json.Unmarshal([]byte(text), &decoded) != nil {
-		return privacy.Sanitize(value, maxChars)
+		return privacy.CaptureValue(value, maxChars)
 	}
-	return privacy.Sanitize(decoded, maxChars)
+	return privacy.CaptureValue(decoded, maxChars)
 }
 
 func messagePreview(messages any, maxChars int) string {
-	return preview.Text(messages, maxChars)
+	return privacy.CapturePreview(messages, maxChars)
 }
 
 func nilIfEmptyMessages(messages []any) any {

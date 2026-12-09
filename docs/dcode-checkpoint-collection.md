@@ -2,7 +2,7 @@
 
 DCode 0.1.68 may write only the user message to its transcript, while assistant usage and tool metadata remain in local checkpoint writes. Parsing that transcript alone produces missing token counts and incomplete LLM inputs/outputs.
 
-The background DCode collector now attempts read-only enrichment before parsing a queued terminal turn. It uses DCode's existing LangChain serializer and transcript redactor, keeps main-thread messages, deduplicates message IDs, and preserves usage, native tool calls, and tool response IDs. It writes an atomic mode-0600 companion `.otel.jsonl` file without changing the original transcript. The existing managed hook commands do not need to change.
+The background DCode collector now attempts read-only enrichment before parsing a queued terminal turn. It uses DCode's existing LangChain serializer and transcript redactor, keeps main-thread messages, deduplicates message IDs, and preserves usage, native tool calls, and tool response IDs. It passes the reconstructed records to the Go collector in memory. The shared privacy policy filters the normalized turn before any connector retry state is written. The existing managed hook commands do not need to change.
 
 Python discovery uses `DCODE_OTEL_PYTHON` when set, otherwise Python beside the resolved `dcode` executable, then `python3` on PATH. The interpreter must have DCode's dependencies installed. The subprocess is bounded to three seconds and runs in the background worker. Missing dependencies, incompatible checkpoint schemas, unavailable databases, and timeouts fall back to the original transcript.
 

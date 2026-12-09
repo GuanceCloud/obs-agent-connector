@@ -20,6 +20,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
@@ -152,6 +153,7 @@ func readInput(reader io.Reader) (codebuddyparse.HookInput, error) {
 }
 
 func enqueue(executable string, input codebuddyparse.HookInput, cfg codebuddyconfig.Config) (string, error) {
+	input.Reason = "" // The collector does not consume this Hook field.
 	queueDir := filepath.Join(cfg.StateDir, "queue")
 	if err := os.MkdirAll(queueDir, 0o700); err != nil {
 		return "", err
@@ -195,6 +197,7 @@ func enqueue(executable string, input codebuddyparse.HookInput, cfg codebuddycon
 
 func waitForTurns(input codebuddyparse.HookInput, cfg codebuddyconfig.Config, skipWait bool) ([]model.Turn, codebuddyparse.Diagnostics, error) {
 	deadline := time.Now().Add(cfg.TerminalWait)
+	cfg.MaxChars = privacy.RawContent
 	var lastDiagnostics codebuddyparse.Diagnostics
 	var lastError error
 	for {
@@ -232,7 +235,9 @@ func exportTurn(cfg codebuddyconfig.Config, turn model.Turn, httpClient *http.Cl
 		}
 	}()
 
+	found := privacy.NewCollector("codebuddy", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-codebuddy-collector", ScopeVersion: buildinfo.Version}).Build(turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}

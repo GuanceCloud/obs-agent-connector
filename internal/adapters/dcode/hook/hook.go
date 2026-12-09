@@ -31,6 +31,7 @@ import (
 )
 
 type queuedTurn struct {
+	privacy.QueuedTurn
 	SessionID      string                    `json:"session_id"`
 	TurnID         string                    `json:"turn_id,omitempty"`
 	Cwd            string                    `json:"cwd"`
@@ -120,7 +121,16 @@ func RecordEvent(event string, payload map[string]any, cfg dcodeconfig.Config) e
 			return err
 		}
 	}
-	stored := dcodeparse.JournalEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg)}
+	policy := privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+	stored := dcodeparse.JournalEvent{
+		Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg),
+		Content: policy.ProtectJournal(payload, journalFields),
+	}
+	if strings.EqualFold(event, "UserPromptSubmit") {
+		if prompt := stringValue(payload, "prompt"); prompt != "" {
+			stored.Content.PromptDigest = privacy.PromptDigest(prompt)
+		}
+	}
 	if err := appendJournal(journal, stored); err != nil {
 		return err
 	}
@@ -188,11 +198,15 @@ func enqueueTerminal(storedPayload map[string]any, events []dcodeparse.JournalEv
 		_ = file.Close()
 		return "", err
 	}
+	policy := privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+	for index := range events {
+		event := &events[index]
+		event.Content, event.Payload = policy.CarryJournal(event.Content, event.Payload, journalFields)
+	}
 	queued := queuedTurn{
 		SessionID: sessionID, TurnID: stringValue(storedPayload, "prompt_id", "promptId"),
 		Cwd: stringValue(storedPayload, "cwd"), TranscriptPath: stringValue(storedPayload, "transcript_path", "transcriptPath"),
-		LastAssistant: stringValue(storedPayload, "last_assistant_message", "lastAssistantMessage"),
-		AgentVersion:  stringValue(storedPayload, "version", "dcode_version"), Events: events,
+		AgentVersion: stringValue(storedPayload, "version", "dcode_version"), Events: events,
 	}
 	if err := json.NewEncoder(file).Encode(queued); err != nil {
 		_ = file.Close()
@@ -263,13 +277,29 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if !cfg.Enabled {
 		return os.Remove(queuePath)
 	}
+	policy := privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
 	if queued.Turn == nil {
-		queued.TranscriptPath = checkpoint.Enrich(queued.SessionID, queued.TranscriptPath)
+		enriched := checkpoint.Enrich(queued.SessionID, queued.TranscriptPath)
+		events := queued.Events
+		for index := range events {
+			event := &events[index]
+			event.Content = policy.OpenJournal(event.Content, event.Payload, journalFields)
+			event.Payload = event.Content.Payload(event.Payload, journalFields)
+		}
+		terminal := policy.OpenJournal(privacy.JournalContent{}, map[string]any{"last_assistant_message": queued.LastAssistant}, journalFields)
+		lastAssistant, lastSource := terminal.TextSource(nil, "last_assistant_message")
+		for _, event := range events {
+			if strings.EqualFold(event.Event, "Stop") {
+				if text, source := event.Content.TextSource(event.Payload, "last_assistant_message", "lastAssistantMessage"); source != nil {
+					lastAssistant, lastSource = text, source
+				}
+			}
+		}
 		turn, ok, err := dcodeparse.ReadTurn(dcodeparse.Options{
 			TranscriptPath: queued.TranscriptPath, SessionID: queued.SessionID, TurnID: queued.TurnID,
-			Cwd: queued.Cwd, LastAssistant: queued.LastAssistant, AgentVersion: queued.AgentVersion,
-			CaptureContent: cfg.CaptureContent, MaxChars: cfg.MaxChars,
-			ResourceAttributes: cfg.ResourceAttributes, Events: queued.Events,
+			Cwd: queued.Cwd, LastAssistant: lastAssistant, LastAssistantSource: lastSource, AgentVersion: queued.AgentVersion,
+			CaptureContent: cfg.CaptureContent, MaxChars: privacy.RawContent,
+			ResourceAttributes: cfg.ResourceAttributes, Events: events, EnrichedTranscript: enriched,
 		})
 		if err != nil {
 			return err
@@ -277,6 +307,9 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 		if !ok {
 			return os.Remove(queuePath)
 		}
+		policy = privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+		queued.QueuedTurn.Protect(policy, &turn)
+		dcodeparse.FormatConversation(&turn, cfg.MaxChars)
 		queued.Turn = &turn
 		queued.Events = nil
 		queued.LastAssistant = ""
@@ -285,7 +318,16 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 			return err
 		}
 	}
-	if err := exportTurn(cfg, *queued.Turn, options.HTTPClient); err != nil {
+	stale := queued.PrivacyRevision != policy.Revision()
+	found := queued.QueuedTurn.Current(policy, queued.Turn)
+	if stale {
+		queued.Events = nil
+		queued.LastAssistant = ""
+		if err := writeQueue(queuePath, queued); err != nil {
+			return err
+		}
+	}
+	if err := exportTurn(cfg, *queued.Turn, found, options.HTTPClient); err != nil {
 		return err
 	}
 	if err := os.Remove(queuePath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -295,8 +337,9 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	return nil
 }
 
-func exportTurn(cfg dcodeconfig.Config, turn model.Turn, httpClient *http.Client) error {
+func exportTurn(cfg dcodeconfig.Config, turn model.Turn, found privacy.TurnFindings, httpClient *http.Client) error {
 	spans := (semantic.Builder{ScopeName: "gtrace-dcode-collector", ScopeVersion: buildinfo.Version}).Build(turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}
@@ -355,23 +398,30 @@ func payloadForStorage(payload map[string]any, cfg dcodeconfig.Config) map[strin
 		"hook_event_name", "hookEventName", "session_id", "sessionId", "prompt_id", "promptId", "cwd",
 		"transcript_path", "transcriptPath", "tool_name", "toolName", "tool_use_id", "toolUseId",
 		"agent_id", "agentId", "agent_type", "agentType", "duration_ms", "durationMs",
-		"is_interrupt", "isInterrupt", "version", "dcode_version", "reason",
+		"is_interrupt", "isInterrupt", "version", "dcode_version",
 	}
-	contentKeys := []string{"prompt", "last_assistant_message", "lastAssistantMessage", "tool_input", "toolInput", "tool_response", "toolResponse", "error"}
 	out := map[string]any{}
 	for _, key := range metadataKeys {
 		if value := payload[key]; value != nil {
 			out[key] = privacy.Sanitize(value, cfg.MaxChars)
 		}
 	}
-	if cfg.CaptureContent != "none" {
-		for _, key := range contentKeys {
-			if value := payload[key]; value != nil {
-				out[key] = privacy.Sanitize(value, cfg.MaxChars)
-			}
-		}
+
+	if strings.EqualFold(stringValue(payload, "reason"), "other") {
+		out["reason"] = "other"
 	}
 	return out
+}
+
+var journalFields = map[string]privacy.Field{
+	"prompt":                 {Category: privacy.UserInput, Path: privacy.InputText},
+	"last_assistant_message": {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+	"lastAssistantMessage":   {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+	"tool_input":             {Category: privacy.ToolArguments, Path: privacy.Arguments},
+	"toolInput":              {Category: privacy.ToolArguments, Path: privacy.Arguments},
+	"tool_response":          {Category: privacy.ToolResults, Path: privacy.Result},
+	"toolResponse":           {Category: privacy.ToolResults, Path: privacy.Result},
+	"error":                  {Category: privacy.ToolResults, Path: privacy.Result},
 }
 
 func readPayload(reader io.Reader) (map[string]any, error) {

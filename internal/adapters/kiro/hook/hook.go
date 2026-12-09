@@ -36,6 +36,7 @@ const (
 )
 
 type queuedTurn struct {
+	privacy.QueuedTurn
 	SessionID         string                   `json:"session_id"`
 	Cwd               string                   `json:"cwd"`
 	AssistantResponse string                   `json:"assistant_response,omitempty"`
@@ -109,7 +110,16 @@ func recordHook(event string, payload map[string]any, cfg kiroconfig.Config) (st
 		return "", err
 	}
 	defer releaseLock(lock)
-	stored := kiroparse.JournalEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg)}
+	policy := privacy.NewCollector("kiro", cfg.CaptureContent, cfg.MaxChars)
+	stored := kiroparse.JournalEvent{
+		Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg),
+		Content: policy.ProtectJournal(payload, journalFields),
+	}
+	if strings.EqualFold(event, "UserPromptSubmit") {
+		if prompt := stringValue(payload, "prompt"); prompt != "" {
+			stored.Content.PromptDigest = privacy.PromptDigest(prompt)
+		}
+	}
 	isPrompt := strings.EqualFold(event, "UserPromptSubmit")
 	if isPrompt {
 		if err := resetJournal(journal, stored); err != nil {
@@ -133,9 +143,12 @@ func recordHook(event string, payload map[string]any, cfg kiroconfig.Config) (st
 			return "", err
 		}
 		queued.Events = events[latestPromptIndex(events):]
-		queued.AssistantResponse = stringValue(stored.Payload, "assistant_response", "assistantResponse")
 	default:
 		return "", nil
+	}
+	for index := range queued.Events {
+		event := &queued.Events[index]
+		event.Content, event.Payload = policy.CarryJournal(event.Content, event.Payload, journalFields)
 	}
 	return enqueueTurn(cfg.StateDir, queued)
 }
@@ -212,14 +225,17 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if !cfg.Enabled {
 		return os.Remove(queuePath)
 	}
+	policy := privacy.NewCollector("kiro", cfg.CaptureContent, cfg.MaxChars)
 	if queued.Turn == nil {
-		turn, ok, err := waitForTurn(queued, cfg, options, lock.Name())
+		turn, ok, err := waitForTurn(queued, cfg, options, lock.Name(), policy)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return os.Remove(queuePath)
 		}
+		policy = privacy.NewCollector("kiro", cfg.CaptureContent, cfg.MaxChars)
+		queued.QueuedTurn.Protect(policy, &turn)
 		queued.Turn = &turn
 		queued.Events = nil
 		queued.AssistantResponse = ""
@@ -230,7 +246,16 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if options.Config == nil && !kiroconfig.Resolve(kiroconfig.ResolveOptions{Cwd: queued.Cwd}).Enabled {
 		return os.Remove(queuePath)
 	}
-	if err := exportTurn(cfg, *queued.Turn, options.HTTPClient); err != nil {
+	stale := queued.PrivacyRevision != policy.Revision()
+	found := queued.QueuedTurn.Current(policy, queued.Turn)
+	if stale {
+		queued.Events = nil
+		queued.AssistantResponse = ""
+		if err := writeQueue(queuePath, queued); err != nil {
+			return err
+		}
+	}
+	if err := exportTurn(cfg, *queued.Turn, found, options.HTTPClient); err != nil {
 		return err
 	}
 	if err := os.Remove(queuePath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -239,7 +264,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	return nil
 }
 
-func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, run RunOptions, lockPath string) (model.Turn, bool, error) {
+func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, run RunOptions, lockPath string, policy privacy.Collector) (model.Turn, bool, error) {
 	deadline := time.Now().Add(stopWait)
 	interval := 125 * time.Millisecond
 	readTurn := kiroparse.ReadLatestTurn
@@ -249,11 +274,21 @@ func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, run RunOptions, lockP
 		readTurn = kiroparse.ReadModernTurn
 	}
 	refreshAt := time.Now().Add(queueLockTTL / 2)
+	events := openEvents(queued.Events, policy)
+	assistant := policy.OpenJournal(privacy.JournalContent{}, map[string]any{"assistant_response": queued.AssistantResponse}, journalFields)
+	assistantResponse, assistantSource := assistant.TextSource(nil, "assistant_response")
+	for _, event := range events {
+		if strings.EqualFold(event.Event, "Stop") {
+			if text, source := event.Content.TextSource(event.Payload, "assistant_response", "assistantResponse"); source != nil {
+				assistantResponse, assistantSource = text, source
+			}
+		}
+	}
 	parseOptions := kiroparse.Options{
 		SessionDir: cfg.SessionDir, SessionID: queued.SessionID, Cwd: queued.Cwd,
-		AssistantResponse: queued.AssistantResponse, AgentVersion: queued.AgentVersion,
-		CaptureContent: cfg.CaptureContent, MaxChars: cfg.MaxChars,
-		ResourceAttributes: cfg.ResourceAttributes, Events: queued.Events,
+		AssistantResponse: assistantResponse, AssistantSource: assistantSource, AgentVersion: queued.AgentVersion,
+		CaptureContent: cfg.CaptureContent, MaxChars: privacy.RawContent,
+		ResourceAttributes: cfg.ResourceAttributes, Events: events,
 	}
 	for {
 		now := time.Now()
@@ -265,7 +300,7 @@ func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, run RunOptions, lockP
 				}
 				refreshAt = now.Add(queueLockTTL / 2)
 			}
-			stopped = updateRecoveryEvents(&parseOptions, cfg.StateDir, queued.PromptNano)
+			stopped = updateRecoveryEvents(&parseOptions, cfg.StateDir, queued.PromptNano, policy)
 			if parseOptions.BeforePromptNano > 0 {
 				grace := time.Unix(0, parseOptions.BeforePromptNano).Add(stopWait)
 				if grace.Before(deadline) {
@@ -291,7 +326,7 @@ func waitForTurn(queued queuedTurn, cfg kiroconfig.Config, run RunOptions, lockP
 	}
 }
 
-func updateRecoveryEvents(options *kiroparse.Options, stateDir string, promptNano int64) bool {
+func updateRecoveryEvents(options *kiroparse.Options, stateDir string, promptNano int64, policy privacy.Collector) bool {
 	events, err := readJournal(journalPath(stateDir, options.SessionID))
 	if err != nil {
 		return false
@@ -304,10 +339,10 @@ func updateRecoveryEvents(options *kiroparse.Options, stateDir string, promptNan
 		}
 	}
 	if active := events[latestPromptIndex(events):]; len(active) > 0 && active[0].RecordedNano == promptNano {
-		options.Events = active
-		for _, event := range active {
+		options.Events = openEvents(active, policy)
+		for _, event := range options.Events {
 			if strings.EqualFold(event.Event, "Stop") {
-				options.AssistantResponse = stringValue(event.Payload, "assistant_response", "assistantResponse")
+				options.AssistantResponse, options.AssistantSource = event.Content.TextSource(event.Payload, "assistant_response", "assistantResponse")
 				stopped = true
 			}
 		}
@@ -315,8 +350,9 @@ func updateRecoveryEvents(options *kiroparse.Options, stateDir string, promptNan
 	return stopped
 }
 
-func exportTurn(cfg kiroconfig.Config, turn model.Turn, httpClient *http.Client) error {
+func exportTurn(cfg kiroconfig.Config, turn model.Turn, found privacy.TurnFindings, httpClient *http.Client) error {
 	spans := (semantic.Builder{ScopeName: "gtrace-kiro-collector", ScopeVersion: buildinfo.Version}).Build(turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}
@@ -383,19 +419,34 @@ func payloadForStorage(payload map[string]any, cfg kiroconfig.Config) map[string
 		"hook_event_name", "hookEventName", "session_id", "sessionId", "cwd", "tool_name", "toolName",
 		"tool_use_id", "toolUseId", "tool_call_id", "toolCallId", "version", "kiro_version", "is_error", "isError",
 	}
-	contentKeys := []string{"prompt", "assistant_response", "assistantResponse", "tool_input", "toolInput", "tool_response", "toolResponse", "tool_output", "toolOutput"}
 	out := map[string]any{}
 	for _, key := range metadataKeys {
 		if value := payload[key]; value != nil {
 			out[key] = privacy.Sanitize(value, cfg.MaxChars)
 		}
 	}
-	if cfg.CaptureContent != "none" {
-		for _, key := range contentKeys {
-			if value := payload[key]; value != nil {
-				out[key] = privacy.Sanitize(value, cfg.MaxChars)
-			}
-		}
+
+	return out
+}
+
+var journalFields = map[string]privacy.Field{
+	"prompt":             {Category: privacy.UserInput, Path: privacy.InputText},
+	"assistant_response": {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+	"assistantResponse":  {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+	"tool_input":         {Category: privacy.ToolArguments, Path: privacy.Arguments},
+	"toolInput":          {Category: privacy.ToolArguments, Path: privacy.Arguments},
+	"tool_response":      {Category: privacy.ToolResults, Path: privacy.Result},
+	"toolResponse":       {Category: privacy.ToolResults, Path: privacy.Result},
+	"tool_output":        {Category: privacy.ToolResults, Path: privacy.Result},
+	"toolOutput":         {Category: privacy.ToolResults, Path: privacy.Result},
+}
+
+func openEvents(events []kiroparse.JournalEvent, policy privacy.Collector) []kiroparse.JournalEvent {
+	out := append([]kiroparse.JournalEvent(nil), events...)
+	for i := range out {
+		event := &out[i]
+		event.Content = policy.OpenJournal(event.Content, event.Payload, journalFields)
+		event.Payload = event.Content.Payload(event.Payload, journalFields)
 	}
 	return out
 }

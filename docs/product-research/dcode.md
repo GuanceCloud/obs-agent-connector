@@ -79,7 +79,7 @@ worker           -> transcript + journal -> normalized terminal Turn
 | Start/end | Transcript and surrounding Hook boundaries | Call | Non-overlapping inferred slices, marked as inferred |
 | TTFT | Unknown | — | Omitted |
 
-The local session database contains LangGraph checkpoint internals with binary payloads. This adapter deliberately does not couple to that private storage or fabricate token allocation when the supported Hook/transcript surface provides none.
+The collector can enrich transcripts from the local LangGraph checkpoint database through Dcode's installed Python runtime. This read-only path retains proven token values and runs in the background worker. See [checkpoint collection](../dcode-checkpoint-collection.md) for compatibility and source limits.
 
 ## 7. Tool, Skill, and Subagent Data
 

@@ -20,6 +20,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
@@ -86,6 +87,11 @@ func record(cfg config.Config, in parse.HookInput) error {
 	return err
 }
 func writeEvent(dir string, in parse.HookInput) (string, error) {
+	in.ToolInput = nil
+	// Only these two reasons affect terminal detection.
+	if in.Reason != "completed" && in.Reason != "clear" {
+		in.Reason = ""
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
@@ -205,7 +211,9 @@ func Run(o RunOptions) error {
 	var turns []model.Turn
 	incomplete := false
 	for {
-		current, pending, err := parse.Read(in, cfg, readEvents(cfg, in))
+		parseConfig := cfg
+		parseConfig.MaxChars = privacy.RawContent
+		current, pending, err := parse.Read(in, parseConfig, readEvents(cfg, in))
 		turns = current
 		if err == nil && !pending {
 			break
@@ -269,7 +277,9 @@ func export(cfg config.Config, turn model.Turn, httpClient *http.Client) error {
 		return fmt.Errorf("WorkBuddy turn upload is already active")
 	}
 	defer claim.Release()
+	found := privacy.NewCollector("workbuddy", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-workbuddy-collector", ScopeVersion: buildinfo.Version}).Build(turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}
