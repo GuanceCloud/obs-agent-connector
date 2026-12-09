@@ -63,13 +63,13 @@ func capture(v any, c config.Config) any {
 	if c.CaptureContent == "none" {
 		return nil
 	}
-	return privacy.Sanitize(v, c.MaxChars)
+	return privacy.CaptureValue(v, c.MaxChars)
 }
 func preview(v any, c config.Config) string {
 	if v == nil || c.CaptureContent == "none" {
 		return ""
 	}
-	return privacy.Preview(v, c.MaxChars)
+	return privacy.CapturePreview(v, c.MaxChars)
 }
 func message(role string, parts []any) []any {
 	return []any{map[string]any{"role": role, "parts": parts}}

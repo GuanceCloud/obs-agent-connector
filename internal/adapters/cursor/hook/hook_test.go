@@ -1,16 +1,20 @@
 package hook
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	cursorconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
 
@@ -35,6 +39,46 @@ func TestBuildTurnAssemblesCursorPromptResponseAndTools(t *testing.T) {
 	}
 	if len(turn.ToolCalls) != 1 || turn.ToolCalls[0].CallID != "tool-1" || turn.ToolCalls[0].Command != "go test ./..." {
 		t.Fatalf("unexpected tool call: %#v", turn.ToolCalls)
+	}
+}
+
+func TestBuildTurnRetainsFindingsForRemovedMessages(t *testing.T) {
+	policyPath := filepath.Join(t.TempDir(), "connector.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", policyPath)
+	if err := os.WriteFile(policyPath, []byte(`{"privacy":{"defaults":{"rules":[
+		{"id":"prompt-risk","pattern":"fixture-prompt","action":"drop","riskType":"prompt"},
+		{"id":"response-risk","pattern":"fixture-response","action":"replace","replacement":"","riskType":"response"}
+	]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := cursorconfig.Config{CaptureContent: "full", MaxChars: 4_096}
+	collector := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	events := []storedEvent{
+		{Event: "beforeSubmitPrompt", RecordedNano: 1, Payload: map[string]any{"conversation_id": "fixture", "prompt": "fixture-prompt"}},
+		{Event: "afterAgentResponse", RecordedNano: 2, Payload: map[string]any{"conversation_id": "fixture", "text": "fixture-response"}},
+	}
+	for index := range events {
+		event := &events[index]
+		schema := eventFields(event.Event)
+		event.Content = collector.ProtectJournal(event.Payload, schema)
+		event.Payload = event.Content.Payload(payloadForStorage(event.Payload, cfg), schema)
+	}
+	cfg.MaxChars = privacy.RawContent
+	turn := buildTurn(events, cfg)
+	findings := collector.FilterTurn(&turn)
+	if len(turn.LLMCalls) != 1 || len(findings) != 2 {
+		t.Fatalf("expected a turn and model call, got %d model calls and %d finding groups", len(turn.LLMCalls), len(findings))
+	}
+	for index, spanFindings := range findings {
+		hasPrompt := slices.ContainsFunc(spanFindings, func(finding privacy.Finding) bool { return finding.RuleID == "prompt-risk" })
+		hasResponse := slices.ContainsFunc(spanFindings, func(finding privacy.Finding) bool { return finding.RuleID == "response-risk" })
+		if len(spanFindings) != 2 || !hasPrompt || !hasResponse {
+			t.Errorf("span %d lost findings for removed messages: %#v", index, spanFindings)
+		}
+	}
+	if turn.InputMessages != nil || turn.OutputMessages != nil || turn.LLMCalls[0].InputMessages != nil || turn.LLMCalls[0].OutputMessages != nil ||
+		turn.InputPreview != "" || turn.OutputPreview != "" || turn.LLMCalls[0].InputPreview != "" || turn.LLMCalls[0].OutputPreview != "" {
+		t.Fatalf("removed message text remains visible: %#v", turn)
 	}
 }
 
@@ -104,12 +148,52 @@ func TestPayloadForStoragePreservesUsageAndRedactsContentSecrets(t *testing.T) {
 		"input_tokens":    float64(42),
 		"tool_input":      map[string]any{"X-Token": "agent_secret", "command": "echo ok"},
 	}
-	stored := payloadForStorage(payload, cursorconfig.Config{CaptureContent: "preview", MaxChars: 20_000})
+	cfg := cursorconfig.Config{CaptureContent: "preview", MaxChars: 20_000}
+	schema := eventFields("preToolUse")
+	content := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars).ProtectJournal(payload, schema)
+	stored := content.Payload(payloadForStorage(payload, cfg), schema)
 	if stored["input_tokens"] != float64(42) {
 		t.Fatalf("token usage was not preserved: %#v", stored)
 	}
 	toolInput := stored["tool_input"].(map[string]any)
 	if toolInput["X-Token"] != "[REDACTED]" || toolInput["command"] != "echo ok" {
 		t.Fatalf("tool content was not sanitized correctly: %#v", toolInput)
+	}
+}
+
+func TestWorkerDropsQueuedContentAfterPolicyChange(t *testing.T) {
+	const prompt = "synthetic queued prompt"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	policyPath := filepath.Join(home, "connector.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", policyPath)
+	cfg := cursorconfig.Config{StateDir: home, Enabled: true, CaptureContent: "preview", MaxChars: 4_096}
+	payload := map[string]any{"conversation_id": "fixture", "prompt": prompt}
+	event := "beforeSubmitPrompt"
+	original := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	queued := queuedEvent{Event: event, Payload: payloadForStorage(payload, cfg), Content: original.ProtectJournal(payload, eventFields(event))}
+	body, err := json.Marshal(queued)
+	if err != nil || !strings.Contains(string(body), prompt) {
+		t.Fatalf("original allowed content did not enter the worker queue: %v", err)
+	}
+	queuePath := filepath.Join(home, "event.json")
+	if err := os.WriteFile(queuePath, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(policyPath, []byte(`{"privacy":{"agents":{"cursor":{"categories":{"userInput":false}}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runWorker(event, queuePath, RunOptions{Config: &cfg}); err != nil {
+		t.Fatal(err)
+	}
+	path, err := journalPath(home, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(path)
+	if err != nil || strings.Contains(string(body), prompt) || !strings.Contains(string(body), "beforeSubmitPrompt") {
+		t.Fatalf("stale event replay retained content or lost event metadata: %v", err)
 	}
 }

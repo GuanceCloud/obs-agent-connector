@@ -211,7 +211,7 @@ func validHexOrEmpty(value string, size int) string {
 }
 
 func observable(turn model.Turn) bool {
-	return strings.TrimSpace(turn.InputPreview) != "" ||
+	return turn.ObservedContent || strings.TrimSpace(turn.InputPreview) != "" ||
 		strings.TrimSpace(turn.OutputPreview) != "" ||
 		turn.InputLength > 0 ||
 		turn.OutputLength > 0 ||

@@ -66,7 +66,14 @@ func messageTextParts(parts []any) []string {
 	var texts []string
 	for _, part := range parts {
 		value, _ := part.(map[string]any)
-		if text, ok := value["text"].(string); value["type"] == "text" && ok {
+		if value["type"] != "text" {
+			continue
+		}
+		text, ok := value["text"].(string)
+		if !ok {
+			text, ok = value["content"].(string)
+		}
+		if ok {
 			texts = append(texts, text)
 		}
 	}

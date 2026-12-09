@@ -1,7 +1,10 @@
 package hook
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +14,8 @@ import (
 	"time"
 
 	dcodeconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/dcode/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
 
@@ -199,11 +204,16 @@ func TestPayloadForStorageHonorsCaptureModeAndRedactsSecrets(t *testing.T) {
 		"transcript_path": "/tmp/transcript.jsonl", "prompt": "secret prompt",
 		"tool_input": map[string]any{"X-Token": "agent_secret", "command": "go test ./..."},
 	}
-	disabled := payloadForStorage(payload, dcodeconfig.Config{CaptureContent: "none", MaxChars: 20_000})
+	storage := func(mode string) map[string]any {
+		cfg := dcodeconfig.Config{CaptureContent: mode, MaxChars: 20_000}
+		content := privacy.NewCollector("dcode", mode, cfg.MaxChars).ProtectJournal(payload, journalFields)
+		return content.Payload(payloadForStorage(payload, cfg), journalFields)
+	}
+	disabled := storage("none")
 	if disabled["session_id"] != "session-3" || disabled["prompt_id"] != "prompt-3" || disabled["prompt"] != nil || disabled["tool_input"] != nil {
 		t.Fatalf("capture=none retained content or removed identity: %#v", disabled)
 	}
-	enabled := payloadForStorage(payload, dcodeconfig.Config{CaptureContent: "preview", MaxChars: 20_000})
+	enabled := storage("preview")
 	toolInput := enabled["tool_input"].(map[string]any)
 	if toolInput["X-Token"] != "[REDACTED]" || toolInput["command"] != "go test ./..." {
 		t.Fatalf("tool input was not sanitized: %#v", toolInput)
@@ -246,4 +256,66 @@ func writeDcodeTranscript(t *testing.T, sessionID, prompt, response string) stri
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestPrivacyReplayScrubsLegacyNormalizedQueue(t *testing.T) {
+	const marker = "synthetic stale content"
+	var mu sync.Mutex
+	requests := map[string][]byte{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reader io.Reader = r.Body
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			gz, err := gzip.NewReader(r.Body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer gz.Close()
+			reader = gz
+		}
+		body, err := io.ReadAll(reader)
+		if err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		requests[r.URL.Path] = body
+		mu.Unlock()
+	}))
+	defer server.Close()
+	cfg := testConfig(t, server.URL)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, "codex"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	policy := filepath.Join(home, "connector.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", policy)
+	if err := os.WriteFile(policy, []byte(`{"privacy":{"defaults":{"categories":{"userInput":false,"assistantOutput":false,"toolResults":false}}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	queued := filepath.Join(home, "turn.json")
+	turn := model.Turn{
+		SessionID: "synthetic-session", TurnID: "synthetic-turn", FinalStatus: model.FinalStatusCompleted,
+		StartUnixNano: 1_000_000_000, EndUnixNano: 2_000_000_000, InputLength: len(marker), InputPreview: marker,
+		LLMCalls: []model.LLMCall{{CallID: "llm-1", Usage: model.Usage{InputTokens: 7}, InputMessages: marker,
+			ExtraAttributes: map[string]any{"dcode.input.messages": marker, "input.source": "checkpoint"}}},
+		ToolCalls: []model.ToolCall{{CallID: "tool-1", Name: "fixture", Result: marker, Reason: marker}},
+	}
+	if err := writeQueue(queued, queuedTurn{SessionID: turn.SessionID, TurnID: turn.TurnID, Turn: &turn}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProcessQueue(queued, RunOptions{Config: &cfg, HTTPClient: server.Client()}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	trace, metrics := requests["/v1/traces"], requests["/v1/metrics"]
+	if !bytes.Contains(trace, []byte(turn.SessionID)) || !bytes.Contains(trace, []byte("checkpoint")) ||
+		!bytes.Contains(metrics, []byte("gen_ai.client.token.usage")) {
+		t.Fatal("legacy queue retry lost trace metadata or token metrics")
+	}
+	if bytes.Contains(trace, []byte(marker)) || bytes.Contains(trace, []byte("dcode.input.messages")) ||
+		bytes.Contains(metrics, []byte(marker)) {
+		t.Fatal("legacy queued content was replayed")
+	}
 }

@@ -15,16 +15,16 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
 const assistantDisplayWindow = int64(time.Millisecond)
 
 type JournalEvent struct {
-	Event        string         `json:"event"`
-	RecordedNano int64          `json:"recorded_unix_nano"`
-	Payload      map[string]any `json:"payload"`
+	Content      privacy.JournalContent `json:"privacy,omitempty"`
+	Event        string                 `json:"event"`
+	RecordedNano int64                  `json:"recorded_unix_nano"`
+	Payload      map[string]any         `json:"payload"`
 }
 
 type Options struct {
@@ -35,6 +35,7 @@ type Options struct {
 	AgentVersion       string
 	CaptureContent     string
 	MaxChars           int
+	LegacyMaxChars     int
 	ResourceAttributes map[string]any
 	Events             []JournalEvent
 }
@@ -142,12 +143,22 @@ func ReadTurn(options Options) (model.Turn, bool, error) {
 		return model.Turn{}, false, nil
 	}
 
-	prompt := latestEventString(options.Events, "UserPromptSubmit", "prompt")
-	output := hookTerminal.Output
+	var prompt string
+	var promptSource any
+	for index := len(options.Events) - 1; index >= 0; index-- {
+		event := options.Events[index]
+		if strings.EqualFold(event.Event, "UserPromptSubmit") {
+			prompt, promptSource = event.Content.TextSource(event.Payload, "prompt")
+			break
+		}
+	}
+	output, outputSource := hookTerminal.Event.Content.TextSource(hookTerminal.Event.Payload, "lastAssistantMessage", "last_assistant_message")
 	stopReason := hookTerminal.Reason
 	if terminalRecord != nil {
 		stopReason = firstNonEmpty(stringValue(terminalRecord.Params.Update, "stop_reason", "stopReason"), stopReason)
-		output = firstNonEmpty(stringValue(terminalRecord.Params.Update, "agent_result", "agentResult"), output)
+		if persisted := stringValue(terminalRecord.Params.Update, "agent_result", "agentResult"); persisted != "" {
+			output, outputSource = persisted, nil
+		}
 	}
 	tools := collectTools(options.Events)
 	responses := collectResponses(records, terminalIndex)
@@ -160,12 +171,17 @@ func ReadTurn(options Options) (model.Turn, bool, error) {
 		return model.Turn{}, false, nil
 	}
 
-	turn := normalize(options, prompt, output, stopReason, hookTerminal, terminalRecord, responses, eventTurns, tools)
+	turn := normalize(options, prompt, output, stopReason, hookTerminal, terminalRecord, responses, eventTurns, tools, promptSource, outputSource)
+	var weightInput, weightOutput []int64
 	if options.CaptureContent != "none" && terminalRecord != nil && strings.TrimSpace(options.TranscriptPath) != "" {
-		enrichCallsFromChatHistory(&turn, options.TranscriptPath, *terminalRecord, options.MaxChars)
+		weightLimit := 0
+		if options.MaxChars == privacy.RawContent && canAllocateAggregateUsage(&turn, *terminalRecord) {
+			weightLimit = options.LegacyMaxChars
+		}
+		weightInput, weightOutput = enrichCallsFromChatHistory(&turn, options.TranscriptPath, *terminalRecord, options.MaxChars, weightLimit)
 	}
 	if terminalRecord != nil {
-		allocateAggregateUsageAcrossCalls(&turn, *terminalRecord)
+		allocateAggregateUsageAcrossCalls(&turn, *terminalRecord, weightInput, weightOutput)
 	}
 	if turn.FinalStatus == model.FinalStatusUnset {
 		return model.Turn{}, false, nil
@@ -516,6 +532,7 @@ func normalize(
 	responses []responseBoundary,
 	eventTurns []sessionTurnBlock,
 	tools []toolBoundary,
+	promptSource, outputSource any,
 ) model.Turn {
 	start := latestEventTime(options.Events, "UserPromptSubmit")
 	end := hookTerminal.Event.RecordedNano
@@ -539,23 +556,26 @@ func normalize(
 
 	finalStatus := model.FinalStatusCompleted
 	errorType := ""
-	reason := hookTerminal.Details
+	reason, reasonSource := hookTerminal.Event.Content.TextSource(hookTerminal.Event.Payload, "errorDetails", "error_details", "reasonDetails", "reason_details")
 	terminalKind := strings.ToLower(hookTerminal.Kind)
 	if terminalKind == "stopcancelled" || isCancelledReason(stopReason) {
 		finalStatus = model.FinalStatusCancelled
 		errorType = "cancelled"
-		if reason == "" {
-			reason = firstNonEmpty(hookTerminal.Reason, stopReason)
+		if reasonSource == nil {
+			reason, reasonSource = hookTerminal.Event.Content.TextSource(hookTerminal.Event.Payload, "reason")
+			if reasonSource == nil {
+				reason = firstNonEmpty(hookTerminal.Reason, stopReason)
+			}
 		}
 	} else if terminalKind == "stopfailure" {
 		errorType = "grok_" + normalizedErrorType(firstNonEmpty(hookTerminal.Reason, "unknown"))
-		if reason == "" {
-			reason = hookTerminal.Output
+		if reasonSource == nil {
+			reason, reasonSource = hookTerminal.Event.Content.TextSource(hookTerminal.Event.Payload, "lastAssistantMessage", "last_assistant_message", "error")
 		}
 	} else if strings.EqualFold(stopReason, "error") || strings.EqualFold(stopReason, "failed") {
 		errorType = "grok_agent_error"
-		if reason == "" {
-			reason = output
+		if reasonSource == nil {
+			reason, reasonSource = output, outputSource
 		}
 	}
 
@@ -573,7 +593,7 @@ func normalize(
 		extra["timing.source"] = "grok_events_and_hooks"
 	}
 	if stopReason != "" {
-		extra["grok.stop_reason"] = privacy.Text(stopReason, 128)
+		extra["grok.stop_reason"] = privacy.CaptureText(stopReason, 128)
 	}
 	if hookTerminal.CancelledBy != "" {
 		extra["grok.cancelled_by"] = hookTerminal.CancelledBy
@@ -588,16 +608,16 @@ func normalize(
 		AgentRuntime: "grok", AgentName: "Grok Build", AgentVersion: options.AgentVersion,
 		StartUnixNano: start, EndUnixNano: end, FinalStatus: finalStatus,
 		InputLength: len([]rune(prompt)), OutputLength: len([]rune(output)),
-		Resource: resource, ExtraAttributes: extra, ErrorType: errorType, Reason: privacy.Text(reason, options.MaxChars),
+		Resource: resource, ExtraAttributes: extra, ErrorType: errorType, Reason: privacy.CaptureText(reason, options.MaxChars), CapturedReason: reasonSource,
 	}
 	if terminalRecord != nil {
 		turn.Usage = promptUsage(terminalRecord.Params.Update["usage"])
 	}
 	if options.CaptureContent != "none" {
-		turn.InputMessages = textMessage("user", prompt, options.MaxChars)
-		turn.OutputMessages = textMessage("assistant", output, options.MaxChars)
-		turn.InputPreview = preview.Text(prompt, options.MaxChars)
-		turn.OutputPreview = preview.Text(output, options.MaxChars)
+		turn.InputMessages = sourcedTextMessage("user", prompt, options.MaxChars, promptSource)
+		turn.OutputMessages = sourcedTextMessage("assistant", output, options.MaxChars, outputSource)
+		turn.InputPreview = privacy.CapturePreview(prompt, options.MaxChars)
+		turn.OutputPreview = privacy.CapturePreview(output, options.MaxChars)
 	}
 
 	toolTriggers := map[string]string{}
@@ -625,8 +645,8 @@ func normalize(
 
 	for _, raw := range tools {
 		toolStart, toolEnd, timingSource := toolWindow(raw, start, end)
-		arguments := firstNonNil(raw.Pre.Payload["toolInput"], raw.Post.Payload["toolInput"], raw.Pre.Payload["tool_input"], raw.Post.Payload["tool_input"])
-		result := firstNonNil(raw.Post.Payload["toolResult"], raw.Post.Payload["tool_result"])
+		arguments := firstNonNil(raw.Pre.Content.Source(raw.Pre.Payload, "toolInput", "tool_input"), raw.Post.Content.Source(raw.Post.Payload, "toolInput", "tool_input"))
+		result := raw.Post.Content.Source(raw.Post.Payload, "toolResult", "tool_result")
 		tool := model.ToolCall{
 			CallID: raw.ID, TriggeringLLMCall: toolTriggers[raw.ID], Name: firstNonEmpty(raw.Name, eventToolName(raw.Pre.Payload), eventToolName(raw.Post.Payload), "unknown"),
 			StartUnixNano: toolStart, EndUnixNano: toolEnd, Status: "ok", ResultStatus: "completed",
@@ -636,8 +656,8 @@ func normalize(
 			tool.Status = "error"
 			tool.ResultStatus = "error"
 			tool.ErrorType = "tool_error"
-			tool.Reason = stringValue(raw.Post.Payload, "error")
-			result = firstNonNil(raw.Post.Payload["error"], result)
+			tool.Reason, tool.CapturedReason = raw.Post.Content.TextSource(raw.Post.Payload, "error")
+			result = firstNonNil(tool.CapturedReason, result)
 		}
 		if raw.PermissionDenied {
 			tool.Status = "error"
@@ -652,17 +672,23 @@ func normalize(
 			}
 		}
 		if options.CaptureContent != "none" {
-			tool.Arguments = privacy.Sanitize(arguments, options.MaxChars)
-			tool.Result = privacy.Sanitize(result, options.MaxChars)
+			tool.Arguments = privacy.CaptureValue(arguments, options.MaxChars)
+			tool.Result = privacy.CaptureValue(result, options.MaxChars)
 			tool.Command = commandValue(arguments, options.MaxChars)
-			tool.InputPreview = preview.Text(arguments, options.MaxChars)
-			tool.OutputPreview = preview.Text(result, options.MaxChars)
+			tool.InputPreview = privacy.CapturePreview(arguments, options.MaxChars)
+			tool.OutputPreview = privacy.CapturePreview(result, options.MaxChars)
 		}
-		tool.Skill = skillFromTool(tool.Name, raw.ID, arguments, options.CaptureContent, options.MaxChars)
+		tool.Skill = skillFromTool(tool.Name, raw.ID, privacy.SourceValue(arguments), options.CaptureContent, options.MaxChars)
+		if name := firstNonEmpty(stringValue(raw.Pre.Payload, "skill_name"), stringValue(raw.Post.Payload, "skill_name")); name != "" {
+			if tool.Skill == nil {
+				tool.Skill = &model.SkillUse{CallID: raw.ID, SourceType: "filesystem", Status: "ok"}
+			}
+			tool.Skill.Name = name
+		}
 		turn.ToolCalls = append(turn.ToolCalls, tool)
 	}
 
-	if output != "" && terminalKind != "stopfailure" {
+	if (output != "" || privacy.SourceObserved(outputSource)) && terminalKind != "stopfailure" {
 		assistantStart, assistantEnd := assistantWindow(end, start, end)
 		assistant := model.AssistantOutput{
 			StartUnixNano: assistantStart, EndUnixNano: assistantEnd, OutputKind: "text", Status: "ok",
@@ -710,29 +736,35 @@ func completeSingleCallUsage(record transcriptRecord) bool {
 	return int64Value(firstNonNil(usage["modelCalls"], usage["model_calls"])) == 1
 }
 
-// allocateAggregateUsageAcrossCalls provides a display-compatible estimate
-// when Grok persists exact turn totals and a validated call set, but omits
-// per-response usage. It never duplicates the aggregate: the apportioned
-// values sum exactly to the turn usage, and exact response usage always wins.
-func allocateAggregateUsageAcrossCalls(turn *model.Turn, record transcriptRecord) {
+func canAllocateAggregateUsage(turn *model.Turn, record transcriptRecord) bool {
 	if turn == nil || len(turn.LLMCalls) <= 1 || turn.Usage == (model.Usage{}) {
-		return
+		return false
 	}
 	usage, ok := record.Params.Update["usage"].(map[string]any)
 	if !ok || boolValue(firstNonNil(usage["usageIsIncomplete"], usage["usage_is_incomplete"])) {
-		return
+		return false
 	}
 	if int64Value(firstNonNil(usage["modelCalls"], usage["model_calls"])) != int64(len(turn.LLMCalls)) {
-		return
+		return false
 	}
 	for _, call := range turn.LLMCalls {
 		if call.Usage != (model.Usage{}) {
-			return
+			return false
 		}
 	}
+	return true
+}
 
-	inputWeights := usageWeights(turn.LLMCalls, true)
-	outputWeights := usageWeights(turn.LLMCalls, false)
+// allocateAggregateUsageAcrossCalls provides a display-compatible estimate
+// from proven call boundaries and a complete turn-level token aggregate.
+func allocateAggregateUsageAcrossCalls(turn *model.Turn, record transcriptRecord, inputWeights, outputWeights []int64) {
+	if !canAllocateAggregateUsage(turn, record) {
+		return
+	}
+	if inputWeights == nil {
+		inputWeights = usageWeights(turn.LLMCalls, true)
+		outputWeights = usageWeights(turn.LLMCalls, false)
+	}
 	inputTokens := proportionalShares(turn.Usage.InputTokens, inputWeights)
 	outputTokens := proportionalShares(turn.Usage.OutputTokens, outputWeights)
 	cacheReadTokens := proportionalShares(turn.Usage.CacheReadTokens, inputWeights)
@@ -1327,13 +1359,13 @@ func findTerminalEvent(events []JournalEvent) terminalEvidence {
 		case "stopfailure":
 			return terminalEvidence{
 				Event: event, Kind: "StopFailure", Explicit: true,
-				Reason: stringValue(event.Payload, "error"), Details: stringValue(event.Payload, "errorDetails", "error_details"),
+				Reason: firstNonEmpty(stringValue(event.Payload, "terminal_error"), TerminalCode(stringValue(event.Payload, "error"))), Details: stringValue(event.Payload, "errorDetails", "error_details"),
 				Output: stringValue(event.Payload, "lastAssistantMessage", "last_assistant_message"),
 			}
 		case "stopcancelled":
 			return terminalEvidence{
 				Event: event, Kind: "StopCancelled", Explicit: true,
-				Reason: stringValue(event.Payload, "reason"), Details: stringValue(event.Payload, "reasonDetails", "reason_details"),
+				Reason: firstNonEmpty(stringValue(event.Payload, "terminal_reason"), TerminalCode(stringValue(event.Payload, "reason"))), Details: stringValue(event.Payload, "reasonDetails", "reason_details"),
 				CancelledBy: stringValue(event.Payload, "cancelledBy", "cancelled_by"),
 				Output:      stringValue(event.Payload, "lastAssistantMessage", "last_assistant_message"),
 			}
@@ -1343,13 +1375,20 @@ func findTerminalEvent(events []JournalEvent) terminalEvidence {
 			}
 			if normal.Kind == "" {
 				normal = terminalEvidence{
-					Event: event, Kind: "Stop", Reason: stringValue(event.Payload, "reason"),
+					Event: event, Kind: "Stop", Reason: firstNonEmpty(stringValue(event.Payload, "terminal_reason"), TerminalCode(stringValue(event.Payload, "reason"))),
 					Output: stringValue(event.Payload, "lastAssistantMessage", "last_assistant_message"),
 				}
 			}
 		}
 	}
 	return normal
+}
+
+func ToolSkillIdentity(toolName string, input any) string {
+	if skill := skillFromTool(toolName, "", input, "none", 0); skill != nil {
+		return skill.Name
+	}
+	return ""
 }
 
 func skillFromTool(toolName, callID string, input any, capture string, maxChars int) *model.SkillUse {
@@ -1367,7 +1406,7 @@ func skillFromTool(toolName, callID string, input any, capture string, maxChars 
 	}
 	skill := &model.SkillUse{Name: skillName, CallID: callID, SourceType: "filesystem", Status: "ok"}
 	if capture != "none" {
-		skill.Path = privacy.Text(path, maxChars)
+		skill.Path = privacy.CaptureText(path, maxChars)
 	}
 	return skill
 }
@@ -1508,14 +1547,14 @@ func textMessage(role, text string, maxChars int) any {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.Text(text, maxChars)}}}}
+	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.CaptureText(text, maxChars)}}}}
 }
 
 func commandValue(value any, maxChars int) string {
-	current, _ := value.(map[string]any)
+	current, _ := privacy.SourceValue(value).(map[string]any)
 	for _, key := range []string{"command", "cmd", "script"} {
 		if text := stringValue(current, key); text != "" {
-			return privacy.Text(text, maxChars)
+			return privacy.CaptureText(text, maxChars)
 		}
 	}
 	return ""
@@ -1635,4 +1674,25 @@ func absInt64(value int64) int64 {
 func derivedID(values ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(values, "\x00")))
 	return hex.EncodeToString(sum[:12])
+}
+
+// TerminalCode accepts the runtime's structured reason codes. Free-form
+// details use the content policy and cannot become error.type or status text.
+func TerminalCode(value string) string {
+	switch value {
+	case "end_turn", "tool_use", "stop", "error", "failed", "cancelled", "canceled", "user_interrupt",
+		"permission_rejected", "permission_cancelled", "max_turns", "no_progress", "channel_closed",
+		"rate_limit", "authentication", "authentication_failed", "invalid_request", "max_output_tokens",
+		"timeout", "network", "server_error", "internal_error", "unknown":
+		return value
+	default:
+		return ""
+	}
+}
+
+func sourcedTextMessage(role, text string, maxChars int, source any) any {
+	if _, ok := source.(privacy.Prepared); ok {
+		return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": source}}}}
+	}
+	return textMessage(role, text, maxChars)
 }

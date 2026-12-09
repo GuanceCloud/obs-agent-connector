@@ -19,7 +19,7 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 	configured := false
 	if configuredRules {
 		for _, rule := range w.rules {
-			if !rule.configured || rule.pattern == nil || !rule.matches(key, path) {
+			if !rule.configured || rule.pattern == nil || !w.matches(rule, key, path) {
 				continue
 			}
 			matches := rule.pattern.FindAllStringSubmatchIndex(text, -1)
@@ -51,7 +51,7 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 	}
 	if legacy {
 		for _, rule := range w.rules {
-			if rule.configured || !rule.matches(key, path) {
+			if rule.configured || !w.matches(rule, key, path) {
 				continue
 			}
 			if !configured {

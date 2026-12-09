@@ -14,14 +14,14 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
 type JournalEvent struct {
-	Event        string         `json:"event"`
-	RecordedNano int64          `json:"recorded_unix_nano"`
-	Payload      map[string]any `json:"payload"`
+	Content      privacy.JournalContent `json:"privacy,omitempty"`
+	Event        string                 `json:"event"`
+	RecordedNano int64                  `json:"recorded_unix_nano"`
+	Payload      map[string]any         `json:"payload"`
 }
 
 type Options struct {
@@ -29,6 +29,8 @@ type Options struct {
 	SessionID          string
 	Cwd                string
 	AssistantResponse  string
+	AssistantSource    any
+	PromptSource       any
 	AgentVersion       string
 	CaptureContent     string
 	MaxChars           int
@@ -99,10 +101,10 @@ func ReadLatestTurn(options Options) (model.Turn, bool, error) {
 		return model.Turn{}, false, nil
 	}
 	turnIndex := len(turns) - 1
-	expectedPrompt := latestEventString(options.Events, "UserPromptSubmit", "prompt")
-	if expectedPrompt != "" {
+	expectedPrompt, promptSource, digest := latestPrompt(options.Events)
+	if expectedPrompt != "" || digest != "" {
 		for index := len(turns) - 1; index >= 0; index-- {
-			if strings.TrimSpace(turns[index].Prompt) == strings.TrimSpace(expectedPrompt) {
+			if matchesPrompt(turns[index].Prompt, expectedPrompt, digest) {
 				turnIndex = index
 				break
 			}
@@ -110,9 +112,10 @@ func ReadLatestTurn(options Options) (model.Turn, bool, error) {
 	}
 	raw := turns[turnIndex]
 	if strings.TrimSpace(raw.Prompt) == "" {
-		raw.Prompt = latestEventString(options.Events, "UserPromptSubmit", "prompt")
+		raw.Prompt = expectedPrompt
+		options.PromptSource = promptSource
 	}
-	if !hasAssistantOutput(raw) && strings.TrimSpace(options.AssistantResponse) == "" {
+	if !hasAssistantOutput(raw) && strings.TrimSpace(options.AssistantResponse) == "" && !privacy.SourceObserved(options.AssistantSource) {
 		return model.Turn{}, false, nil
 	}
 	metadatas := objectSlice(nested(candidate.Sidecar, "session_state", "conversation_metadata", "user_turn_metadatas"))
@@ -274,8 +277,9 @@ func normalize(candidate sessionCandidate, raw rawTurn, metadata map[string]any,
 	}
 	status, errorType, reason := finalStatus(stringValue(metadata, "end_reason"))
 	output := latestAssistantText(raw)
+	var outputSource any
 	if output == "" {
-		output = options.AssistantResponse
+		output, outputSource = options.AssistantResponse, options.AssistantSource
 	}
 	resource := copyMap(options.ResourceAttributes)
 	resource["agent_runtime"] = "kiro"
@@ -288,15 +292,16 @@ func normalize(candidate sessionCandidate, raw rawTurn, metadata map[string]any,
 		ExtraAttributes: map[string]any{"request_type": "user_request", "timing.source": "kiro_turn_metadata"},
 	}
 	if options.CaptureContent != "none" {
-		turn.InputMessages = textMessage("user", raw.Prompt, options.MaxChars)
-		turn.OutputMessages = textMessage("assistant", output, options.MaxChars)
-		turn.InputPreview = preview.Text(raw.Prompt, options.MaxChars)
-		turn.OutputPreview = preview.Text(output, options.MaxChars)
+		turn.InputMessages = sourcedTextMessage("user", raw.Prompt, options.MaxChars, options.PromptSource)
+		turn.OutputMessages = sourcedTextMessage("assistant", output, options.MaxChars, outputSource)
+		turn.InputPreview = privacy.CapturePreview(raw.Prompt, options.MaxChars)
+		turn.OutputPreview = privacy.CapturePreview(output, options.MaxChars)
 	}
 
 	preEvents, postEvents := toolEvents(options.Events)
 	assistantCount := len(raw.Assistants)
-	if assistantCount == 0 && output != "" {
+	fallbackAssistant := assistantCount == 0 && (output != "" || privacy.SourceObserved(outputSource))
+	if fallbackAssistant {
 		raw.Assistants = append(raw.Assistants, rawAssistant{ID: derivedID(turnID, "assistant"), Text: output})
 		assistantCount = 1
 	}
@@ -317,10 +322,13 @@ func normalize(candidate sessionCandidate, raw rawTurn, metadata map[string]any,
 			call.Usage = usage
 		}
 		if options.CaptureContent != "none" {
-			call.InputMessages = inputForAssistant(raw, index, options.MaxChars)
+			call.InputMessages = inputForAssistant(raw, index, options.MaxChars, options.PromptSource)
 			call.OutputMessages = assistantMessages(assistant, options.MaxChars)
-			call.InputPreview = preview.Text(call.InputMessages, options.MaxChars)
-			call.OutputPreview = preview.Text(call.OutputMessages, options.MaxChars)
+			if fallbackAssistant && privacy.SourceObserved(outputSource) {
+				call.OutputMessages = sourcedTextMessage("assistant", output, options.MaxChars, outputSource)
+			}
+			call.InputPreview = privacy.CapturePreview(call.InputMessages, options.MaxChars)
+			call.OutputPreview = privacy.CapturePreview(call.OutputMessages, options.MaxChars)
 			call.OutputKind = "text"
 			if len(assistant.Tools) > 0 {
 				call.OutputKind = "tool_call"
@@ -343,7 +351,7 @@ func normalize(candidate sessionCandidate, raw rawTurn, metadata map[string]any,
 			lastToolEnd = maxInt64(lastToolEnd, toolEnd)
 			result := raw.Results[rawTool.ID]
 			if result == nil {
-				result = firstNonNil(post.Payload["tool_response"], post.Payload["tool_output"])
+				result = post.Content.Source(post.Payload, "tool_response", "toolResponse", "tool_output", "toolOutput")
 			}
 			tool := model.ToolCall{
 				CallID:            firstNonEmpty(rawTool.ID, eventToolID(pre.Payload), derivedID(turnID, "tool", strconv.Itoa(toolPosition))),
@@ -358,18 +366,18 @@ func normalize(candidate sessionCandidate, raw rawTurn, metadata map[string]any,
 				tool.Status, tool.ResultStatus, tool.ErrorType = "error", "error", "tool_error"
 			}
 			if options.CaptureContent != "none" {
-				arguments := firstNonNil(rawTool.Arguments, pre.Payload["tool_input"])
-				tool.Arguments = privacy.Sanitize(arguments, options.MaxChars)
-				tool.Result = privacy.Sanitize(result, options.MaxChars)
-				tool.InputPreview = preview.Text(arguments, options.MaxChars)
-				tool.OutputPreview = preview.Text(result, options.MaxChars)
+				arguments := firstNonNil(rawTool.Arguments, pre.Content.Source(pre.Payload, "tool_input", "toolInput"))
+				tool.Arguments = privacy.CaptureValue(arguments, options.MaxChars)
+				tool.Result = privacy.CaptureValue(result, options.MaxChars)
+				tool.InputPreview = privacy.CapturePreview(arguments, options.MaxChars)
+				tool.OutputPreview = privacy.CapturePreview(result, options.MaxChars)
 				tool.Command = commandValue(arguments, options.MaxChars)
 			}
 			turn.ToolCalls = append(turn.ToolCalls, tool)
 		}
 		turn.LLMCalls = append(turn.LLMCalls, call)
 	}
-	if output != "" {
+	if output != "" || privacy.SourceObserved(outputSource) {
 		assistantStart := end - 1
 		if assistantStart < start {
 			assistantStart = start
@@ -496,15 +504,6 @@ func matchingPost(pre JournalEvent, post []JournalEvent) JournalEvent {
 	return JournalEvent{}
 }
 
-func latestEventString(events []JournalEvent, eventName, key string) string {
-	for index := len(events) - 1; index >= 0; index-- {
-		if strings.EqualFold(events[index].Event, eventName) {
-			return stringValue(events[index].Payload, key)
-		}
-	}
-	return ""
-}
-
 func latestEventTime(events []JournalEvent, eventName string) int64 {
 	for index := len(events) - 1; index >= 0; index-- {
 		if strings.EqualFold(events[index].Event, eventName) {
@@ -514,14 +513,14 @@ func latestEventTime(events []JournalEvent, eventName string) int64 {
 	return 0
 }
 
-func inputForAssistant(turn rawTurn, index, maxChars int) any {
+func inputForAssistant(turn rawTurn, index, maxChars int, source any) any {
 	if index == 0 {
-		return textMessage("user", turn.Prompt, maxChars)
+		return sourcedTextMessage("user", turn.Prompt, maxChars, source)
 	}
 	parts := make([]any, 0)
 	for _, tool := range turn.Assistants[index-1].Tools {
 		if result := turn.Results[tool.ID]; result != nil {
-			parts = append(parts, map[string]any{"type": "tool_result", "tool_call_id": tool.ID, "content": privacy.Sanitize(result, maxChars)})
+			parts = append(parts, map[string]any{"type": "tool_result", "tool_call_id": tool.ID, "content": privacy.CaptureValue(result, maxChars)})
 		}
 	}
 	if len(parts) == 0 {
@@ -533,10 +532,10 @@ func inputForAssistant(turn rawTurn, index, maxChars int) any {
 func assistantMessages(assistant rawAssistant, maxChars int) any {
 	parts := make([]any, 0, len(assistant.Tools)+1)
 	if assistant.Text != "" {
-		parts = append(parts, map[string]any{"type": "text", "content": privacy.Text(assistant.Text, maxChars)})
+		parts = append(parts, map[string]any{"type": "text", "content": privacy.CaptureText(assistant.Text, maxChars)})
 	}
 	for _, tool := range assistant.Tools {
-		parts = append(parts, map[string]any{"type": "tool_call", "tool_call_id": tool.ID, "name": tool.Name, "arguments": privacy.Sanitize(tool.Arguments, maxChars)})
+		parts = append(parts, map[string]any{"type": "tool_call", "tool_call_id": tool.ID, "name": tool.Name, "arguments": privacy.CaptureValue(tool.Arguments, maxChars)})
 	}
 	if len(parts) == 0 {
 		return nil
@@ -548,7 +547,7 @@ func textMessage(role, text string, maxChars int) any {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.Text(text, maxChars)}}}}
+	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.CaptureText(text, maxChars)}}}}
 }
 
 func textContent(value any) string {
@@ -578,10 +577,10 @@ func resultContent(value any) any {
 }
 
 func commandValue(value any, maxChars int) string {
-	current := object(value)
+	current := object(privacy.SourceValue(value))
 	for _, key := range []string{"command", "cmd", "script"} {
 		if text := stringValue(current, key); text != "" {
-			return privacy.Text(text, maxChars)
+			return privacy.CaptureText(text, maxChars)
 		}
 	}
 	return ""
@@ -803,4 +802,29 @@ func maxInt64(left, right int64) int64 {
 		return left
 	}
 	return right
+}
+
+func sourcedTextMessage(role, text string, maxChars int, source any) any {
+	if _, ok := source.(privacy.Prepared); ok {
+		return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": source}}}}
+	}
+	return textMessage(role, text, maxChars)
+}
+
+func latestPrompt(events []JournalEvent) (string, any, string) {
+	for index := len(events) - 1; index >= 0; index-- {
+		event := events[index]
+		if strings.EqualFold(event.Event, "UserPromptSubmit") {
+			text, source := event.Content.TextSource(event.Payload, "prompt")
+			return text, source, event.Content.PromptDigest
+		}
+	}
+	return "", nil, ""
+}
+
+func matchesPrompt(text, expected, digest string) bool {
+	if digest != "" {
+		return privacy.PromptDigest(text) == digest
+	}
+	return strings.TrimSpace(text) == strings.TrimSpace(expected)
 }

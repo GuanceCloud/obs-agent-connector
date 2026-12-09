@@ -20,7 +20,6 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
@@ -29,14 +28,16 @@ import (
 )
 
 type queuedEvent struct {
-	Event   string         `json:"event"`
-	Payload map[string]any `json:"payload"`
+	Content privacy.JournalContent `json:"privacy,omitempty"`
+	Event   string                 `json:"event"`
+	Payload map[string]any         `json:"payload"`
 }
 
 type storedEvent struct {
-	Event        string         `json:"event"`
-	RecordedNano int64          `json:"recorded_unix_nano"`
-	Payload      map[string]any `json:"payload"`
+	Content      privacy.JournalContent `json:"privacy,omitempty"`
+	Event        string                 `json:"event"`
+	RecordedNano int64                  `json:"recorded_unix_nano"`
+	Payload      map[string]any         `json:"payload"`
 }
 
 type RunOptions struct {
@@ -65,7 +66,6 @@ func RunCLI(args []string) int {
 		writeEmptyResponse()
 		return 0
 	}
-	payload = payloadForStorage(payload, cfg)
 	executable, err := os.Executable()
 	if err == nil {
 		err = enqueue(executable, args[0], payload, cfg)
@@ -78,6 +78,11 @@ func RunCLI(args []string) int {
 }
 
 func ProcessEvent(event string, payload map[string]any, options RunOptions) error {
+	return processEvent(queuedEvent{Event: event, Payload: payload}, options, false)
+}
+
+func processEvent(queued queuedEvent, options RunOptions, replay bool) error {
+	event, payload := queued.Event, queued.Payload
 	cfg := cursorconfig.Resolve(cursorconfig.ResolveOptions{Cwd: stringValue(payload, "cwd")})
 	if options.Config != nil {
 		cfg = *options.Config
@@ -104,7 +109,14 @@ func ProcessEvent(event string, payload map[string]any, options RunOptions) erro
 	}
 	defer releaseLock(lock)
 
-	current := storedEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg)}
+	policy := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	var content privacy.JournalContent
+	if replay {
+		content = policy.OpenJournal(queued.Content, payload, eventFields(event))
+	} else {
+		content = policy.ProtectJournal(payload, eventFields(event))
+	}
+	current := storedEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg), Content: content}
 	if err := appendJournal(journal, current); err != nil {
 		return err
 	}
@@ -115,7 +127,15 @@ func ProcessEvent(event string, payload map[string]any, options RunOptions) erro
 	if err != nil {
 		return err
 	}
-	turn := buildTurn(events, cfg)
+	for index := range events {
+		event := &events[index]
+		schema := eventFields(event.Event)
+		event.Content = policy.OpenJournal(event.Content, event.Payload, schema)
+		event.Payload = event.Content.Payload(event.Payload, schema)
+	}
+	parseConfig := cfg
+	parseConfig.MaxChars = privacy.RawContent
+	turn := buildTurn(events, parseConfig)
 	if turn.SessionID == "" {
 		return nil
 	}
@@ -141,7 +161,8 @@ func runWorker(event, queuePath string, options RunOptions) error {
 	if queued.Event != "" {
 		event = queued.Event
 	}
-	if err := ProcessEvent(event, queued.Payload, options); err != nil {
+	queued.Event = event
+	if err := processEvent(queued, options, true); err != nil {
 		return err
 	}
 	return os.Remove(queuePath)
@@ -167,7 +188,9 @@ func enqueue(executable, event string, payload map[string]any, cfg cursorconfig.
 		_ = file.Close()
 		return err
 	}
-	if err := json.NewEncoder(file).Encode(queuedEvent{Event: event, Payload: payload}); err != nil {
+	policy := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	queued := queuedEvent{Event: event, Payload: payloadForStorage(payload, cfg), Content: policy.ProtectJournal(payload, eventFields(event))}
+	if err := json.NewEncoder(file).Encode(queued); err != nil {
 		_ = file.Close()
 		return err
 	}
@@ -207,6 +230,7 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 	prompt := ""
 	output := ""
 	thoughtOutput := ""
+	var promptSource, outputSource, thoughtSource, reasonSource any
 	requestModel := ""
 	composerMode := ""
 	workspaceRoots := any(nil)
@@ -229,20 +253,20 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 		}
 		switch event.Event {
 		case "beforeSubmitPrompt":
-			prompt = stringValue(payload, "prompt")
+			prompt, promptSource = event.Content.TextSource(payload, "prompt")
 			promptTime = event.RecordedNano
 			turnID = firstNonEmpty(stringValue(payload, "generation_id"), turnID)
 			requestModel = firstNonEmpty(stringValue(payload, "model"), requestModel)
 			composerMode = stringValue(payload, "composer_mode")
 		case "afterAgentThought":
 			requestModel = firstNonEmpty(stringValue(payload, "model"), requestModel)
-			if text := stringValue(payload, "text"); text != "" {
-				thoughtOutput = text
+			if text, source := event.Content.TextSource(payload, "text"); privacy.SourceObserved(source) {
+				thoughtOutput, thoughtSource = text, source
 				responseTime = event.RecordedNano
 			}
 		case "afterAgentResponse":
-			if text := stringValue(payload, "text"); text != "" {
-				output = text
+			if text, source := event.Content.TextSource(payload, "text"); privacy.SourceObserved(source) {
+				output, outputSource = text, source
 			}
 			responseTime = event.RecordedNano
 			requestModel = firstNonEmpty(stringValue(payload, "model"), requestModel)
@@ -267,7 +291,10 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 				finalStatus = model.FinalStatusCancelled
 			case "error", "failed":
 				errorType = "cursor_agent_error"
-				reason = firstNonEmpty(stringValue(payload, "error_message"), stringValue(payload, "status"))
+				reason, reasonSource = event.Content.TextSource(payload, "error_message")
+				if reasonSource == nil {
+					reason = stringValue(payload, "status")
+				}
 			}
 		}
 	}
@@ -278,51 +305,53 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 	if responseTime == 0 {
 		responseTime = endTime
 	}
-	if output == "" {
-		output = thoughtOutput
+	if !privacy.SourceObserved(outputSource) {
+		output, outputSource = thoughtOutput, thoughtSource
 	}
 	if turnID == "" {
 		turnID = derivedID(sessionID, fmt.Sprintf("%d", promptTime))
 	}
 	turn := model.Turn{
-		SessionID:     sessionID,
-		TurnID:        turnID,
-		AgentRuntime:  "cursor",
-		AgentName:     "Cursor",
-		AgentVersion:  agentVersion,
-		StartUnixNano: promptTime,
-		EndUnixNano:   endTime,
-		FinalStatus:   finalStatus,
-		InputLength:   len([]rune(prompt)),
-		OutputLength:  len([]rune(output)),
-		Usage:         usage,
-		Resource:      copyMap(cfg.ResourceAttributes),
-		ErrorType:     errorType,
-		Reason:        reason,
+		SessionID:      sessionID,
+		TurnID:         turnID,
+		AgentRuntime:   "cursor",
+		AgentName:      "Cursor",
+		AgentVersion:   agentVersion,
+		StartUnixNano:  promptTime,
+		EndUnixNano:    endTime,
+		FinalStatus:    finalStatus,
+		InputLength:    len([]rune(prompt)),
+		OutputLength:   len([]rune(output)),
+		Usage:          usage,
+		Resource:       copyMap(cfg.ResourceAttributes),
+		ErrorType:      errorType,
+		Reason:         reason,
+		CapturedReason: reasonSource,
 		ExtraAttributes: map[string]any{
 			"agent.cursor.composer_mode":   composerMode,
 			"agent.cursor.workspace_roots": workspaceRoots,
 		},
 	}
 	if cfg.CaptureContent != "none" {
-		turn.InputMessages = textMessage("user", prompt, cfg.MaxChars)
-		turn.OutputMessages = textMessage("assistant", output, cfg.MaxChars)
-		turn.InputPreview = preview.Text(prompt, cfg.MaxChars)
-		turn.OutputPreview = preview.Text(output, cfg.MaxChars)
+		turn.InputMessages = textMessage("user", prompt, cfg.MaxChars, promptSource)
+		turn.OutputMessages = textMessage("assistant", output, cfg.MaxChars, outputSource)
+		turn.InputPreview = privacy.CapturePreview(prompt, cfg.MaxChars)
+		turn.OutputPreview = privacy.CapturePreview(output, cfg.MaxChars)
 	}
-	if prompt != "" || output != "" || usage.InputTokens > 0 || usage.OutputTokens > 0 {
+	if privacy.SourceObserved(promptSource) || privacy.SourceObserved(outputSource) || usage.InputTokens > 0 || usage.OutputTokens > 0 {
 		call := model.LLMCall{
-			CallID:        derivedID(turnID, "llm"),
-			StartUnixNano: promptTime,
-			EndUnixNano:   responseTime,
-			Provider:      providerForModel(requestModel),
-			RequestModel:  requestModel,
-			ResponseModel: requestModel,
-			FinishReasons: []string{"stop"},
-			Usage:         usage,
-			Status:        statusValue(errorType),
-			ErrorType:     errorType,
-			Reason:        reason,
+			CallID:         derivedID(turnID, "llm"),
+			StartUnixNano:  promptTime,
+			EndUnixNano:    responseTime,
+			Provider:       providerForModel(requestModel),
+			RequestModel:   requestModel,
+			ResponseModel:  requestModel,
+			FinishReasons:  []string{"stop"},
+			Usage:          usage,
+			Status:         statusValue(errorType),
+			ErrorType:      errorType,
+			Reason:         reason,
+			CapturedReason: reasonSource,
 		}
 		if cfg.CaptureContent != "none" {
 			call.InputMessages = turn.InputMessages
@@ -361,14 +390,14 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 			tool.Status = "error"
 			tool.ResultStatus = "failed"
 			tool.ErrorType = firstNonEmpty(stringValue(resultEvent.Payload, "failure_type"), "tool_use_failure")
-			tool.Reason = stringValue(resultEvent.Payload, "error_message")
+			tool.Reason, tool.CapturedReason = resultEvent.Content.TextSource(resultEvent.Payload, "error_message")
 		}
 		if cfg.CaptureContent != "none" {
-			tool.Arguments = privacy.Sanitize(toolPayload["tool_input"], cfg.MaxChars)
-			tool.Result = privacy.Sanitize(resultEvent.Payload["tool_output"], cfg.MaxChars)
+			tool.Arguments = startEvent.Content.Source(toolPayload, "tool_input")
+			tool.Result = resultEvent.Content.Source(resultEvent.Payload, "tool_output")
 			tool.Command = commandValue(toolPayload["tool_input"], cfg.MaxChars)
-			tool.InputPreview = preview.Text(toolPayload["tool_input"], cfg.MaxChars)
-			tool.OutputPreview = preview.Text(firstNonNil(resultEvent.Payload["tool_output"], resultEvent.Payload["error_message"]), cfg.MaxChars)
+			tool.InputPreview = privacy.CapturePreview(toolPayload["tool_input"], cfg.MaxChars)
+			tool.OutputPreview = privacy.CapturePreview(firstNonNil(resultEvent.Payload["tool_output"], resultEvent.Payload["error_message"]), cfg.MaxChars)
 		}
 		turn.ToolCalls = append(turn.ToolCalls, tool)
 	}
@@ -376,7 +405,9 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 }
 
 func exportTurn(cfg cursorconfig.Config, turn model.Turn, httpClient *http.Client) error {
+	found := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-cursor-collector", ScopeVersion: buildinfo.Version}).Build(turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}
@@ -554,14 +585,24 @@ func payloadForStorage(payload map[string]any, cfg cursorconfig.Config) map[stri
 			out[key] = value
 		}
 	}
-	if cfg.CaptureContent != "none" {
-		for _, key := range []string{"prompt", "text", "tool_input", "tool_output", "error_message", "attachments", "task", "description", "workspace_roots"} {
-			if value, exists := payload[key]; exists {
-				out[key] = privacy.Sanitize(value, cfg.MaxChars)
-			}
-		}
+	if cfg.CaptureContent != "none" && payload["workspace_roots"] != nil {
+		out["workspace_roots"] = privacy.Sanitize(payload["workspace_roots"], cfg.MaxChars)
 	}
 	return out
+}
+
+func eventFields(event string) map[string]privacy.Field {
+	fields := map[string]privacy.Field{
+		"prompt":        {Category: privacy.UserInput, Path: privacy.InputText},
+		"text":          {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+		"tool_input":    {Category: privacy.ToolArguments, Path: privacy.Arguments},
+		"tool_output":   {Category: privacy.ToolResults, Path: privacy.Result},
+		"error_message": {Category: privacy.ToolResults, Path: "reason"},
+	}
+	if event == "stop" || event == "sessionEnd" {
+		fields["error_message"] = privacy.Field{Category: privacy.AssistantOutput, Path: "reason"}
+	}
+	return fields
 }
 
 func numberValue(value any) (int64, bool) {
@@ -590,16 +631,24 @@ func toolID(payload map[string]any, index int) string {
 	return derivedID(stringValue(payload, "tool_name"), fmt.Sprintf("%d", index))
 }
 
-func textMessage(role, text string, maxChars int) any {
+func textMessage(role, text string, maxChars int, source any) any {
+	prepared, ok := source.(privacy.Prepared)
 	if strings.TrimSpace(text) == "" {
-		return nil
+		if !ok || len(prepared.Findings) == 0 {
+			return nil
+		}
+		// Carry findings through span construction even though no text remains.
+		prepared.Value = nil
+		source = prepared
+	} else if !ok {
+		source = privacy.CaptureText(text, maxChars)
 	}
-	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.Text(text, maxChars)}}}}
+	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": source}}}}
 }
 
 func commandValue(value any, maxChars int) string {
 	if object, ok := value.(map[string]any); ok {
-		return privacy.Text(firstNonNil(object["command"], object["cmd"]), maxChars)
+		return privacy.CaptureText(firstNonNil(object["command"], object["cmd"]), maxChars)
 	}
 	return ""
 }

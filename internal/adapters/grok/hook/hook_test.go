@@ -16,6 +16,7 @@ import (
 	grokconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/config"
 	grokparse "github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/parse"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
@@ -61,6 +62,39 @@ func TestRecordEventUsesActivePromptForMissingPromptID(t *testing.T) {
 	}
 	if len(events) != 2 || events[1].Payload["promptId"] != "prompt-1" || events[1].Payload["transcriptPath"] != "/synthetic/updates.jsonl" {
 		t.Fatalf("active turn fallback was not persisted: %#v", events)
+	}
+}
+
+func TestRecordEventPreservesStopFailureClassification(t *testing.T) {
+	for _, test := range []struct{ code, want string }{
+		{"authentication_failed", "grok_authentication_failed"},
+		{"invalid_request", "grok_invalid_request"},
+		{"max_output_tokens", "grok_max_output_tokens"},
+		{"free-form error details", "grok_unknown"},
+	} {
+		t.Run(test.code, func(t *testing.T) {
+			cfg := testConfig(t, "https://example.invalid")
+			cfg.CaptureContent = "none"
+			const sessionID, promptID = "fixture-session", "fixture-prompt"
+			payload := map[string]any{"sessionId": sessionID, "promptId": promptID}
+			if err := RecordEvent("UserPromptSubmit", payload, cfg); err != nil {
+				t.Fatal(err)
+			}
+			payload["error"] = test.code
+			if err := RecordEvent("StopFailure", payload, cfg); err != nil {
+				t.Fatal(err)
+			}
+			events, err := readJournal(journalPath(cfg.StateDir, sessionID, promptID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, ok, err := grokparse.ReadTurn(grokparse.Options{
+				SessionID: sessionID, TurnID: promptID, CaptureContent: cfg.CaptureContent, MaxChars: cfg.MaxChars, Events: events,
+			})
+			if err != nil || !ok || turn.ErrorType != test.want {
+				t.Fatalf("StopFailure error type = %q, want %q (ok=%t, err=%v)", turn.ErrorType, test.want, ok, err)
+			}
+		})
 	}
 }
 
@@ -665,11 +699,17 @@ func TestPayloadStorageRedactsSecretsAndHonorsCaptureNone(t *testing.T) {
 		"sessionId": "session-secret", "promptId": "prompt-secret", "transcriptPath": "/synthetic/updates.jsonl",
 		"prompt": "sensitive prompt", "toolInput": map[string]any{"Authorization": "Bearer hidden", "command": "go test ./..."},
 	}
-	disabled := payloadForStorage(payload, grokconfig.Config{CaptureContent: "none", MaxChars: 20_000}, "PreToolUse")
+	storage := func(mode string) map[string]any {
+		cfg := grokconfig.Config{CaptureContent: mode, MaxChars: 20_000}
+		schema := eventFields("PreToolUse")
+		content := privacy.NewCollector("grok", mode, cfg.MaxChars).ProtectJournal(payload, schema)
+		return content.Payload(payloadForStorage(payload, cfg, "PreToolUse"), schema)
+	}
+	disabled := storage("none")
 	if disabled["sessionId"] != "session-secret" || disabled["prompt"] != nil || disabled["toolInput"] != nil {
 		t.Fatalf("capture=none retained content or removed identity: %#v", disabled)
 	}
-	enabled := payloadForStorage(payload, grokconfig.Config{CaptureContent: "preview", MaxChars: 20_000}, "PreToolUse")
+	enabled := storage("preview")
 	input := enabled["toolInput"].(map[string]any)
 	if input["Authorization"] != "[REDACTED]" || input["command"] != "go test ./..." {
 		t.Fatalf("tool input was not recursively sanitized: %#v", input)

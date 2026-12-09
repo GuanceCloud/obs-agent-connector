@@ -1,10 +1,8 @@
 """Enrich terminal hook transcripts from DCode's local checkpoint writes."""
 import json
-import os
 from pathlib import Path
 import sqlite3
 import sys
-import tempfile
 
 
 def enrich(payload):
@@ -13,7 +11,7 @@ def enrich(payload):
     sid = payload.get('session_id')
     original = payload.get('transcript_path')
     if not sid or not original:
-        return payload
+        return []
     dbpath = Path.home() / '.deepagents/.state/sessions.db'
     records = {}
     with sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True, timeout=2) as db:
@@ -37,27 +35,15 @@ def enrich(payload):
                     row['tool_call_id'] = tool_call_id
                 records[row['record_id']] = row
     if not any('usage_metadata' in row for row in records.values()):
-        return payload
-    target = Path(original)
-    if not target.name.endswith('.otel.jsonl'):
-        target = target.with_suffix('.otel.jsonl')
-    fd, temp = tempfile.mkstemp(prefix='.otel-', dir=target.parent)
-    try:
-        with os.fdopen(fd, 'w') as out:
-            for i, row in enumerate(records.values()):
-                row['sequence'] = i
-                out.write(json.dumps(row, ensure_ascii=False) + '\n')
-        os.replace(temp, target)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-    return {**payload, 'transcript_path': str(target)}
+        return []
+    for i, row in enumerate(records.values()):
+        row['sequence'] = i
+    return list(records.values())
 
 
 if __name__ == '__main__':
-    payload = json.load(sys.stdin)
     try:
-        payload = enrich(payload)
+        rows = enrich(json.load(sys.stdin))
+        print(json.dumps(rows, ensure_ascii=False, separators=(',', ':')))
     except Exception:
         pass  # Fail open; never log private transcript data.
-    print(json.dumps(payload))

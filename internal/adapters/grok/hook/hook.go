@@ -51,6 +51,7 @@ type turnContext struct {
 }
 
 type queuedTurn struct {
+	privacy.QueuedTurn
 	SessionID      string                   `json:"session_id"`
 	TurnID         string                   `json:"turn_id"`
 	Cwd            string                   `json:"cwd,omitempty"`
@@ -160,6 +161,9 @@ func RecordEvent(event string, payload map[string]any, cfg grokconfig.Config) er
 		return nil
 	}
 	storedPayload := payloadForStorage(payload, cfg, event)
+	if skill := grokparse.ToolSkillIdentity(stringValue(payload, "toolName", "tool_name"), firstNonNil(payload["toolInput"], payload["tool_input"])); skill != "" {
+		storedPayload["skill_name"] = skill
+	}
 	storedPayload["sessionId"] = ctx.SessionID
 	storedPayload["promptId"] = ctx.TurnID
 	if ctx.Cwd != "" {
@@ -175,7 +179,11 @@ func RecordEvent(event string, payload map[string]any, cfg grokconfig.Config) er
 		return err
 	}
 	defer releaseLock(lock)
-	stored := grokparse.JournalEvent{Event: event, RecordedNano: time.Now().UnixNano(), Payload: storedPayload}
+	policy := privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+	stored := grokparse.JournalEvent{
+		Event: event, RecordedNano: time.Now().UnixNano(), Payload: storedPayload,
+		Content: policy.ProtectJournal(payload, eventFields(event)),
+	}
 	if err := appendJournal(journal, stored); err != nil {
 		return err
 	}
@@ -304,6 +312,11 @@ func enqueueTurn(ctx turnContext, cfg grokconfig.Config) (string, error) {
 		return "", err
 	}
 	defer releaseLock(lock)
+	policy := privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+	for index := range events {
+		event := &events[index]
+		event.Content, event.Payload = policy.CarryJournal(event.Content, event.Payload, eventFields(event.Event))
+	}
 	queued := queuedTurn{
 		SessionID: ctx.SessionID, TurnID: ctx.TurnID, Cwd: ctx.Cwd,
 		TranscriptPath: ctx.TranscriptPath, AgentVersion: ctx.AgentVersion, Events: events,
@@ -438,8 +451,9 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if queued.AgentVersion == "" {
 		queued.AgentVersion = resourceString(cfg.ResourceAttributes, "agent_version")
 	}
+	policy := privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
 	if queued.Turn == nil {
-		turn, ok, err := waitForTurn(queued, cfg, options.SkipWait)
+		turn, ok, err := waitForTurn(queued, cfg, options.SkipWait, policy)
 		if err != nil {
 			return err
 		}
@@ -457,6 +471,8 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 			// TurnCompleted is durable or a later explicit terminal arrives.
 			return nil
 		}
+		policy = privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+		queued.QueuedTurn.Protect(policy, &turn)
 		queued.Turn = &turn
 		queued.Events = nil
 		queued.TranscriptPath = ""
@@ -464,7 +480,15 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 			return err
 		}
 	}
-	if err := exportTurn(cfg, *queued.Turn, options.HTTPClient); err != nil {
+	stale := queued.PrivacyRevision != policy.Revision()
+	found := queued.QueuedTurn.Current(policy, queued.Turn)
+	if stale {
+		queued.Events = nil
+		if err := writeQueue(queuePath, queued); err != nil {
+			return err
+		}
+	}
+	if err := exportTurn(cfg, *queued.Turn, found, options.HTTPClient); err != nil {
 		return err
 	}
 	if err := cleanupQueue(cfg, queuePath, queued.Turn.SessionID, queued.Turn.TurnID); err != nil {
@@ -494,18 +518,25 @@ func cleanupSuppressedTurn(cfg grokconfig.Config, sessionID, turnID string) erro
 	return cleanupQueue(cfg, queuePath(cfg.StateDir, sessionID, turnID), sessionID, turnID)
 }
 
-func waitForTurn(queued queuedTurn, cfg grokconfig.Config, skipWait bool) (model.Turn, bool, error) {
+func waitForTurn(queued queuedTurn, cfg grokconfig.Config, skipWait bool, policy privacy.Collector) (model.Turn, bool, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	if !skipWait && strings.TrimSpace(queued.TranscriptPath) != "" {
 		waitForTranscriptStable(queued.TranscriptPath, deadline)
+	}
+	events := queued.Events
+	for index := range events {
+		event := &events[index]
+		fields := eventFields(event.Event)
+		event.Content = policy.OpenJournal(event.Content, event.Payload, fields)
+		event.Payload = event.Content.Payload(event.Payload, fields)
 	}
 	var lastErr error
 	for {
 		turn, ok, err := grokparse.ReadTurn(grokparse.Options{
 			TranscriptPath: queued.TranscriptPath, SessionID: queued.SessionID, TurnID: queued.TurnID,
 			Cwd: queued.Cwd, AgentVersion: queued.AgentVersion,
-			CaptureContent: cfg.CaptureContent, MaxChars: cfg.MaxChars,
-			ResourceAttributes: cfg.ResourceAttributes, Events: queued.Events,
+			CaptureContent: cfg.CaptureContent, MaxChars: privacy.RawContent, LegacyMaxChars: cfg.MaxChars,
+			ResourceAttributes: cfg.ResourceAttributes, Events: events,
 		})
 		if err == nil && ok {
 			return turn, true, nil
@@ -554,8 +585,9 @@ func waitForTranscriptStable(path string, deadline time.Time) {
 	}
 }
 
-func exportTurn(cfg grokconfig.Config, turn model.Turn, httpClient *http.Client) error {
+func exportTurn(cfg grokconfig.Config, turn model.Turn, found privacy.TurnFindings, httpClient *http.Client) error {
 	spans := (semantic.Builder{ScopeName: "gtrace-grok-collector", ScopeVersion: buildinfo.Version}).Build(turn)
+	found.Attach(spans)
 	if len(spans) == 0 {
 		return nil
 	}
@@ -654,13 +686,9 @@ func payloadForStorage(payload map[string]any, cfg grokconfig.Config, event stri
 	metadataKeys := []string{
 		"hookEventName", "hook_event_name", "sessionId", "session_id", "promptId", "prompt_id", "cwd",
 		"workspaceRoot", "workspace_root", "timestamp", "transcriptPath", "transcript_path", "clientIdentifier",
-		"permissionMode", "modelId", "source", "reason", "stopHookActive", "backgroundTasks", "sessionCrons",
+		"permissionMode", "modelId", "source", "stopHookActive",
 		"toolName", "toolUseId", "toolInputTruncated", "toolResultTruncated", "durationMs", "isBackgrounded",
 		"notificationType", "level", "subagentId", "subagentType", "phase", "cancelledBy", "cancelTrigger",
-	}
-	contentKeys := []string{
-		"prompt", "lastAssistantMessage", "toolInput", "toolResult", "errorDetails", "reasonDetails",
-		"message", "title", "description",
 	}
 	out := map[string]any{}
 	for _, key := range metadataKeys {
@@ -668,23 +696,35 @@ func payloadForStorage(payload map[string]any, cfg grokconfig.Config, event stri
 			out[key] = privacy.Sanitize(value, cfg.MaxChars)
 		}
 	}
-	if strings.EqualFold(event, "StopFailure") {
-		if value := payload["error"]; value != nil {
-			out["error"] = privacy.Sanitize(value, 128)
-		}
-	} else if cfg.CaptureContent != "none" {
-		if value := payload["error"]; value != nil {
-			out["error"] = privacy.Sanitize(value, cfg.MaxChars)
-		}
+	if reason := grokparse.TerminalCode(stringValue(payload, "reason")); reason != "" {
+		out["terminal_reason"] = reason
 	}
-	if cfg.CaptureContent != "none" {
-		for _, key := range contentKeys {
-			if value := payload[key]; value != nil {
-				out[key] = privacy.Sanitize(value, cfg.MaxChars)
-			}
-		}
+	if strings.EqualFold(event, "StopFailure") {
+		out["terminal_error"] = grokparse.TerminalCode(stringValue(payload, "error"))
 	}
 	return out
+}
+
+func eventFields(event string) map[string]privacy.Field {
+	fields := map[string]privacy.Field{
+		"prompt":                 {Category: privacy.UserInput, Path: privacy.InputText},
+		"lastAssistantMessage":   {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+		"last_assistant_message": {Category: privacy.AssistantOutput, Path: privacy.OutputText},
+		"toolInput":              {Category: privacy.ToolArguments, Path: privacy.Arguments},
+		"tool_input":             {Category: privacy.ToolArguments, Path: privacy.Arguments},
+		"toolResult":             {Category: privacy.ToolResults, Path: privacy.Result},
+		"tool_result":            {Category: privacy.ToolResults, Path: privacy.Result},
+		"error":                  {Category: privacy.ToolResults, Path: privacy.Result},
+		"reason":                 {Category: privacy.AssistantOutput, Path: "reason"},
+		"reasonDetails":          {Category: privacy.AssistantOutput, Path: "reason"},
+		"reason_details":         {Category: privacy.AssistantOutput, Path: "reason"},
+		"errorDetails":           {Category: privacy.AssistantOutput, Path: "reason"},
+		"error_details":          {Category: privacy.AssistantOutput, Path: "reason"},
+	}
+	if strings.EqualFold(event, "StopFailure") {
+		fields["error"] = privacy.Field{Category: privacy.AssistantOutput, Path: "reason"}
+	}
+	return fields
 }
 
 func readPayload(reader io.Reader) (map[string]any, error) {

@@ -15,7 +15,6 @@ import (
 
 	codebuddyconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codebuddy/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	previewcore "github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
@@ -271,10 +270,10 @@ func buildTurn(input HookInput, request requestIndex, messageSet map[string]stru
 			tool.EndUnixNano = tool.StartUnixNano + 1
 		}
 		if capture {
-			tool.Arguments = privacy.Sanitize(raw.Arguments, cfg.MaxChars)
-			tool.Result = privacy.Sanitize(raw.Result, cfg.MaxChars)
-			tool.InputPreview = previewcore.Text(raw.Arguments, cfg.MaxChars)
-			tool.OutputPreview = previewcore.Text(raw.Result, cfg.MaxChars)
+			tool.Arguments = privacy.CaptureValue(raw.Arguments, cfg.MaxChars)
+			tool.Result = privacy.CaptureValue(raw.Result, cfg.MaxChars)
+			tool.InputPreview = privacy.CapturePreview(raw.Arguments, cfg.MaxChars)
+			tool.OutputPreview = privacy.CapturePreview(raw.Result, cfg.MaxChars)
 			tool.Command = command(raw.Arguments, cfg.MaxChars)
 		}
 		if raw.IsError {
@@ -293,9 +292,9 @@ func buildTurn(input HookInput, request requestIndex, messageSet map[string]stru
 }
 
 func content(userText, assistantText string, cfg codebuddyconfig.Config, status string) (any, any, string, string) {
-	input := []any{map[string]any{"role": "user", "parts": []any{map[string]any{"type": "text", "content": privacy.Text(userText, cfg.MaxChars)}}}}
-	output := []any{map[string]any{"role": "assistant", "finish_reason": map[string]string{"completed": "stop", "cancelled": "cancelled"}[status], "parts": []any{map[string]any{"type": "text", "content": privacy.Text(assistantText, cfg.MaxChars)}}}}
-	inputPreview, outputPreview := previewcore.Pair(userText, assistantText, cfg.MaxChars)
+	input := []any{map[string]any{"role": "user", "parts": []any{map[string]any{"type": "text", "content": privacy.CaptureText(userText, cfg.MaxChars)}}}}
+	output := []any{map[string]any{"role": "assistant", "finish_reason": map[string]string{"completed": "stop", "cancelled": "cancelled"}[status], "parts": []any{map[string]any{"type": "text", "content": privacy.CaptureText(assistantText, cfg.MaxChars)}}}}
+	inputPreview, outputPreview := privacy.CapturePreview(userText, cfg.MaxChars), privacy.CapturePreview(assistantText, cfg.MaxChars)
 	return input, output, inputPreview, outputPreview
 }
 
@@ -403,7 +402,7 @@ func command(arguments any, maxChars int) string {
 	if values, ok := arguments.(map[string]any); ok {
 		for _, key := range []string{"cmd", "command"} {
 			if value, exists := values[key]; exists {
-				return privacy.Text(value, maxChars)
+				return privacy.CaptureText(value, maxChars)
 			}
 		}
 	}

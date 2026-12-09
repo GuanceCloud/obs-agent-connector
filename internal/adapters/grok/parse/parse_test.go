@@ -11,6 +11,7 @@ import (
 
 	coremetrics "github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/semantic"
 )
 
@@ -800,14 +801,15 @@ func TestReadTurnEmitsIntermediateVisibleChatHistoryAssistant(t *testing.T) {
 		}
 	}
 
-	turn, ok, err := ReadTurn(Options{
+	options := Options{
 		TranscriptPath: filepath.Join(tempDir, "updates.jsonl"),
 		SessionID:      "synthetic-events-session",
 		TurnID:         "synthetic-events-prompt",
 		CaptureContent: "preview",
 		MaxChars:       1_000,
 		Events:         readJournalFixture(t, filepath.Join("testdata", "journal_turn_usage_multi_tools.jsonl")),
-	})
+	}
+	turn, ok, err := ReadTurn(options)
 	if err != nil || !ok {
 		t.Fatalf("ReadTurn() ok=%t err=%v", ok, err)
 	}
@@ -840,6 +842,23 @@ func TestReadTurnEmitsIntermediateVisibleChatHistoryAssistant(t *testing.T) {
 	if assistantSpans != 2 {
 		t.Fatalf("expected two assistant spans, got %d: %#v", assistantSpans, spans)
 	}
+
+	options.MaxChars = 16
+	bounded, ok, err := ReadTurn(options)
+	if err != nil || !ok {
+		t.Fatalf("legacy bounded capture: ok=%t err=%v", ok, err)
+	}
+	options.LegacyMaxChars, options.MaxChars = options.MaxChars, privacy.RawContent
+	untrimmed, ok, err := ReadTurn(options)
+	if err != nil || !ok || len(untrimmed.LLMCalls) != len(bounded.LLMCalls) {
+		t.Fatalf("raw collector projection: ok=%t err=%v", ok, err)
+	}
+	for i := range bounded.LLMCalls {
+		if bounded.LLMCalls[i].Usage != untrimmed.LLMCalls[i].Usage {
+			t.Fatalf("untrimmed privacy input changed estimated usage for call %d", i)
+		}
+	}
+
 }
 
 func TestEnrichAssistantOutputsDoesNotOverwriteDifferentTerminalOutput(t *testing.T) {

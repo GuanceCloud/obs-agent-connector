@@ -12,7 +12,7 @@ import (
 func TestEnrichWithoutDatabase(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DCODE_OTEL_PYTHON", "/missing/python")
-	if got := Enrich("session", "original.jsonl"); got != "original.jsonl" {
+	if got := Enrich("session", "original.jsonl"); got != nil {
 		t.Fatal(got)
 	}
 }
@@ -45,13 +45,9 @@ with sqlite3.connect(p/'sessions.db') as db:
 	if err := os.WriteFile(original, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	enriched := Enrich("s", original)
-	if enriched == original {
+	content := Enrich("s", original)
+	if len(content) == 0 {
 		t.Fatal("checkpoint enrichment did not run")
-	}
-	content, err := os.ReadFile(enriched)
-	if err != nil {
-		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
 	if len(lines) != 3 || strings.Contains(string(content), "secret-value") {
@@ -64,23 +60,18 @@ with sqlite3.connect(p/'sessions.db') as db:
 	if assistant["usage_metadata"].(map[string]any)["input_tokens"] != float64(10) || tool["tool_call_id"] != "t" {
 		t.Fatal("metadata lost")
 	}
-	if Enrich("s", enriched) != enriched {
-		t.Fatal("path is not idempotent")
-	}
-	after, _ := os.ReadFile(enriched)
-	if string(after) != string(content) {
+	if after := Enrich("s", original); string(after) != string(content) {
 		t.Fatal("replay changed content")
 	}
-	info, _ := os.Stat(enriched)
-	if info.Mode().Perm() != 0600 {
-		t.Fatal("unsafe permissions")
+	if _, err := os.Stat(filepath.Join(home, "transcript.otel.jsonl")); !os.IsNotExist(err) {
+		t.Fatal("enrichment created a transcript on disk")
 	}
 	body, _ := os.ReadFile(original)
 	if string(body) != "original" {
 		t.Fatal("overwrote original")
 	}
 	t.Setenv("DCODE_OTEL_PYTHON", filepath.Join(home, "missing-python"))
-	if Enrich("s", original) != original {
+	if Enrich("s", original) != nil {
 		t.Fatal("must fail open")
 	}
 }

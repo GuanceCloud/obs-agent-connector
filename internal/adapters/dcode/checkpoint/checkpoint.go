@@ -18,20 +18,20 @@ var script string
 
 // Enrich runs in the background collector worker, never in the agent hook.
 // Missing Python dependencies, incompatible databases, and timeouts fail open.
-func Enrich(sessionID, transcript string) string {
+func Enrich(sessionID, transcript string) []byte {
 	if sessionID == "" || transcript == "" {
-		return transcript
+		return nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return transcript
+		return nil
 	}
 	if _, err := os.Stat(filepath.Join(home, ".deepagents", ".state", "sessions.db")); err != nil {
-		return transcript
+		return nil
 	}
 	python := pythonExecutable()
 	if python == "" {
-		return transcript
+		return nil
 	}
 	payload := map[string]string{"session_id": sessionID, "transcript_path": transcript}
 	input, _ := json.Marshal(payload)
@@ -41,13 +41,18 @@ func Enrich(sessionID, transcript string) string {
 	command.Stdin = bytes.NewReader(input)
 	output, err := command.Output()
 	if err != nil {
-		return transcript
+		return nil
 	}
-	var enriched map[string]string
-	if json.Unmarshal(output, &enriched) != nil || enriched["transcript_path"] == "" {
-		return transcript
+	var rows []json.RawMessage
+	if json.Unmarshal(output, &rows) != nil || len(rows) == 0 {
+		return nil
 	}
-	return enriched["transcript_path"]
+	var transcriptBytes bytes.Buffer
+	for _, row := range rows {
+		transcriptBytes.Write(row)
+		transcriptBytes.WriteByte('\n')
+	}
+	return transcriptBytes.Bytes()
 }
 
 func pythonExecutable() string {

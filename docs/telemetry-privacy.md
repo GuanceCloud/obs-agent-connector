@@ -1,8 +1,35 @@
 # Telemetry privacy
 
-Claude Code, Claude Desktop, Codex, OMP, and Pi read telemetry privacy settings from the `privacy` object in
-`~/.obs-agent-connector/config.json`. A process can select a different connector
-config file with `OBS_AGENT_CONNECTOR_CONFIG`.
+All agents with connector install mode `builtin` read telemetry privacy settings
+from the `privacy` object in `~/.obs-agent-connector/config.json`. A process can
+select a different connector config file with `OBS_AGENT_CONNECTOR_CONFIG`.
+Agents with install mode `plugin` use their external exporters' settings.
+
+## Built-in collectors and sources
+
+Use the key in the first column under `privacy.agents`. Variants that use the
+same built-in target share its policy.
+
+| Policy key | Collector and content sources |
+| --- | --- |
+| `claude` | Claude Code terminal Hooks read conversation turns, tool calls, results, errors, and available Skill or tool-injected context from transcripts. |
+| `claude-desktop` | Claude Desktop uses the shared Claude collector for detected Desktop sessions and applies the Desktop override. A Claude Code session uses the `claude` override. |
+| `codebuddy` | The terminal worker reads JSONL or legacy indexed conversation files. It exports prompts, assistant text, tool calls, and results. These sources lack reliable Skill identity. |
+| `codex` | The terminal Hook reads rollout files, including recorded system and developer instructions, tool history, and associated subagent rollouts when available. Attachment rules cover supported tool-result content. Native external OTLP export has separate settings. |
+| `cursor` | CLI and IDE Hooks supply prompts, responses or thought text, tools, and tool error details. Attachment content and provider system instructions are unavailable in the emitted spans. |
+| `dcode` | Hooks, transcripts, and optional read-only checkpoint enrichment supply prompts, assistant and tool content, and earlier recorded messages. Both serialized and display copies of LLM history use the filtered messages. Unrecorded provider instructions and provider exception details are unavailable. |
+| `grok` | Hooks, update and event files, and matching chat history supply prompts, assistant text, tools, errors, and Skill evidence. LLM history requires an exact call-count match. Grok's own External OpenTelemetry stream has separate settings. |
+| `kiro` | Interactive CLI V3 and configured IDE Hooks use supported session records and the legacy session format where available. Stop can supply missing assistant text. The collector projects visible assistant operations and tool data. |
+| `omp` | The bundled lifecycle extension supplies native messages, tool arguments and results, supported instructions, and Skill or subagent evidence. The connector applies policy before writing the terminal snapshot. The OMP bridge omits image bytes. |
+| `pi` | The bundled lifecycle extension supplies native messages, tool arguments and results, supported instructions, image parts, and Skill evidence. The connector applies policy before writing the terminal snapshot. |
+| `qwenwork-cn` | Desktop Hooks and transcripts supply explicit human prompts, assistant output, tool history, and Skill evidence. Native thinking is subject to both `captureThinking` and the assistant output category. |
+| `workbuddy` | Desktop Hooks and transcripts supply user and assistant messages, reasoning, tool history, and available Skill metadata. Hook timing and correlation state use metadata and argument hashes. |
+
+The connector filters content already exposed by each collector. Host-managed
+transcripts, session databases, and independent exporters follow their own
+settings. Attachments carried as typed blocks in an existing tool result
+follow both `attachments` and `toolResults`. A collector that receives only
+flattened text can apply text rules to that representation.
 
 ## Capture modes and categories
 
@@ -57,11 +84,22 @@ for assistant output or `gen_ai.input.messages.<index>.content` for inputs.
 The connector discards the joined copy when the queued policy revision changes
 because it no longer has the original part boundaries.
 
+Cursor, Dcode, Grok, and Kiro filter captured Hook content before writing a
+journal or handing it to a worker. Dcode reconstructs checkpoint records in
+memory. Dcode, Grok, and Kiro keep a filtered turn for retry until the required
+signals succeed. The worker reuses its content when the policy revision and
+capture settings still match. A mismatched or unversioned normalized turn
+retains its telemetry metadata and upload checkpoints while its cached
+content is omitted. The worker can still retry an outstanding trace or
+metrics upload. Journal data written under an earlier policy revision keeps
+its event timing and correlation metadata. When the original application
+transcript is available at collection time, the worker uses the current
+policy on that source.
+
 ## Shared settings and agent overrides
 
 Set shared values under `privacy.defaults` and override them under
-`privacy.agents.claude`, `privacy.agents.claude-desktop`, `privacy.agents.codex`,
-`privacy.agents.omp`, or `privacy.agents.pi`.
+`privacy.agents.<key>` using the collector key in the table above.
 
 This example disables tool results across supported adapters and replaces a
 test phone-number pattern with `[PHONE]`. Pi also disables assistant output and
@@ -114,7 +152,11 @@ metadata collection to continue.
 Tool rules can target `gen_ai.tool.call.arguments` and
 `gen_ai.tool.call.result`, including nested fields. For example,
 `gen_ai.tool.call.arguments.customer.phone` selects `customer.phone` under a
-structured arguments object.
+structured arguments object. The same canonical tool paths apply to argument
+and result copies in reconstructed history. Common message selectors use
+`gen_ai.input.messages.<index>.parts.<index>.content` and
+`gen_ai.output.messages.<index>.parts.<index>.content`; the available fields
+and positions depend on the collector and its source.
 
 ### Policy precedence
 
