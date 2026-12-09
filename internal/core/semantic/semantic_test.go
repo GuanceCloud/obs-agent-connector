@@ -128,6 +128,39 @@ func TestBuildProducesCanonicalTreeWithRootSummaryAndNoAssistantTokens(t *testin
 	}
 }
 
+func TestBuildExportsFirstChunkTimingOnlyWhenObserved(t *testing.T) {
+	start := time.Date(2026, 7, 31, 1, 0, 0, 0, time.UTC).UnixNano()
+	turn := model.Turn{
+		SessionID:     "session-test",
+		StartUnixNano: start,
+		EndUnixNano:   start + int64(2*time.Second),
+		FinalStatus:   model.FinalStatusCompleted,
+		LLMCalls: []model.LLMCall{{
+			StartUnixNano: start,
+			EndUnixNano:   start + int64(time.Second),
+			TTFTMs:        250,
+		}, {
+			StartUnixNano: start + int64(time.Second),
+			EndUnixNano:   start + int64(2*time.Second),
+			Usage:         model.Usage{OutputTokens: 5},
+		}},
+	}
+
+	spans := (Builder{}).Build(turn)
+	if len(spans) != 3 || spans[1].Name != "llm" || spans[2].Name != "llm" {
+		t.Fatalf("expected root and two llm spans, got %#v", spans)
+	}
+	observed := spans[1].Attributes
+	if observed["ttft"] != float64(250) || observed["gen_ai.response.time_to_first_chunk"] != float64(0.25) {
+		t.Fatalf("unexpected first-chunk timing: %#v", observed)
+	}
+	for _, key := range []string{"ttft", "gen_ai.response.time_to_first_chunk"} {
+		if value, ok := spans[2].Attributes[key]; ok {
+			t.Errorf("llm span without a first-chunk observation has %s = %#v", key, value)
+		}
+	}
+}
+
 func TestBuildExportsTurnCreditWithoutRootTokens(t *testing.T) {
 	start := time.Date(2026, 8, 25, 1, 0, 0, 0, time.UTC).UnixNano()
 	turn := model.Turn{

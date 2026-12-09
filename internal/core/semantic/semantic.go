@@ -96,7 +96,10 @@ func (b Builder) Build(turn model.Turn) []model.Span {
 		setAttr(attrs, "input_preview", call.InputPreview)
 		setAttr(attrs, "output_preview", call.OutputPreview)
 		setAttr(attrs, "output_kind", call.OutputKind)
-		setAttr(attrs, "ttft", positiveFloat(call.TTFTMs))
+		if call.TTFTMs > 0 {
+			attrs["ttft"] = call.TTFTMs
+			attrs["gen_ai.response.time_to_first_chunk"] = call.TTFTMs / float64(time.Second/time.Millisecond)
+		}
 		setAttr(attrs, "error.type", call.ErrorType)
 		setAttr(attrs, "reason", call.Reason)
 		addUsage(attrs, call.Usage)
@@ -456,13 +459,6 @@ func positiveInt(value int) any {
 }
 
 func positiveInt64(value int64) any {
-	if value > 0 {
-		return value
-	}
-	return nil
-}
-
-func positiveFloat(value float64) any {
 	if value > 0 {
 		return value
 	}
