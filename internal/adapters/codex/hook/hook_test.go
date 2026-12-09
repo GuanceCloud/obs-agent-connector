@@ -426,8 +426,25 @@ func TestConcurrentRunsUploadTranscriptOnce(t *testing.T) {
 }
 
 func TestSequentialRunsWaitForTerminalTurnAndUploadOnce(t *testing.T) {
+	t.Run("task_complete lands before Stop reads", func(t *testing.T) {
+		testSequentialRunsWaitForTerminalTurn(t, false)
+	})
+	t.Run("Stop reads before task_complete lands", func(t *testing.T) {
+		testSequentialRunsWaitForTerminalTurn(t, true)
+	})
+}
+
+func testSequentialRunsWaitForTerminalTurn(t *testing.T, stopBeforeComplete bool) {
+	t.Helper()
 	base := t.TempDir()
 	rollout := filepath.Join(base, "rollout-open.jsonl")
+	dataDir := filepath.Join(base, "data")
+	server := httptest.NewServer(ingest.NewHandler(ingest.ServerOptions{DataDir: dataDir}))
+	defer server.Close()
+	cfg := testHookConfig(base, server.URL)
+	cfg.TracePath = "api/public/otel/v1/traces"
+	cfg.MetricsPath = "api/public/otel/v1/metrics"
+
 	openBody := joinJSONLines(
 		row("2026-07-24T10:00:00Z", "session_meta", map[string]any{
 			"id":             "sess-open",
@@ -443,8 +460,13 @@ func TestSequentialRunsWaitForTerminalTurnAndUploadOnce(t *testing.T) {
 			"message": "status",
 		}),
 		row("2026-07-24T10:00:03Z", "response_item", map[string]any{
-			"type":    "reasoning",
-			"summary": []any{map[string]any{"text": "still working"}},
+			"type":    "message",
+			"role":    "assistant",
+			"phase":   "commentary",
+			"content": []any{map[string]any{"type": "output_text", "text": "still working"}},
+		}),
+		row("2026-07-24T10:00:03.500Z", "response_item", map[string]any{
+			"type": "function_call", "name": "first", "call_id": "call-1",
 		}),
 		row("2026-07-24T10:00:04Z", "event_msg", map[string]any{
 			"type": "token_count",
@@ -452,76 +474,115 @@ func TestSequentialRunsWaitForTerminalTurnAndUploadOnce(t *testing.T) {
 				"last_token_usage": map[string]any{"input_tokens": 5, "output_tokens": 1},
 			},
 		}),
+		row("2026-07-24T10:00:04.100Z", "response_item", map[string]any{
+			"type": "function_call_output", "call_id": "call-1", "output": "first result",
+		}),
+		row("2026-07-24T10:00:05Z", "response_item", map[string]any{
+			"type": "function_call", "name": "second", "call_id": "call-2",
+		}),
 	)
+	runHook := func(eventName string) {
+		t.Helper()
+		input := Input{TranscriptPath: rollout, EventName: eventName, TurnID: "turn-open"}
+		if err := RunWithOptions(RunOptions{Config: &cfg, Input: &input}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertNoUpload := func() {
+		t.Helper()
+		for _, path := range []string{rollout + ".gtrace", filepath.Join(dataDir, "batches"), cfg.StateDir} {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("expected no upload state or received batch for an incomplete turn: %s: %v", path, err)
+			}
+		}
+	}
+	appendRollout := func(rows ...map[string]any) {
+		t.Helper()
+		file, err := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, writeErr := file.WriteString(joinJSONLines(rows...))
+		closeErr := file.Close()
+		if writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		if closeErr != nil {
+			t.Fatal(closeErr)
+		}
+	}
 	if err := os.WriteFile(rollout, []byte(openBody), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	runHook("PreToolUse")
+	assertNoUpload()
 
-	var mu sync.Mutex
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		mu.Lock()
-		requests++
-		mu.Unlock()
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer server.Close()
-	cfg := testHookConfig(base, server.URL)
+	appendRollout(
+		row("2026-07-24T10:00:07Z", "response_item", map[string]any{
+			"type": "function_call_output", "call_id": "call-2", "output": "second result",
+		}),
+		row("2026-07-24T10:00:10Z", "response_item", map[string]any{
+			"type":    "message",
+			"role":    "assistant",
+			"phase":   "final_answer",
+			"content": []any{map[string]any{"type": "output_text", "text": "healthy"}},
+		}),
+		row("2026-07-24T10:00:10.100Z", "event_msg", map[string]any{
+			"type": "token_count",
+			"info": map[string]any{
+				"last_token_usage": map[string]any{"input_tokens": 8, "output_tokens": 2},
+			},
+		}),
+	)
+	terminal := row("2026-07-24T10:00:10.102Z", "event_msg", map[string]any{
+		"type": "task_complete", "turn_id": "turn-open", "last_agent_message": "healthy",
+	})
+	wantDurationMs := int64(9102)
+	if stopBeforeComplete {
+		runHook("PostToolUse")
+		assertNoUpload()
+		wantDurationMs = 9100
+	} else {
+		appendRollout(terminal)
+	}
+	runHook("Stop")
+	if stopBeforeComplete {
+		appendRollout(terminal)
+	}
+	runHook("Stop")
 
-	for range 2 {
-		if err := RunWithOptions(RunOptions{Config: &cfg, Input: &Input{TranscriptPath: rollout}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	mu.Lock()
-	beforeCompletion := requests
-	mu.Unlock()
-	if beforeCompletion != 0 {
-		t.Fatalf("expected no requests for incomplete turn, got %d", beforeCompletion)
-	}
-	if _, err := os.Stat(rollout + ".gtrace"); !os.IsNotExist(err) {
-		t.Fatalf("expected no sidecar for incomplete turn, stat error: %v", err)
-	}
-
-	file, err := os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o644)
+	spans, err := ingest.NewFileStore(dataDir).ListSpans(50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, writeErr := file.WriteString(joinJSONLines(
-		row("2026-07-24T10:00:05Z", "event_msg", map[string]any{
-			"type":    "agent_message",
-			"message": "healthy",
-		}),
-		row("2026-07-24T10:00:06Z", "event_msg", map[string]any{
-			"type": "task_complete",
-		}),
-	))
-	closeErr := file.Close()
-	if writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	if closeErr != nil {
-		t.Fatal(closeErr)
-	}
-
-	for range 2 {
-		if err := RunWithOptions(RunOptions{Config: &cfg, Input: &Input{TranscriptPath: rollout}}); err != nil {
-			t.Fatal(err)
+	spanCounts := map[string]int{}
+	for _, span := range spans {
+		spanCounts[span.Name]++
+		if span.Name == "invoke_agent" {
+			output, err := json.Marshal(span.Attributes["gen_ai.output.messages"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if span.DurationMs != wantDurationMs || span.GTrace.Observation.Output != "healthy" ||
+				!strings.Contains(string(output), "healthy") || strings.Contains(string(output), "still working") {
+				t.Fatalf("unexpected root: duration=%dms observation output=%v messages=%s", span.DurationMs, span.GTrace.Observation.Output, output)
+			}
 		}
 	}
-	mu.Lock()
-	afterCompletion := requests
-	mu.Unlock()
-	if afterCompletion != 2 {
-		t.Fatalf("expected one trace and one metric request after completion, got %d", afterCompletion)
+	if len(spans) != 7 || spanCounts["invoke_agent"] != 1 || spanCounts["llm"] != 2 ||
+		spanCounts["assistant"] != 2 || spanCounts["tool:first"] != 1 || spanCounts["tool:second"] != 1 {
+		t.Fatalf("expected one complete trace with both tools, got span counts %v", spanCounts)
+	}
+	batches, err := os.ReadDir(filepath.Join(dataDir, "batches"))
+	if err != nil || len(batches) != 2 {
+		t.Fatalf("expected one trace batch and one metric batch, got %d batches: %v", len(batches), err)
 	}
 	sidecarBody, err := os.ReadFile(rollout + ".gtrace")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lines := nonEmptyLines(string(sidecarBody)); len(lines) != 1 {
-		t.Fatalf("expected one uploaded-turn marker, got %q", string(sidecarBody))
+	if lines := nonEmptyLines(string(sidecarBody)); len(lines) != 1 || !strings.HasPrefix(lines[0], "turn-open\t") {
+		t.Fatalf("expected one marker for turn-open, got %q", string(sidecarBody))
 	}
 }
 

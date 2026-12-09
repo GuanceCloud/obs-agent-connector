@@ -2,16 +2,22 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, readdirSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+// Pass the built connector as the first argument to override the repository binary.
+const binary = resolve(process.argv[2] ?? "obs-agent-connector");
 const root = mkdtempSync(join(tmpdir(), "connector-pi-extension-"));
 try {
+  const privacyConfig = join(root, "connector.json");
+  writeFileSync(privacyConfig, "{}");
+  process.env.OBS_AGENT_CONNECTOR_CONFIG = privacyConfig;
   const configFile = join(root, "gtrace.json");
   const cfg = { enabled: true, captureContent: "preview", maxChars: 20000 };
   writeFileSync(configFile, JSON.stringify(cfg));
   const source = readFileSync(new URL("../internal/adapters/pi/bridge/extension.js", import.meta.url), "utf8")
-    .replaceAll("__CONNECTOR_EXECUTABLE__", JSON.stringify(process.execPath))
+    .replace('import { spawn, spawnSync } from "node:child_process";', 'import { spawnSync } from "node:child_process"; const spawn = () => ({ once() {}, unref() {} });')
+    .replaceAll("__CONNECTOR_EXECUTABLE__", JSON.stringify(binary))
     .replaceAll("__CONNECTOR_CONFIG__", JSON.stringify(configFile));
   const moduleFile = join(root, "extension.mjs");
   writeFileSync(moduleFile, source);
@@ -105,6 +111,27 @@ try {
   writeFileSync(configFile, JSON.stringify({ ...cfg, enabled: false }));
   emit("before_agent_start"); emit("message_start", { message: user }); emit("agent_settled");
   assert.equal(readdirSync(queue).length, 4, "disabled extension queued a turn");
+  writeFileSync(configFile, JSON.stringify(cfg));
+  writeFileSync(privacyConfig, JSON.stringify({privacy: {agents: {pi: {
+    categories: {attachments: false, assistantOutput: false},
+  }}}}));
+  emit("before_agent_start", {prompt: "isolated user input"});
+  emit("context", {messages: [{role: "assistant", content: [
+    {type: "text", text: "disabled assistant history"},
+    {type: "toolCall", id: "allowed-tool", name: "read", arguments: {path: "allowed tool arguments"}},
+  ]}]});
+  emit("before_provider_request", {payload: {}});
+  emit("message_end", {message: {...assistant, content: "disabled assistant output", errorMessage: "disabled model error"}});
+  emit("tool_execution_start", {toolName: "read", toolCallId: "allowed-tool", args: {path: "allowed tool arguments"}});
+  emit("tool_execution_end", {toolName: "read", toolCallId: "allowed-tool", result: {content: [
+    {type: "text", text: "allowed tool results"},
+    {type: "image", data: "disabled tool attachment", mimeType: "image/png"},
+  ]}});
+  emit("agent_settled");
+  const last = readdirSync(queue).map(file => readFileSync(join(queue, file), "utf8"))
+    .find(body => body.includes("isolated user input"));
+  assert(last.includes("allowed tool arguments") && last.includes("allowed tool results"));
+  assert(!last.includes("disabled"), "disabled content was persisted in a mixed-category copy");
   console.log("Pi extension tests passed: terminal gating, native LLM timing, independent subagent traces, privacy, policy changes and disabled mode.");
 } finally {
   rmSync(root, { recursive: true, force: true });

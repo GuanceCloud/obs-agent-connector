@@ -57,7 +57,6 @@ type Turn struct {
 	UserInput         string
 	UserInputFallback string
 	FinalOutput       string
-	LastAgentMessage  string
 	TotalUsage        map[string]any
 }
 

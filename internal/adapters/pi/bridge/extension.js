@@ -1,10 +1,10 @@
 // obs-agent-connector: pi extension v1
 // Embedded into the connector and installed without npm dependencies.
-import { closeSync, openSync, readFileSync, mkdirSync, statSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { closeSync, openSync, readFileSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve, relative, isAbsolute } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 const executable = __CONNECTOR_EXECUTABLE__;
 const configFile = __CONNECTOR_CONFIG__;
@@ -31,47 +31,25 @@ function config(force = false) {
   return cachedConfig;
 }
 
-function redact(text) {
-  return text
-    .replace(/-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----[\s\S]*?(?:-----END[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----|$)/g, "[REDACTED PRIVATE KEY]")
-    .replace(/\b(authorization|cookie)\s*:\s*[^\r\n]+/gi, "$1: [REDACTED]")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/\b(password|passwd|secret|token|api[-_ ]?key|access[-_ ]?key)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, "$1=[REDACTED]")
-    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,})\b/g, "[REDACTED]");
-}
-
 function charLength(value) {
   if (typeof value !== "string") return 0;
   return /[\uD800-\uDFFF]/.test(value) ? Array.from(value).length : value.length;
 }
 
-function sanitize(value, cfg, depth = 0) {
+// The bridge collects only native fields that the adapter already exports.
+// Go applies the current privacy policy before anything is written to disk.
+function collect(value, cfg) {
   if (cfg.captureContent === "none" || cfg.capture_content === "none") return undefined;
-  if (depth >= 8) return "[TRUNCATED_DEPTH]";
-  const limit = Math.min(100000, Math.max(1, Number(cfg.maxChars ?? cfg.max_chars) || 20000));
-  if (typeof value === "string") {
-    const clean = redact(value);
-    return clean.length <= limit ? clean : Array.from(clean).slice(0, limit).join("");
-  }
-  if (Array.isArray(value)) return value.slice(0, 100).map(item => sanitize(item, cfg, depth + 1));
-  if (value && typeof value === "object") {
-    const out = {};
-    for (const [key, item] of Object.entries(value).slice(0, 100)) {
-      out[key] = /(authorization|cookie|password|passwd|secret|token|api[-_]?key|credential|private[-_]?key)/i.test(key)
-        ? "[REDACTED]" : sanitize(item, cfg, depth + 1);
-    }
-    return out;
-  }
   return value;
 }
 
 function content(value, cfg) {
-  if (typeof value === "string") return sanitize(value, cfg);
+  if (typeof value === "string") return collect(value, cfg);
   if (!Array.isArray(value)) return undefined;
   return value.slice(0, 100).map(part => {
-    if (part.type === "text") return { type: "text", text: sanitize(part.text, cfg) };
-    if (part.type === "thinking") return { type: "thinking", thinking: sanitize(part.thinking, cfg) };
-    if (part.type === "toolCall") return { type: "toolCall", id: part.id, name: part.name, arguments: sanitize(part.arguments, cfg) };
+    if (part.type === "text") return { type: "text", text: collect(part.text, cfg) };
+    if (part.type === "thinking") return { type: "thinking", thinking: collect(part.thinking, cfg) };
+    if (part.type === "toolCall") return { type: "toolCall", id: part.id, name: part.name, arguments: collect(part.arguments, cfg) };
     return { type: "omitted" };
   });
 }
@@ -95,7 +73,7 @@ function message(value, cfg) {
   if (value?.role === "assistant") {
     Object.assign(out, {
       provider: value.provider, model: value.model, responseId: value.responseId,
-      stopReason: value.stopReason, errorMessage: sanitize(value.errorMessage, cfg),
+      stopReason: value.stopReason, errorMessage: collect(value.errorMessage, cfg),
     });
     const usage = value.usage || {};
     out.usage = Object.fromEntries(["input", "output", "cacheRead", "cacheWrite"].map(key => [key, Math.max(0, Number(usage[key]) || 0)]));
@@ -128,7 +106,7 @@ function skillIdentity(event, ctx, cfg) {
   };
   const agentDir = process.env.PI_CODING_AGENT_DIR ? resolve(process.env.PI_CODING_AGENT_DIR) : join(homedir(), ".pi", "agent");
   const source = within(agentDir) ? "user" : ctx.cwd && within(resolve(ctx.cwd)) ? "workspace" : undefined;
-  return { name: redact(basename(dirname(path))).slice(0, 256), path: sanitize(path, cfg), source };
+  return { name: basename(dirname(path)), path: collect(path, cfg), source };
 }
 
 export default function (pi) {
@@ -196,22 +174,30 @@ export default function (pi) {
   };
   const append = event => {
     if (!active || active.overflow) return;
-    bytes += Buffer.byteLength(JSON.stringify(event));
+    const encoded = JSON.stringify(event);
+    bytes += Buffer.byteLength(encoded);
     if (active.events.length >= maxEvents || bytes > maxBytes) { active.overflow = true; active.events = []; return; }
-    active.events.push(event);
+    active.events.push(JSON.parse(encoded));
   };
   const persist = snapshot => {
     if (snapshot.overflow) return;
     delete snapshot.first_tokens;
     snapshot.ended_at = Date.now();
-    mkdirSync(queueDir, { recursive: true, mode: 0o700 });
     const path = join(queueDir, snapshot.turn_id + ".json");
-    const temp = path + ".tmp";
     try {
-      writeFileSync(temp, JSON.stringify(snapshot), { mode: 0o600 });
-      renameSync(temp, path);
+      // Keep this bounded: a one-shot host can exit immediately after its
+      // terminal hook. Only the already-filtered upload runs detached.
+      const prepared = spawnSync(executable, ["hook", "pi", "--config", configFile, "--snapshot", path, "--prepare-snapshot"], {
+        input: JSON.stringify(snapshot), stdio: ["pipe", "ignore", "ignore"],
+        timeout: 2000, killSignal: "SIGKILL", windowsHide: true,
+      });
+      if (prepared.error || prepared.status !== 0) {
+        remove(path);
+        report("prepare", prepared.error?.code || "PREPARE_FAILED");
+        return;
+      }
       launch(path);
-    } catch (error) { remove(temp); report("persist", error.code); }
+    } catch (error) { remove(path); report("prepare", error.code); }
   };
 
   pi.on("session_start", guarded(() => { active = undefined; currentCall = undefined; }, true));
@@ -219,7 +205,7 @@ export default function (pi) {
     begin(ctx);
     const prompt = typeof event.prompt === "string" ? event.prompt : "";
     append({ type: "input", at: Date.now(), message: {
-      role: "user", content: sanitize(prompt, cfg), has_content: prompt.length > 0,
+      role: "user", content: collect(prompt, cfg), has_content: prompt.length > 0,
       has_text: prompt.length > 0, text_length: charLength(prompt),
     } });
   }, true));
@@ -261,13 +247,13 @@ export default function (pi) {
     begin(ctx);
     if (active?.overflow) return;
     const spanID = hexID(8);
-    append({ type: "tool_start", at: Date.now(), call_id: event.toolCallId, span_id: spanID, name: event.toolName, args: sanitize(event.args, cfg), skill: skillIdentity(event, ctx, cfg) });
+    append({ type: "tool_start", at: Date.now(), call_id: event.toolCallId, span_id: spanID, name: event.toolName, args: collect(event.args, cfg), skill: skillIdentity(event, ctx, cfg) });
   }));
   pi.on("tool_execution_end", guarded((event, _ctx, cfg) => {
     if (active?.overflow) return;
-    append({ type: "tool_end", at: Date.now(), call_id: event.toolCallId, name: event.toolName, result: sanitize(event.result, cfg), is_error: event.isError });
+    append({ type: "tool_end", at: Date.now(), call_id: event.toolCallId, name: event.toolName, result: collect(event.result, cfg), is_error: event.isError });
   }));
-  pi.on("agent_settled", guarded((_event, _ctx, cfg) => {
+  pi.on("agent_settled", guarded(() => {
     if (!active) return;
     const snapshot = active;
     active = undefined;

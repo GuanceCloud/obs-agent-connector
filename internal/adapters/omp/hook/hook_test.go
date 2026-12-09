@@ -164,7 +164,7 @@ func verifyTraceMessages(t *testing.T, request otlp.ExportTraceServiceRequest) {
 		for _, scope := range resource.ScopeSpans {
 			for _, span := range scope.Spans {
 				for _, attr := range span.Attributes {
-					if strings.HasPrefix(attr.Key, "gtrace.") {
+					if strings.HasPrefix(attr.Key, "gtrace.") && attr.Key != "gtrace.risk.findings" {
 						t.Errorf("unexpected compatibility alias %s", attr.Key)
 					}
 					if attr.Key != "gen_ai.input.messages" && attr.Key != "gen_ai.output.messages" {

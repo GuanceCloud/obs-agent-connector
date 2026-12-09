@@ -13,8 +13,8 @@ import (
 
 	claudeconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
-	previewcore "github.com/GuanceCloud/obs-agent-connector/internal/core/preview"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/util"
 )
 
 type HookPayload struct {
@@ -241,18 +241,9 @@ func normalizeTurn(
 		)))
 		turnID = "turn_" + hex.EncodeToString(sum[:8])
 	}
-	capture := cfg.CaptureContent != "none"
-	inputPreview := ""
-	var inputMessages any
-	if capture {
-		inputPreview = previewcore.Text(userText, cfg.MaxChars)
-		inputMessages = []any{map[string]any{
-			"role": "user",
-			"parts": []any{map[string]any{
-				"type": "text", "content": privacy.Text(userText, cfg.MaxChars),
-			}},
-		}}
-	}
+	input, inputFindings := cfg.Privacy.Apply(cfg.CaptureContent, privacy.UserInput, inputContentPath, userText, cfg.MaxChars)
+	inputMessages := textMessages("user", input, nil)
+	inputPreview := privacy.FormatPreview(input, cfg.MaxChars)
 
 	agentRuntime := firstNonEmpty(payload.AgentRuntime, "claude")
 	resource := copyMap(cfg.ResourceAttributes)
@@ -279,6 +270,7 @@ func normalizeTurn(
 		InputMessages: inputMessages,
 		InputPreview:  inputPreview,
 		InputLength:   len([]rune(userText)),
+		AnnotateSpan:  findingsAnnotation(inputFindings),
 		Resource:      resource,
 		ExtraAttributes: map[string]any{
 			"claude.turn.number":  turnNumber,
@@ -292,6 +284,7 @@ func normalizeTurn(
 
 	cursor := userTime
 	var finalText string
+	var finalOutputPreview string
 	var finalOutputMessages any
 	var lastToolResult any
 	var lastNonErrorAssistant int64
@@ -310,8 +303,9 @@ func normalizeTurn(
 		modelName := modelName(assistant)
 		assistantText := extractText(content(assistant))
 		toolUses := blocks(content(assistant), "tool_use")
-		apiStatus, apiErrorType, apiReason := apiError(assistant)
-		_ = apiStatus
+		capturedOutput, outputFindings := cfg.Privacy.Apply(cfg.CaptureContent, privacy.AssistantOutput, outputContentPath, assistantText, cfg.MaxChars)
+		apiErrorType := apiError(assistant)
+		apiReason := util.ToText(capturedOutput)
 		if apiErrorType == "" {
 			lastNonErrorAssistant = maxInt64(lastNonErrorAssistant, assistantTime)
 		} else {
@@ -322,21 +316,50 @@ func normalizeTurn(
 		turn.Usage = mergeUsage(turn.Usage, usage)
 
 		var llmInput any
-		var llmOutput any
-		llmInputPreview := ""
-		llmOutputPreview := ""
-		if capture {
-			if assistantIndex == 0 {
-				llmInput = inputMessages
-				llmInputPreview = previewcore.Text(userText, cfg.MaxChars)
-			} else if len(previousToolResults) > 0 {
-				llmInput = previousToolResults
-				llmInputPreview = previewcore.Text(previousToolResults, cfg.MaxChars)
+		var llmInputPreview string
+		if assistantIndex == 0 {
+			llmInput, llmInputPreview = inputMessages, inputPreview
+		} else if len(previousToolResults) > 0 {
+			llmInput = previousToolResults
+			llmInputPreview = privacy.FormatPreview(previousToolResults, cfg.MaxChars)
+		}
+		toolCallParts := make([]any, 0, len(toolUses))
+		toolUsesForPreview := make([]any, 0, len(toolUses))
+		toolResultMessages := make([]any, 0, len(toolUses))
+		firstTool := len(turn.ToolCalls)
+		for _, toolUse := range toolUses {
+			toolID := stringValue(toolUse["id"])
+			result, hasResult := raw.toolResults[toolID]
+			tool := normalizeTool(payload, cfg, toolUse, result, hasResult, raw.injectedByTool[toolID], callID, assistantTime, turnNumber)
+			turn.ToolCalls = append(turn.ToolCalls, tool)
+			if hasResult {
+				lastToolResult = tool.Result
 			}
-			llmOutput = outputMessages(assistantText, toolUses, cfg.MaxChars)
-			llmOutputPreview = previewcore.Text(map[string]any{
-				"text":       assistantText,
-				"tool_calls": toolUses,
+			if tool.Result != nil {
+				toolResultMessages = append(toolResultMessages, resultMessage(toolID, tool.Result))
+			}
+			part := map[string]any{"type": "tool_call", "name": tool.Name}
+			if toolID != "" {
+				part["id"] = toolID
+			}
+			if tool.Arguments != nil {
+				part["arguments"] = tool.Arguments
+				toolUsesForPreview = append(toolUsesForPreview, map[string]any{
+					"type": "tool_use", "id": toolID, "name": tool.Name, "input": tool.Arguments,
+				})
+			}
+			toolCallParts = append(toolCallParts, part)
+		}
+		previousToolResults = toolResultMessages
+		llmOutput := textMessages("assistant", capturedOutput, toolCallParts)
+		if !cfg.Privacy.Allows(cfg.CaptureContent, privacy.AssistantOutput) &&
+			!cfg.Privacy.Allows(cfg.CaptureContent, privacy.ToolArguments) {
+			llmOutput = nil
+		}
+		var llmOutputPreview string
+		if strings.TrimSpace(util.ToText(capturedOutput)) != "" || len(toolUsesForPreview) > 0 {
+			llmOutputPreview = privacy.FormatPreview(map[string]any{
+				"text": util.ToText(capturedOutput), "tool_calls": toolUsesForPreview,
 			}, cfg.MaxChars)
 		}
 		call := model.LLMCall{
@@ -356,6 +379,7 @@ func normalizeTurn(
 			Status:         ternary(apiErrorType != "", "error", "ok"),
 			ErrorType:      apiErrorType,
 			Reason:         apiReason,
+			AnnotateSpan:   findingsAnnotation(outputFindings),
 			ExtraAttributes: map[string]any{
 				"timing.source": "inferred",
 			},
@@ -363,89 +387,18 @@ func normalizeTurn(
 		turn.LLMCalls = append(turn.LLMCalls, call)
 		maxChildEnd = maxInt64(maxChildEnd, call.EndUnixNano)
 
-		toolResultMessages := make([]any, 0)
-		for _, toolUse := range toolUses {
-			toolID := stringValue(toolUse["id"])
-			toolName := firstNonEmpty(stringValue(toolUse["name"]), "unknown")
-			result, hasResult := raw.toolResults[toolID]
-			if hasResult {
-				lastToolResult = result.Content
-			}
-			toolEnd := result.Timestamp
-			if result.DurationSeconds >= 0 && hasResult {
-				toolEnd = assistantTime + int64(result.DurationSeconds*float64(time.Second))
-			}
-			if toolEnd <= assistantTime {
-				toolEnd = assistantTime + 1
-			}
-			resultStatus := "completed"
-			errorType := ""
-			reason := ""
-			if !hasResult {
-				resultStatus = "unset"
-			} else if result.IsError {
-				resultStatus = "error"
-				errorType = "_OTHER"
-				reason = privacy.Text(result.Content, cfg.MaxChars)
-			}
-			var arguments any
-			var resultValue any
-			var toolInputPreview, toolOutputPreview string
-			if capture {
-				arguments = privacy.Sanitize(toolUse["input"], cfg.MaxChars)
-				resultValue = privacy.Sanitize(result.Content, cfg.MaxChars)
-				toolInputPreview = previewcore.Text(toolUse["input"], cfg.MaxChars)
-				toolOutputPreview = previewcore.Text(result.Content, cfg.MaxChars)
-			}
-			tool := model.ToolCall{
-				CallID:            toolID,
-				TriggeringLLMCall: callID,
-				Name:              toolName,
-				StartUnixNano:     assistantTime,
-				EndUnixNano:       toolEnd,
-				Arguments:         arguments,
-				Result:            resultValue,
-				Command:           command(toolUse["input"], cfg.MaxChars),
-				ResultStatus:      resultStatus,
-				Status:            ternary(errorType != "", "error", "ok"),
-				ErrorType:         errorType,
-				Reason:            reason,
-				InputPreview:      toolInputPreview,
-				OutputPreview:     toolOutputPreview,
-				ExtraAttributes:   map[string]any{"timing.source": ternary(result.DurationSeconds > 0, "reported_duration", "transcript")},
-			}
-			if injected := raw.injectedByTool[toolID]; capture && injected != "" {
-				tool.ExtraAttributes["claude.injected_context.value"] = privacy.Text(injected, cfg.MaxChars)
-			}
-			tool.Skill = skillUse(toolUse, result.Content, resultStatus, payload, turnNumber, cfg.MaxChars)
-			turn.ToolCalls = append(turn.ToolCalls, tool)
-			maxChildEnd = maxInt64(maxChildEnd, toolEnd)
-			cursor = maxInt64(cursor, toolEnd)
-			toolResultMessages = append(toolResultMessages, map[string]any{
-				"role": "tool",
-				"parts": []any{map[string]any{
-					"type":     "tool_call_response",
-					"id":       toolID,
-					"response": resultValue,
-				}},
-			})
+		for _, tool := range turn.ToolCalls[firstTool:] {
+			maxChildEnd = maxInt64(maxChildEnd, tool.EndUnixNano)
+			cursor = maxInt64(cursor, tool.EndUnixNano)
 		}
-		previousToolResults = toolResultMessages
 
 		if assistantText != "" {
 			outputEnd := assistantTime + int64(time.Millisecond)
-			assistantOutputMessages := outputMessages(assistantText, nil, cfg.MaxChars)
-			preview := ""
-			if capture {
-				preview = previewcore.Text(assistantText, cfg.MaxChars)
-			} else {
-				assistantOutputMessages = nil
-			}
 			turn.AssistantOutputs = append(turn.AssistantOutputs, model.AssistantOutput{
 				StartUnixNano:  assistantTime,
 				EndUnixNano:    outputEnd,
-				OutputMessages: assistantOutputMessages,
-				OutputPreview:  preview,
+				OutputMessages: textMessages("assistant", capturedOutput, nil),
+				OutputPreview:  privacy.FormatPreview(capturedOutput, cfg.MaxChars),
 				OutputKind:     "text",
 				Provider:       "anthropic",
 				RequestModel:   modelName,
@@ -456,9 +409,10 @@ func normalizeTurn(
 			})
 			maxChildEnd = maxInt64(maxChildEnd, outputEnd)
 			finalText = assistantText
-			finalOutputMessages = outputMessages(assistantText, toolUses, cfg.MaxChars)
+			finalOutputPreview = privacy.FormatPreview(capturedOutput, cfg.MaxChars)
+			finalOutputMessages = llmOutput
 		} else if len(toolUses) > 0 {
-			finalOutputMessages = outputMessages("", toolUses, cfg.MaxChars)
+			finalOutputMessages = llmOutput
 		}
 		cursor = maxInt64(cursor, assistantTime)
 	}
@@ -475,20 +429,13 @@ func normalizeTurn(
 		}
 	}
 	turn.EndUnixNano = maxInt64(userTime+1, recordedEnd, raw.durationTime, lastNonErrorAssistant, maxChildEnd)
-	if capture {
-		if strings.TrimSpace(finalText) == "" && lastToolResult != nil {
-			finalText = privacy.Text(lastToolResult, cfg.MaxChars)
-			finalOutputMessages = []any{map[string]any{
-				"role": "tool",
-				"parts": []any{map[string]any{
-					"type":     "tool_call_response",
-					"response": privacy.Sanitize(lastToolResult, cfg.MaxChars),
-				}},
-			}}
-		}
-		turn.OutputMessages = finalOutputMessages
-		turn.OutputPreview = previewcore.Text(finalText, cfg.MaxChars)
+	if strings.TrimSpace(finalText) == "" && lastToolResult != nil {
+		finalText = captureText(lastToolResult, cfg.MaxChars)
+		finalOutputPreview = privacy.FormatPreview(lastToolResult, cfg.MaxChars)
+		finalOutputMessages = []any{resultMessage("", lastToolResult)}
 	}
+	turn.OutputMessages = finalOutputMessages
+	turn.OutputPreview = finalOutputPreview
 	turn.OutputLength = len([]rune(finalText))
 	return turn
 }
@@ -509,7 +456,7 @@ func pendingComplete(turn *rawTurn) bool {
 			}
 		}
 	}
-	if _, apiType, _ := apiError(last); apiType != "" {
+	if apiError(last) != "" {
 		return false
 	}
 	reason := stopReason(last)
@@ -520,65 +467,6 @@ func pendingComplete(turn *rawTurn) bool {
 		return true
 	}
 	return strings.TrimSpace(extractText(content(last))) != "" && len(blocks(content(last), "tool_use")) == 0
-}
-
-func outputMessages(text string, tools []map[string]any, maxChars int) any {
-	parts := make([]any, 0)
-	if strings.TrimSpace(text) != "" {
-		parts = append(parts, map[string]any{"type": "text", "content": privacy.Text(text, maxChars)})
-	}
-	for _, tool := range tools {
-		part := map[string]any{
-			"type": "tool_call",
-			"name": stringValue(tool["name"]),
-		}
-		if id := stringValue(tool["id"]); id != "" {
-			part["id"] = id
-		}
-		if tool["input"] != nil {
-			part["arguments"] = privacy.Sanitize(tool["input"], maxChars)
-		}
-		parts = append(parts, part)
-	}
-	if len(parts) == 0 {
-		return nil
-	}
-	return []any{map[string]any{"role": "assistant", "parts": parts}}
-}
-
-func skillUse(tool map[string]any, resultContent any, resultStatus string, payload HookPayload, turnNumber int, maxChars int) *model.SkillUse {
-	if stringValue(tool["name"]) != "Skill" {
-		return nil
-	}
-	input, ok := tool["input"].(map[string]any)
-	if !ok {
-		return nil
-	}
-	name := strings.TrimSpace(stringValue(input["skill"]))
-	if name == "" {
-		return nil
-	}
-	callID := stringValue(tool["id"])
-	if callID == "" {
-		callID = fmt.Sprintf("%s:%d:%s", payload.SessionID, turnNumber, name)
-	}
-	sum := sha256.Sum256([]byte(callID + "\x00" + name))
-	status := resultStatus
-	if status == "unset" {
-		status = "completed"
-	}
-	inputPreview := previewcore.Text(input, maxChars)
-	if inputPreview == "" {
-		inputPreview = previewcore.Text(name, maxChars)
-	}
-	return &model.SkillUse{
-		Name:          name,
-		CallID:        "skillu_" + hex.EncodeToString(sum[:8]),
-		SourceType:    "product_tool",
-		InputPreview:  inputPreview,
-		OutputPreview: previewcore.Text(resultContent, maxChars),
-		Status:        status,
-	}
 }
 
 func content(message map[string]any) any {
@@ -770,41 +658,25 @@ func toolDuration(message map[string]any) float64 {
 	return -1
 }
 
-func command(value any, maxChars int) string {
-	input, ok := value.(map[string]any)
-	if !ok {
-		return ""
-	}
-	current := input["cmd"]
-	if current == nil {
-		current = input["command"]
-	}
-	if list, ok := current.([]any); ok {
-		parts := make([]string, 0, len(list))
-		for _, item := range list {
-			parts = append(parts, fmt.Sprint(item))
-		}
-		return previewcore.Text(strings.Join(parts, " "), maxChars)
-	}
-	return previewcore.Text(current, maxChars)
-}
-
-func apiError(message map[string]any) (int, string, string) {
+func apiError(message map[string]any) string {
 	text := extractText(content(message))
-	status := int(numberOrZero(message["apiErrorStatus"]))
-	errorType := ""
 	if marker := strings.Index(text, "API Error:"); marker >= 0 {
-		var parsedStatus int
-		var parsedType string
-		if _, err := fmt.Sscanf(text[marker:], "API Error: %d %s", &parsedStatus, &parsedType); err == nil {
-			status = parsedStatus
-			errorType = strings.TrimSuffix(parsedType, ":")
+		var status int
+		var kind string
+		if _, err := fmt.Sscanf(text[marker:], "API Error: %d %s", &status, &kind); err == nil {
+			switch kind = strings.TrimSuffix(kind, ":"); kind {
+			case "invalid_request_error", "authentication_error", "billing_error", "permission_error",
+				"not_found_error", "request_too_large", "rate_limit_error", "api_error", "overloaded_error":
+				return kind
+			default:
+				return "api_error"
+			}
 		}
 	}
-	if errorType == "" && boolValue(message["isApiErrorMessage"]) {
-		errorType = "api_error"
+	if boolValue(message["isApiErrorMessage"]) {
+		return "api_error"
 	}
-	return status, errorType, text
+	return ""
 }
 
 func timestamp(value map[string]any) int64 {

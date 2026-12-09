@@ -10,6 +10,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/buildinfo"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/model"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/util"
 )
 
@@ -521,6 +522,15 @@ func TestCollectRolloutStitchesSubagentRolloutsIntoSameTrace(t *testing.T) {
 			"type":               "task_complete",
 			"last_agent_message": "child result",
 		}),
+		row("2026-07-24T08:00:05.000Z", "event_msg", map[string]any{
+			"type": "task_started", "turn_id": "turn-child-active",
+		}),
+		row("2026-07-24T08:00:05.100Z", "response_item", map[string]any{
+			"type":    "message",
+			"role":    "assistant",
+			"phase":   "commentary",
+			"content": []any{map[string]any{"type": "output_text", "text": "child still working"}},
+		}),
 	))
 	if err := os.WriteFile(childRollout, childBody, 0o644); err != nil {
 		t.Fatal(err)
@@ -541,6 +551,11 @@ func TestCollectRolloutStitchesSubagentRolloutsIntoSameTrace(t *testing.T) {
 	}
 	if childRoot.ParentID != parentRoot.SpanID {
 		t.Fatalf("expected child parent id %s to equal parent span id %s", childRoot.ParentID, parentRoot.SpanID)
+	}
+	for _, span := range result.Spans {
+		if span.Attributes["run_id"] == "turn-child-active" {
+			t.Fatalf("active child turn emitted a %q span", span.Name)
+		}
 	}
 	if len(result.UploadedTurnStates) != 1 || result.UploadedTurnStates[0].TurnID != "turn-parent" {
 		t.Fatalf("expected only root turn upload state, got %#v", result.UploadedTurnStates)
@@ -627,5 +642,105 @@ func assertJSONEqual(t *testing.T, got, want any) {
 	}
 	if string(gotJSON) != string(wantJSON) {
 		t.Fatalf("JSON mismatch\nwant: %s\n got: %s", wantJSON, gotJSON)
+	}
+}
+
+func TestPrivacyPreservesObservedCredentialDefaultsAndFiltersCopies(t *testing.T) {
+	tool := &model.ToolCall{
+		CallID: "call", Name: "exec_command", StartTime: 3, EndTime: 4, HasEnd: true,
+		Args:   map[string]any{"command": "echo ARGUMENT_SENTINEL", "token": "SYNTHETIC_CREDENTIAL"},
+		Output: "RESULT_SENTINEL",
+		Error:  "ERROR_SENTINEL",
+	}
+	turn := &model.Turn{
+		TurnID: "turn", StartTime: 1, EndTime: 7, Completed: true,
+		UserInput: "INPUT_SENTINEL", FinalOutput: "OUTPUT_SENTINEL",
+		Steps: []*model.Step{
+			{StartTime: 2, EndTime: 4, Text: "OUTPUT_SENTINEL", ToolCalls: []*model.ToolCall{tool}},
+			{StartTime: 5, EndTime: 6, Text: "OUTPUT_SENTINEL"},
+		},
+	}
+	meta := model.SessionMeta{SessionID: "session", BaseInstructions: "SYSTEM_SENTINEL", Surface: "work"}
+	cfg := config.Config{CaptureContent: "full", MaxChars: 20000}
+	spans := buildTurnSpans(turn, meta, cfg, "", nil, nil).Spans
+	llm := findSpan(spans, "llm", nil)
+	if llm == nil {
+		t.Fatal("missing LLM span")
+	}
+	messages, _ := json.Marshal(llm.Attributes[attrOutputMessages])
+	if !strings.Contains(string(messages), "SYNTHETIC_CREDENTIAL") ||
+		strings.Contains(util.ToText(llm.Attributes["output_preview"]), "SYNTHETIC_CREDENTIAL") {
+		t.Fatal("default credential handling changed")
+	}
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", path)
+	if err := os.WriteFile(path, []byte(`{"privacy":{"defaults":{
+		"categories":{"userInput":false,"assistantOutput":false,"systemInstructions":false,"toolResults":false},
+		"rules":[{"id":"demo","pattern":"SYNTHETIC_CREDENTIAL|ARGUMENT_SENTINEL","action":"mask","riskType":"demo"}]
+	}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := privacy.LoadPolicy("", "codex")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Privacy = policy
+	filtered := buildTurnSpans(turn, meta, cfg, "", nil, nil).Spans
+	if len(filtered) != len(spans) || filtered[0].Attributes["codex_surface"] != "work" {
+		t.Fatal("privacy policy changed the Work trace structure or metadata")
+	}
+	body, err := json.Marshal(filtered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"INPUT_SENTINEL", "OUTPUT_SENTINEL", "SYSTEM_SENTINEL", "RESULT_SENTINEL", "ERROR_SENTINEL", "ARGUMENT_SENTINEL", "SYNTHETIC_CREDENTIAL"} {
+		if strings.Contains(string(body), value) {
+			t.Errorf("filtered telemetry retains %s", value)
+		}
+	}
+	toolSpan := findSpan(filtered, "tool:exec_command", nil)
+	if toolSpan == nil || toolSpan.Status.Code != "STATUS_CODE_ERROR" ||
+		!strings.Contains(util.ToText(toolSpan.Attributes["gtrace.risk.findings"]), `"rule_id":"demo"`) {
+		t.Fatal("tool status or originating risk finding was lost")
+	}
+}
+
+func TestJoinedCodexCommandAppliesPolicy(t *testing.T) {
+	const command = "echo Bearer fixture-cross-token"
+	raw := &model.ToolCall{Args: map[string]any{"command": []any{"echo", "Bearer", "fixture-cross-token"}}}
+	for _, explicitKeep := range []bool{false, true} {
+		capture := contentCapture{mode: "preview", maxChars: 1024}
+		if explicitKeep {
+			path := filepath.Join(t.TempDir(), "connector.json")
+			t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", path)
+			policy := `{"privacy":{"defaults":{"rules":[{"id":"keep-fixture","fieldPath":"gen_ai.tool.call.arguments.command","pattern":"Bearer fixture-cross-token","action":"keep"}]}}}`
+			if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			capture.policy, err = privacy.LoadPolicy("", "codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		safe, forPreview := *raw, *raw
+		safe.Args, forPreview.Args = capture.pair(privacy.ToolArguments, attrToolCallArguments, raw.Args)
+		want := "echo Bearer [REDACTED]"
+		if explicitKeep {
+			want = command
+		}
+		if got := capture.command(raw, &safe, &forPreview); got != want {
+			t.Errorf("joined command with explicit keep=%t = %q, want %q", explicitKeep, got, want)
+		}
+		found := false
+		for _, finding := range capture.findings {
+			if finding.RuleID == "credential-bearer" && finding.FieldPath == attrToolCallArguments+".command" {
+				found = true
+			}
+		}
+		if !found {
+			t.Error("missing finding for the joined command")
+		}
 	}
 }

@@ -17,6 +17,7 @@ type Usage struct {
 }
 
 type LLMCall struct {
+	AnnotateSpan    func(*Span) `json:"-"`
 	CallID          string
 	StartUnixNano   int64
 	EndUnixNano     int64
@@ -52,6 +53,7 @@ type SkillUse struct {
 }
 
 type ToolCall struct {
+	AnnotateSpan      func(*Span) `json:"-"`
 	CallID            string
 	SpanID            string
 	TriggeringLLMCall string
@@ -89,6 +91,7 @@ type AssistantOutput struct {
 }
 
 type Turn struct {
+	AnnotateSpan     func(*Span) `json:"-"`
 	SessionID        string
 	TurnID           string
 	TraceID          string

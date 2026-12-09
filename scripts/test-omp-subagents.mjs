@@ -2,14 +2,21 @@
 import assert from "node:assert/strict";
 import {mkdtempSync,writeFileSync,readFileSync,readdirSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join,resolve} from "node:path";
 import {pathToFileURL} from "node:url";
+// Pass the built connector as the first argument to override the repository binary.
+const binary = resolve(process.argv[2] ?? "obs-agent-connector");
 const root=mkdtempSync(join(tmpdir(),"omp-subagents-"));
 try {
+  const privacyConfig = join(root, "connector.json");
+  writeFileSync(privacyConfig, "{}");
+  process.env.OBS_AGENT_CONNECTOR_CONFIG = privacyConfig;
  const cfg=join(root,"gtrace.json");
  writeFileSync(cfg,JSON.stringify({enabled:true,captureContent:"none"}));
  const file=join(root,"extension.mjs");
- writeFileSync(file,readFileSync(new URL("../internal/adapters/omp/bridge/extension.js",import.meta.url),"utf8").replaceAll("__CONNECTOR_EXECUTABLE__",JSON.stringify(process.execPath)).replaceAll("__CONNECTOR_CONFIG__",JSON.stringify(cfg)));
+ writeFileSync(file,readFileSync(new URL("../internal/adapters/omp/bridge/extension.js",import.meta.url),"utf8")
+   .replace('import { spawn, spawnSync } from "node:child_process";', 'import { spawnSync } from "node:child_process"; const spawn = () => ({ once() {}, unref() {} });')
+   .replaceAll("__CONNECTOR_EXECUTABLE__",JSON.stringify(binary)).replaceAll("__CONNECTOR_CONFIG__",JSON.stringify(cfg)));
  const {default:register}=await import(pathToFileURL(file));
  function session(id) {
   const path=join(root,id+".jsonl");writeFileSync(path,JSON.stringify({type:"title",v:1,title:""})+"\n"+JSON.stringify({type:"session",id,cwd:root})+"\n");

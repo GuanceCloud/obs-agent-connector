@@ -3,6 +3,7 @@ package parse
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	claudeconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/config"
@@ -137,6 +138,21 @@ func TestNormalizeCaptureNoneOmitsContent(t *testing.T) {
 	turn := turns[0]
 	if turn.InputMessages != nil || turn.OutputMessages != nil || turn.InputPreview != "" || turn.OutputPreview != "" {
 		t.Fatalf("capture none leaked content: %#v", turn)
+	}
+}
+
+func TestNormalizeRedactsCredentialsAcrossCommandArguments(t *testing.T) {
+	messages := decodeMessages(t, `
+{"type":"user","uuid":"turn-1","timestamp":"2026-06-16T01:00:00Z","message":{"content":"test command"}}
+{"type":"assistant","timestamp":"2026-06-16T01:00:01Z","message":{"id":"msg-1","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"command":["Bearer","fixture-cross-token","token=fixture-assignment"]}}]}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-06-16T01:00:02Z","durationMs":2000}
+`)
+	turns := Normalize(HookPayload{SessionID: "session-1", EventName: "Stop"}, testConfig(), messages)
+	if len(turns) != 1 || len(turns[0].ToolCalls) != 1 {
+		t.Fatal("expected a terminal turn with one tool call")
+	}
+	if command := turns[0].ToolCalls[0].Command; strings.Contains(command, "fixture-cross-token") || strings.Contains(command, "fixture-assignment") {
+		t.Fatal("command preview contains an unredacted credential")
 	}
 }
 

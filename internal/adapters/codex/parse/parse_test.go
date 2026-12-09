@@ -66,7 +66,7 @@ func TestParseSessionBuildsAssistantAndUsage(t *testing.T) {
 		},
 	}
 
-	parsed := ParseSession(lines)
+	parsed := ParseSession(lines, nil)
 	if parsed.SessionMeta.SessionID != "session-1" {
 		t.Fatalf("unexpected session id: %#v", parsed.SessionMeta)
 	}
@@ -143,7 +143,7 @@ func TestParseSessionDeduplicatesToolCalls(t *testing.T) {
 		},
 	}
 
-	parsed := ParseSession(lines)
+	parsed := ParseSession(lines, nil)
 	if len(parsed.Turns) != 1 {
 		t.Fatalf("expected one turn, got %d", len(parsed.Turns))
 	}
@@ -159,8 +159,8 @@ func TestParseSessionDeduplicatesToolCalls(t *testing.T) {
 	}
 }
 
-func TestParseSessionInfersCompletedWhenStopPrecedesTaskComplete(t *testing.T) {
-	parsed := ParseSession([]map[string]any{
+func TestParseSessionAcceptsUnphasedAgentMessageAtStop(t *testing.T) {
+	lines := []map[string]any{
 		testLine("2026-06-03T10:00:00.000Z", "session_meta", map[string]any{
 			"id":             "sess-stop-before-complete",
 			"cli_version":    "0.139.0",
@@ -181,7 +181,12 @@ func TestParseSessionInfersCompletedWhenStopPrecedesTaskComplete(t *testing.T) {
 			"type":    "agent_message",
 			"message": "done",
 		}),
-	})
+	}
+	if turn := ParseSession(lines, nil).Turns[0]; turn.Completed || turn.FinalOutput != "" {
+		t.Fatalf("legacy message at EOF completed a turn without a Stop hook: %#v", turn)
+	}
+	legacyStop := ""
+	parsed := ParseSession(lines, &legacyStop)
 
 	if len(parsed.Turns) != 1 {
 		t.Fatalf("expected one turn, got %d", len(parsed.Turns))
@@ -219,7 +224,7 @@ func TestParseSessionExtendsAssistantToStepEndWithoutAgentMessage(t *testing.T) 
 				},
 			},
 		}),
-	})
+	}, nil)
 
 	message := parsed.Turns[0].Steps[0].AssistantMessages[0]
 	if message.StartTime != testTimeMillis(t, "2026-06-03T10:00:02.000Z") ||
@@ -254,7 +259,7 @@ func TestParseSessionUsesAgentMessageWithoutDuplicateAssistant(t *testing.T) {
 				},
 			},
 		}),
-	})
+	}, nil)
 
 	step := parsed.Turns[0].Steps[0]
 	if len(step.AssistantMessages) != 1 {
@@ -302,7 +307,7 @@ func TestParseSessionCollapsesAssistantResponseItems(t *testing.T) {
 				},
 			},
 		}),
-	})
+	}, nil)
 
 	message := parsed.Turns[0].Steps[0].AssistantMessages[0]
 	if message.Text != "final combined answer" || message.ResponseItemCount != 2 {
@@ -312,6 +317,60 @@ func TestParseSessionCollapsesAssistantResponseItems(t *testing.T) {
 		message.EventTime != testTimeMillis(t, "2026-06-03T10:00:02.300Z") ||
 		message.EndTime != testTimeMillis(t, "2026-06-03T10:00:02.300Z") {
 		t.Fatalf("unexpected collapsed assistant timing: %#v", message)
+	}
+}
+
+func TestParseSessionRequiresTerminalEvidenceAndKeepsCommentaryOutOfFinalOutput(t *testing.T) {
+	base := []map[string]any{
+		testLine("2026-06-03T10:00:01Z", "event_msg", map[string]any{"type": "task_started", "turn_id": "active"}),
+		testLine("2026-06-03T10:00:02Z", "response_item", map[string]any{
+			"type":    "message",
+			"role":    "assistant",
+			"phase":   "commentary",
+			"content": []any{map[string]any{"type": "output_text", "text": "working"}},
+		}),
+		testLine("2026-06-03T10:00:02.100Z", "event_msg", map[string]any{"type": "agent_message", "message": "working"}),
+	}
+	final := testLine("2026-06-03T10:00:03Z", "response_item", map[string]any{
+		"type":    "message",
+		"role":    "assistant",
+		"phase":   "final_answer",
+		"content": []any{map[string]any{"type": "output_text", "text": "done"}},
+	})
+	complete := testLine("2026-06-03T10:00:04Z", "event_msg", map[string]any{
+		"type": "task_complete", "turn_id": "active", "last_agent_message": "working",
+	})
+	aborted := testLine("2026-06-03T10:00:04Z", "event_msg", map[string]any{
+		"type": "turn_aborted", "turn_id": "active",
+	})
+	next := testLine("2026-06-03T10:00:05Z", "event_msg", map[string]any{
+		"type": "task_started", "turn_id": "next",
+	})
+	currentTurnID, previousTurnID := "active", "previous"
+	for _, tc := range []struct {
+		name               string
+		lines              []map[string]any
+		stopTurnID         *string
+		completed, aborted bool
+		output             string
+	}{
+		{name: "commentary at EOF"},
+		{name: "commentary at Stop", stopTurnID: &currentTurnID},
+		{name: "completion quoting commentary", lines: []map[string]any{complete}, completed: true},
+		{name: "explicit abort", lines: []map[string]any{aborted}, completed: true, aborted: true},
+		{name: "final answer at EOF", lines: []map[string]any{final}},
+		{name: "Stop for a different turn", lines: []map[string]any{final}, stopTurnID: &previousTurnID},
+		{name: "final answer at matching Stop", lines: []map[string]any{final}, stopTurnID: &currentTurnID, completed: true, output: "done"},
+		{name: "final answer and commentary in the same step", lines: []map[string]any{final, complete}, completed: true, output: "done"},
+		{name: "next turn without a terminal event", lines: []map[string]any{next}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := append(append([]map[string]any(nil), base...), tc.lines...)
+			turn := ParseSession(lines, tc.stopTurnID).Turns[0]
+			if turn.Completed != tc.completed || turn.Aborted != tc.aborted || turn.FinalOutput != tc.output {
+				t.Fatalf("completed=%t aborted=%t output=%q", turn.Completed, turn.Aborted, turn.FinalOutput)
+			}
+		})
 	}
 }
 

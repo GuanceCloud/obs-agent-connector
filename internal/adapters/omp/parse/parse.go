@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -20,55 +19,59 @@ type Parent struct {
 }
 
 type Snapshot struct {
-	TraceID        string  `json:"trace_id"`
-	Parent         *Parent `json:"parent"`
-	TerminalStatus string  `json:"terminal_status"`
-	Schema         int     `json:"schema"`
-	SessionID      string  `json:"session_id"`
-	TurnID         string  `json:"turn_id"`
-	Start          int64   `json:"started_at"`
-	End            int64   `json:"ended_at"`
-	Events         []Event `json:"events"`
+	PrivacyRevision string  `json:"privacy_revision,omitempty"`
+	TraceID         string  `json:"trace_id"`
+	Parent          *Parent `json:"parent"`
+	TerminalStatus  string  `json:"terminal_status"`
+	Schema          int     `json:"schema"`
+	SessionID       string  `json:"session_id"`
+	TurnID          string  `json:"turn_id"`
+	Start           int64   `json:"started_at"`
+	End             int64   `json:"ended_at"`
+	Events          []Event `json:"events"`
 }
 
 type Event struct {
-	Type     string         `json:"type"`
-	At       int64          `json:"at"`
-	Message  Message        `json:"message"`
-	Messages []Message      `json:"messages"`
-	CallID   string         `json:"call_id"`
-	Name     string         `json:"name"`
-	Args     any            `json:"args"`
-	Result   any            `json:"result"`
-	Skill    *SkillIdentity `json:"skill"`
-	IsError  bool           `json:"is_error"`
+	Findings []privacy.Finding `json:"findings,omitempty"`
+	Type     string            `json:"type"`
+	At       int64             `json:"at"`
+	Message  Message           `json:"message,omitzero"`
+	Messages []Message         `json:"messages,omitempty"`
+	CallID   string            `json:"call_id"`
+	Name     string            `json:"name"`
+	Args     any               `json:"args,omitempty"`
+	Result   any               `json:"result,omitempty"`
+	Skill    *SkillIdentity    `json:"skill,omitempty"`
+	IsError  bool              `json:"is_error"`
 }
 
 type SkillIdentity struct {
 	Name   string `json:"name"`
-	Path   string `json:"path"`
-	Source string `json:"source"`
+	Path   string `json:"path,omitempty"`
+	Source string `json:"source,omitempty"`
 }
 
 type Message struct {
-	TextLength    *int    `json:"text_length"`
-	Role          string  `json:"role"`
-	Content       any     `json:"content"`
-	Timestamp     int64   `json:"timestamp"`
-	CompletedAt   int64   `json:"completedAt"`
-	Duration      float64 `json:"duration"`
-	TTFT          float64 `json:"ttft"`
-	Provider      string  `json:"provider"`
-	Model         string  `json:"model"`
-	ResponseID    string  `json:"responseId"`
-	StopReason    string  `json:"stopReason"`
-	ErrorMessage  string  `json:"errorMessage"`
-	Synthetic     bool    `json:"synthetic"`
-	Attribution   string  `json:"attribution"`
-	UserInitiated bool    `json:"userInitiated"`
-	HasContent    bool    `json:"has_content"`
-	HasText       bool    `json:"has_text"`
-	ToolCallID    string  `json:"toolCallId"`
+	Findings      []privacy.Finding `json:"findings,omitempty"`
+	TextLength    *int              `json:"text_length"`
+	Role          string            `json:"role"`
+	Content       any               `json:"content,omitempty"`
+	JoinedText    string            `json:"joined_text,omitempty"`
+	Timestamp     int64             `json:"timestamp"`
+	CompletedAt   int64             `json:"completedAt"`
+	Duration      float64           `json:"duration"`
+	TTFT          float64           `json:"ttft"`
+	Provider      string            `json:"provider"`
+	Model         string            `json:"model"`
+	ResponseID    string            `json:"responseId"`
+	StopReason    string            `json:"stopReason"`
+	ErrorMessage  string            `json:"errorMessage,omitempty"`
+	Synthetic     bool              `json:"synthetic"`
+	Attribution   string            `json:"attribution"`
+	UserInitiated bool              `json:"userInitiated"`
+	HasContent    bool              `json:"has_content"`
+	HasText       bool              `json:"has_text"`
+	ToolCallID    string            `json:"toolCallId"`
 	Usage         struct {
 		Input      int64 `json:"input"`
 		Output     int64 `json:"output"`
@@ -92,6 +95,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			return model.Turn{}, fmt.Errorf("invalid OMP child relationship or terminal state")
 		}
 	}
+	s = s.Filter(cfg)
 	end := max(s.End, s.Start+1)
 	t := model.Turn{SessionID: s.SessionID, TurnID: s.TurnID, AgentRuntime: "omp", AgentName: "omp", StartUnixNano: s.Start * 1e6, EndUnixNano: end * 1e6, FinalStatus: model.FinalStatusCompleted, Resource: map[string]any{}, ExtraAttributes: map[string]any{"run_id": s.TurnID}}
 	for k, v := range cfg.Resource {
@@ -103,17 +107,8 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 	if version, ok := cfg.Resource["agent_version"].(string); ok {
 		t.AgentVersion = version
 	}
-	capture := func(value any) any {
-		if cfg.CaptureContent == "none" || value == nil {
-			return nil
-		}
-		return privacy.Sanitize(value, cfg.MaxChars)
-	}
 	preview := func(value any) string {
-		if value == nil || cfg.CaptureContent == "none" {
-			return ""
-		}
-		return privacy.Preview(value, cfg.MaxChars)
+		return privacy.FormatPreview(value, cfg.MaxChars)
 	}
 	bounds := func(start, finish int64) (int64, int64) {
 		start = max(s.Start, min(start, end-1))
@@ -121,6 +116,8 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 		return start * 1e6, finish * 1e6
 	}
 	hasUser := false
+	var rootFindings []privacy.Finding
+	toolFindings := map[string][]privacy.Finding{}
 	llmStart := s.Start
 	tools := map[string]*model.ToolCall{}
 	toolOrder := []string{}
@@ -129,12 +126,15 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 	var last Message
 	var requestMessages []any
 	requestLength := 0
+	var requestFindings []privacy.Finding
 	for _, e := range s.Events {
 		switch e.Type {
 		case "context":
 			requestMessages = nil
 			requestLength = 0
+			requestFindings = nil
 			for _, m := range e.Messages {
+				requestFindings = append(requestFindings, m.Findings...)
 				requestLength += messageLength(m)
 				if value := messageValue(m, false, cfg); value != nil {
 					requestMessages = append(requestMessages, value)
@@ -146,10 +146,10 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			if s.Parent != nil && m.Role == "user" {
 				user = true
 			}
-			if user && (m.HasContent || textContent(m.Content) != "") {
+			if text := messageText(m); user && (m.HasContent || text != "") {
 				hasUser = true
-				text := textContent(m.Content)
 				if t.InputMessages == nil && t.InputLength == 0 {
+					rootFindings = append(rootFindings, m.Findings...)
 					t.InputMessages = messageList(m, false, cfg)
 					t.InputPreview = preview(text)
 					t.InputLength = messageLength(m)
@@ -178,7 +178,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			a, b := bounds(start, finish)
 			usage := model.Usage{InputTokens: max(0, m.Usage.Input) + max(0, m.Usage.CacheRead) + max(0, m.Usage.CacheWrite), OutputTokens: max(0, m.Usage.Output), CacheReadTokens: max(0, m.Usage.CacheRead), CacheCreateTokens: max(0, m.Usage.CacheWrite)}
 			callID := fmt.Sprintf("llm-%d", len(t.LLMCalls))
-			call := model.LLMCall{CallID: callID, StartUnixNano: a, EndUnixNano: b, Provider: m.Provider, RequestModel: m.Model, ResponseModel: m.Model, OutputMessages: messageList(m, true, cfg), OutputPreview: preview(textContent(m.Content)), Usage: usage, TTFTMs: max(0, m.TTFT), FinishReasons: []string{finishReason(m.StopReason)}, Status: "ok"}
+			call := model.LLMCall{CallID: callID, StartUnixNano: a, EndUnixNano: b, Provider: m.Provider, RequestModel: m.Model, ResponseModel: m.Model, OutputMessages: messageList(m, true, cfg), OutputPreview: preview(messageText(m)), Usage: usage, TTFTMs: max(0, m.TTFT), FinishReasons: []string{finishReason(m.StopReason)}, Status: "ok"}
 			call.ExtraAttributes = map[string]any{"output_length": messageLength(m)}
 			call.OutputKind = outputKind(m)
 			if m.HasText || textContent(m.Content) != "" {
@@ -201,6 +201,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 				call.ErrorType = "omp." + m.StopReason
 				call.Reason = preview(m.ErrorMessage)
 			}
+			call.AnnotateSpan = findingsAnnotation(append(append([]privacy.Finding(nil), requestFindings...), m.Findings...))
 			t.LLMCalls = append(t.LLMCalls, call)
 			t.Usage.InputTokens += usage.InputTokens
 			t.Usage.OutputTokens += usage.OutputTokens
@@ -214,7 +215,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 					trigger[id] = callID
 				}
 			}
-			text := textContent(m.Content)
+			text := messageText(m)
 			t.OutputMessages, t.OutputPreview, t.OutputLength = nil, "", 0
 			delete(t.ExtraAttributes, "gen_ai.output.type")
 			if m.HasText || text != "" {
@@ -230,18 +231,16 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 				continue
 			}
 			a, _ := bounds(e.At, e.At+1)
-			tool := &model.ToolCall{CallID: e.CallID, Name: e.Name, StartUnixNano: a, Arguments: capture(e.Args), InputPreview: preview(e.Args), TriggeringLLMCall: trigger[e.CallID]}
+			tool := &model.ToolCall{CallID: e.CallID, Name: e.Name, StartUnixNano: a, Arguments: e.Args, InputPreview: preview(e.Args), TriggeringLLMCall: trigger[e.CallID]}
 			if args, ok := e.Args.(map[string]any); ok {
 				if command, ok := args["command"].(string); ok {
 					tool.Command = preview(command)
 				}
-				if path, ok := args["path"].(string); ok && filepath.Base(path) == "SKILL.md" && e.Name == "read" {
-					tool.Skill = &model.SkillUse{Name: filepath.Base(filepath.Dir(path)), Path: preview(path), CallID: e.CallID}
-				}
 			}
 			if e.Skill != nil && e.Skill.Name != "" && e.Name == "read" {
-				tool.Skill = &model.SkillUse{Name: privacy.Preview(e.Skill.Name, 256), Path: preview(e.Skill.Path), SourceType: e.Skill.Source, CallID: e.CallID}
+				tool.Skill = &model.SkillUse{Name: e.Skill.Name, Path: preview(e.Skill.Path), SourceType: e.Skill.Source, CallID: e.CallID}
 			}
+			toolFindings[e.CallID] = append(toolFindings[e.CallID], e.Findings...)
 			tools[e.CallID] = tool
 			toolOrder = append(toolOrder, e.CallID)
 		case "tool_end":
@@ -251,7 +250,7 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			}
 			_, b := bounds(tool.StartUnixNano/1e6, e.At)
 			tool.EndUnixNano = b
-			tool.Result = capture(e.Result)
+			tool.Result = e.Result
 			tool.OutputPreview = preview(e.Result)
 			tool.Status = "ok"
 			tool.ResultStatus = "success"
@@ -263,10 +262,14 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 			if tool.Skill != nil {
 				tool.Skill.Status = skillStatus(tool.Status)
 				tool.Skill.ErrorType = tool.ErrorType
-				if cfg.CaptureContent != "none" {
-					tool.Skill.Description, tool.Skill.Version = skillMetadata(textContent(e.Result), cfg.MaxChars)
-				}
+				description, version := skillMetadata(resultText(e.Result))
+				var derivedFindings []privacy.Finding
+				capture := snapshotCapture{cfg: cfg, applyPolicy: cfg.Privacy.Apply, findings: &derivedFindings}
+				tool.Skill.Description = privacy.FormatPreview(capture.apply(privacy.ToolResults, "gen_ai.skill.description", description), cfg.MaxChars)
+				tool.Skill.Version = privacy.FormatPreview(capture.apply(privacy.ToolResults, "gen_ai.skill.version", version), cfg.MaxChars)
+				toolFindings[e.CallID] = append(toolFindings[e.CallID], derivedFindings...)
 			}
+			toolFindings[e.CallID] = append(toolFindings[e.CallID], e.Findings...)
 		}
 	}
 	for key, value := range map[string]string{"gen_ai.provider.name": last.Provider, "gen_ai.request.model": last.Model, "gen_ai.response.model": last.Model} {
@@ -303,8 +306,10 @@ func Normalize(s Snapshot, cfg config.Config) (model.Turn, error) {
 				tool.Skill.ErrorType = tool.ErrorType
 			}
 		}
+		tool.AnnotateSpan = findingsAnnotation(toolFindings[id])
 		t.ToolCalls = append(t.ToolCalls, *tool)
 	}
+	t.AnnotateSpan = findingsAnnotation(rootFindings)
 	return t, nil
 }
 
@@ -323,6 +328,13 @@ func textContent(value any) string {
 		}
 	}
 	return strings.TrimSpace(strings.Join(texts, "\n"))
+}
+
+func resultText(value any) string {
+	if object, ok := value.(map[string]any); ok {
+		return textContent(object["content"])
+	}
+	return textContent(value)
 }
 
 func DecodeSnapshot(body []byte) (Snapshot, error) {

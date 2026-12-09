@@ -29,11 +29,15 @@ func LoadRollout(file string) ([]map[string]any, error) {
 	return lines, nil
 }
 
-func ParseSession(lines []map[string]any) model.ParsedSession {
+// A non-nil stopTurnID is evidence from a Stop hook. Older hooks omit the turn ID.
+func ParseSession(lines []map[string]any, stopTurnID *string) model.ParsedSession {
 	sessionMeta := model.SessionMeta{SessionID: "unknown"}
 	turns := make([]*model.Turn, 0)
 	var turn *model.Turn
 	var step *model.Step
+	var lastAssistantStep *model.Step
+	var finalAnswer string
+	var hasAssistantPhase bool
 	toolCallsByID := map[string]*model.ToolCall{}
 	lastTimestamp := time.Now().UnixMilli()
 
@@ -134,7 +138,7 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 		}
 	}
 
-	attachAgentMessage := func(text string, ts int64) {
+	attachAgentMessage := func(text string, ts int64) *model.Step {
 		var targetStep *model.Step
 		if step != nil {
 			targetStep = step
@@ -154,9 +158,18 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 			if ts > targetStep.EndTime {
 				targetStep.EndTime = ts
 			}
-			return
+			return targetStep
 		}
 		recordAssistantMessage(ensureStep(ts), text, ts, &ts)
+		return step
+	}
+
+	recordAssistantOutput := func(phase, text string, targetStep *model.Step) {
+		lastAssistantStep = targetStep
+		hasAssistantPhase = hasAssistantPhase || phase != ""
+		if phase == "final_answer" && strings.TrimSpace(text) != "" {
+			finalAnswer = text
+		}
 	}
 
 	closeStep := func(ts int64, usage map[string]any) {
@@ -198,25 +211,12 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 			StartTime: ts,
 		}
 		s.ToolCalls = append(s.ToolCalls, tc)
+		lastAssistantStep = nil
+		finalAnswer = ""
 		if callID != "" {
 			toolCallsByID[callID] = tc
 		}
 		return tc
-	}
-
-	inferCompleted := func(currentTurn *model.Turn) bool {
-		if currentTurn == nil {
-			return false
-		}
-		if strings.TrimSpace(currentTurn.LastAgentMessage) != "" || strings.TrimSpace(currentTurn.FinalOutput) != "" {
-			return true
-		}
-		for _, currentStep := range currentTurn.Steps {
-			if strings.TrimSpace(currentStep.Text) != "" {
-				return true
-			}
-		}
-		return false
 	}
 
 	finishTurn := func(ts int64, completed, aborted bool) {
@@ -232,26 +232,21 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 		if turn.UserInput == "" {
 			turn.UserInput = turn.UserInputFallback
 		}
-		if turn.LastAgentMessage != "" {
-			turn.FinalOutput = turn.LastAgentMessage
-		} else {
-			for i := len(turn.Steps) - 1; i >= 0; i-- {
-				if strings.TrimSpace(turn.Steps[i].Text) != "" {
-					turn.FinalOutput = turn.Steps[i].Text
-					break
-				}
+		if completed {
+			if hasAssistantPhase {
+				turn.FinalOutput = finalAnswer
+			} else if !aborted && turn.FinalOutput == "" && lastAssistantStep != nil {
+				turn.FinalOutput = lastAssistantStep.Text
 			}
 		}
 		turn.UserInputFallback = ""
-		turn.LastAgentMessage = ""
 		turns = append(turns, turn)
 		turn = nil
 		step = nil
+		lastAssistantStep = nil
+		finalAnswer = ""
+		hasAssistantPhase = false
 		toolCallsByID = map[string]*model.ToolCall{}
-	}
-
-	finishCurrentTurn := func(ts int64) {
-		finishTurn(ts, inferCompleted(turn), false)
 	}
 
 	for _, line := range lines {
@@ -289,7 +284,9 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 				text := extractMessageText(payload["content"])
 				role := asString(payload["role"])
 				if role == "assistant" && text != "" {
-					recordAssistantMessage(ensureStep(ts), text, ts, nil)
+					targetStep := ensureStep(ts)
+					recordAssistantMessage(targetStep, text, ts, nil)
+					recordAssistantOutput(asString(payload["phase"]), text, targetStep)
 				} else if role == "user" && text != "" && turn.UserInputFallback == "" && !isSyntheticUserContext(text) {
 					turn.UserInputFallback = text
 				}
@@ -320,9 +317,7 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 		case "event_msg":
 			eventType := asString(payload["type"])
 			if eventType == "task_started" {
-				if turn != nil {
-					finishCurrentTurn(ts)
-				}
+				finishTurn(ts, false, false)
 				turn = &model.Turn{
 					TurnID:            asString(payload["turn_id"]),
 					StartTime:         ts,
@@ -345,8 +340,8 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 			case "agent_message":
 				message := asString(payload["message"])
 				if message != "" {
-					turn.LastAgentMessage = message
-					attachAgentMessage(message, ts)
+					targetStep := attachAgentMessage(message, ts)
+					recordAssistantOutput(asString(payload["phase"]), message, targetStep)
 				}
 			case "token_count":
 				if info := asMap(payload["info"]); len(info) > 0 {
@@ -358,9 +353,10 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 					closeStep(ts, nil)
 				}
 			case "task_complete":
-				lastMessage := asString(payload["last_agent_message"])
-				if lastMessage != "" {
-					turn.LastAgentMessage = lastMessage
+				// Codex can copy commentary into last_agent_message. Use the
+				// summary for legacy rollouts without assistant phases.
+				if !hasAssistantPhase {
+					turn.FinalOutput = firstNonEmptyString(asString(payload["last_agent_message"]))
 				}
 				finishTurn(ts, true, false)
 			case "turn_aborted":
@@ -389,7 +385,11 @@ func ParseSession(lines []map[string]any) model.ParsedSession {
 	}
 
 	if turn != nil {
-		finishCurrentTurn(lastTimestamp)
+		// A stable snapshot may still belong to an active turn. Stop can
+		// precede task_complete, so accept a final reply for that turn.
+		hasLegacyAnswer := !hasAssistantPhase && lastAssistantStep != nil && strings.TrimSpace(lastAssistantStep.Text) != ""
+		stopped := stopTurnID != nil && (*stopTurnID == "" || *stopTurnID == turn.TurnID)
+		finishTurn(lastTimestamp, stopped && (finalAnswer != "" || hasLegacyAnswer), false)
 	}
 
 	return model.ParsedSession{

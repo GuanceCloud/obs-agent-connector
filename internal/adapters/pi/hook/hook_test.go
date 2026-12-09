@@ -20,6 +20,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/pi/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/pi/parse"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
@@ -222,7 +223,7 @@ func verifyTraceMessages(t *testing.T, request otlp.ExportTraceServiceRequest) {
 		for _, scope := range resource.ScopeSpans {
 			for _, span := range scope.Spans {
 				for _, attr := range span.Attributes {
-					if strings.HasPrefix(attr.Key, "gtrace.") {
+					if strings.HasPrefix(attr.Key, "gtrace.") && attr.Key != "gtrace.risk.findings" {
 						t.Errorf("unexpected compatibility alias %s", attr.Key)
 					}
 					if attr.Key != "gen_ai.input.messages" && attr.Key != "gen_ai.output.messages" {
@@ -431,5 +432,72 @@ func TestPiNativeStatusMatchesGTraceAfterEncoding(t *testing.T) {
 		if count != len(spans) {
 			t.Fatal("encoded spans missing")
 		}
+	}
+}
+
+func TestPiLegacyRetryQueueIsFilteredBeforeUpload(t *testing.T) {
+	cfg := testConfig(t)
+	path := queueFixture(t, cfg)
+	policyPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", policyPath)
+	load := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(policyPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		policy, err := privacy.LoadPolicy("", "pi")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Privacy = policy
+	}
+	load(`{"privacy":{"defaults":{"rules":[{"id":"demo","pattern":"Read the skill","action":"replace","replacement":"Read the skill safely","riskType":"demo"}]}}}`)
+	requests := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gz, err := gzip.NewReader(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer gz.Close()
+		request, err := io.ReadAll(gz)
+		if err != nil {
+			t.Error(err)
+		}
+		requests <- request
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	cfg.Transport = transport.Config{Endpoint: server.URL, TracePath: "traces"}
+	attempt := func() (string, []byte) {
+		t.Helper()
+		if err := ProcessFile(path, cfg, server.Client()); err == nil {
+			t.Fatal("synthetic failure should leave a retry snapshot")
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case request := <-requests:
+			return string(body), request
+		default:
+			t.Fatal("missing upload request")
+			return "", nil
+		}
+	}
+
+	filtered, _ := attempt()
+	if !strings.Contains(filtered, "Read the skill safely") || strings.Contains(filtered, "private-value") {
+		t.Fatal("legacy queue was not filtered before the failed upload")
+	}
+	if afterRetry, request := attempt(); filtered != afterRetry || bytes.Contains(request, []byte("safely safely")) {
+		t.Fatal("retry applied a non-idempotent rule twice")
+	}
+
+	load(`{"privacy":{"defaults":{"categories":{"userInput":false}}}}`)
+	if afterUpdate, request := attempt(); strings.Contains(afterUpdate, "Read the skill") || bytes.Contains(request, []byte("Read the skill")) {
+		t.Fatal("policy update left old user content in the queue or upload")
 	}
 }

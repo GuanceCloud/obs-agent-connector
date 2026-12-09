@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
 
 type Config struct {
@@ -29,6 +30,8 @@ type Config struct {
 	TimeoutMs          int
 	MaxChars           int
 	CaptureContent     string
+	Privacy            privacy.Policy
+	PrivacyInvalid     bool
 	Debug              bool
 	FailOnError        bool
 	HookLogFile        string
@@ -102,7 +105,10 @@ func Resolve(options ResolveOptions) (Config, error) {
 	if captureContent != "none" && captureContent != "full" {
 		captureContent = "preview"
 	}
+	policy, policyErr := privacy.LoadPolicy(home, "codex")
 	return Config{
+		Privacy:            policy,
+		PrivacyInvalid:     policyErr != nil,
 		Enabled:            parseBoolean(merged["enabled"], false),
 		Endpoint:           normalizeEndpoint(asString(merged["endpoint"]), asString(merged["base_url"])),
 		BaseURL:            normalizeEndpoint(asString(merged["base_url"]), ""),

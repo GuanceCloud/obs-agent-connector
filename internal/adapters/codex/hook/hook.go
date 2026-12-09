@@ -23,6 +23,8 @@ import (
 
 type Input struct {
 	TranscriptPath string `json:"transcript_path"`
+	EventName      string `json:"hook_event_name"`
+	TurnID         string `json:"turn_id"`
 }
 
 type Summary struct {
@@ -53,11 +55,11 @@ func RunCLIWithOptions(options RunOptions) int {
 	options.Config = &cfg
 	if err := RunWithOptions(options); err != nil {
 		_ = appendLog(cfg, "failed", map[string]any{
-			"error": err.Error(),
+			"code":  "RUN_FAILED",
 			"phase": "runHook",
 		})
 		if cfg.Debug {
-			fmt.Fprintf(os.Stderr, "[gtrace-codex-hook] failed: %v\n", err)
+			fmt.Fprintln(os.Stderr, "[gtrace-codex-hook] failed: RUN_FAILED")
 		}
 		if cfg.FailOnError {
 			return 1
@@ -77,6 +79,10 @@ func RunWithOptions(options RunOptions) error {
 	}
 	if !cfg.Enabled {
 		return appendLog(cfg, "gtrace disabled", nil)
+	}
+
+	if cfg.PrivacyInvalid {
+		_ = appendLog(cfg, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
 	}
 
 	input, err := resolveRunInput(options)
@@ -107,7 +113,11 @@ func RunWithOptions(options RunOptions) error {
 	if _, err := WaitForStableTranscript(input.TranscriptPath, 250*time.Millisecond, 2, 2*time.Second); err != nil {
 		return err
 	}
-	collected, err := collector.CollectRollout(input.TranscriptPath, cfg, nil)
+	var collectContext collector.CollectContext
+	if input.EventName == "Stop" {
+		collectContext.StopTurnID = &input.TurnID
+	}
+	collected, err := collector.CollectRollout(input.TranscriptPath, cfg, &collectContext)
 	if err != nil {
 		return err
 	}
