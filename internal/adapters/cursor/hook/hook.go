@@ -333,8 +333,8 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 		},
 	}
 	if cfg.CaptureContent != "none" {
-		turn.InputMessages = privacy.MessageSource(textMessage("user", prompt, cfg.MaxChars), promptSource)
-		turn.OutputMessages = privacy.MessageSource(textMessage("assistant", output, cfg.MaxChars), outputSource)
+		turn.InputMessages = textMessage("user", prompt, cfg.MaxChars, promptSource)
+		turn.OutputMessages = textMessage("assistant", output, cfg.MaxChars, outputSource)
 		turn.InputPreview = privacy.CapturePreview(prompt, cfg.MaxChars)
 		turn.OutputPreview = privacy.CapturePreview(output, cfg.MaxChars)
 	}
@@ -631,11 +631,19 @@ func toolID(payload map[string]any, index int) string {
 	return derivedID(stringValue(payload, "tool_name"), fmt.Sprintf("%d", index))
 }
 
-func textMessage(role, text string, maxChars int) any {
+func textMessage(role, text string, maxChars int, source any) any {
+	prepared, ok := source.(privacy.Prepared)
 	if strings.TrimSpace(text) == "" {
-		return nil
+		if !ok || len(prepared.Findings) == 0 {
+			return nil
+		}
+		// Carry findings through span construction even though no text remains.
+		prepared.Value = nil
+		source = prepared
+	} else if !ok {
+		source = privacy.CaptureText(text, maxChars)
 	}
-	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": privacy.CaptureText(text, maxChars)}}}}
+	return []any{map[string]any{"role": role, "parts": []any{map[string]any{"type": "text", "content": source}}}}
 }
 
 func commandValue(value any, maxChars int) string {

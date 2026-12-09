@@ -1682,7 +1682,8 @@ func TerminalCode(value string) string {
 	switch value {
 	case "end_turn", "tool_use", "stop", "error", "failed", "cancelled", "canceled", "user_interrupt",
 		"permission_rejected", "permission_cancelled", "max_turns", "no_progress", "channel_closed",
-		"rate_limit", "authentication", "timeout", "network", "server_error", "internal_error", "unknown":
+		"rate_limit", "authentication", "authentication_failed", "invalid_request", "max_output_tokens",
+		"timeout", "network", "server_error", "internal_error", "unknown":
 		return value
 	default:
 		return ""

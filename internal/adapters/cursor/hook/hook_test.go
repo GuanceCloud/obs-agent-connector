@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +39,46 @@ func TestBuildTurnAssemblesCursorPromptResponseAndTools(t *testing.T) {
 	}
 	if len(turn.ToolCalls) != 1 || turn.ToolCalls[0].CallID != "tool-1" || turn.ToolCalls[0].Command != "go test ./..." {
 		t.Fatalf("unexpected tool call: %#v", turn.ToolCalls)
+	}
+}
+
+func TestBuildTurnRetainsFindingsForRemovedMessages(t *testing.T) {
+	policyPath := filepath.Join(t.TempDir(), "connector.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", policyPath)
+	if err := os.WriteFile(policyPath, []byte(`{"privacy":{"defaults":{"rules":[
+		{"id":"prompt-risk","pattern":"fixture-prompt","action":"drop","riskType":"prompt"},
+		{"id":"response-risk","pattern":"fixture-response","action":"replace","replacement":"","riskType":"response"}
+	]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := cursorconfig.Config{CaptureContent: "full", MaxChars: 4_096}
+	collector := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	events := []storedEvent{
+		{Event: "beforeSubmitPrompt", RecordedNano: 1, Payload: map[string]any{"conversation_id": "fixture", "prompt": "fixture-prompt"}},
+		{Event: "afterAgentResponse", RecordedNano: 2, Payload: map[string]any{"conversation_id": "fixture", "text": "fixture-response"}},
+	}
+	for index := range events {
+		event := &events[index]
+		schema := eventFields(event.Event)
+		event.Content = collector.ProtectJournal(event.Payload, schema)
+		event.Payload = event.Content.Payload(payloadForStorage(event.Payload, cfg), schema)
+	}
+	cfg.MaxChars = privacy.RawContent
+	turn := buildTurn(events, cfg)
+	findings := collector.FilterTurn(&turn)
+	if len(turn.LLMCalls) != 1 || len(findings) != 2 {
+		t.Fatalf("expected a turn and model call, got %d model calls and %d finding groups", len(turn.LLMCalls), len(findings))
+	}
+	for index, spanFindings := range findings {
+		hasPrompt := slices.ContainsFunc(spanFindings, func(finding privacy.Finding) bool { return finding.RuleID == "prompt-risk" })
+		hasResponse := slices.ContainsFunc(spanFindings, func(finding privacy.Finding) bool { return finding.RuleID == "response-risk" })
+		if len(spanFindings) != 2 || !hasPrompt || !hasResponse {
+			t.Errorf("span %d lost findings for removed messages: %#v", index, spanFindings)
+		}
+	}
+	if turn.InputMessages != nil || turn.OutputMessages != nil || turn.LLMCalls[0].InputMessages != nil || turn.LLMCalls[0].OutputMessages != nil ||
+		turn.InputPreview != "" || turn.OutputPreview != "" || turn.LLMCalls[0].InputPreview != "" || turn.LLMCalls[0].OutputPreview != "" {
+		t.Fatalf("removed message text remains visible: %#v", turn)
 	}
 }
 

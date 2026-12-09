@@ -437,35 +437,6 @@ func reasonSource(text string, captured any) any {
 	return text
 }
 
-// MessageSource replaces the sole text leaf of a simple message with the
-// prepared value which supplied it, retaining provenance until export.
-func MessageSource(message any, source any) any {
-	prepared, ok := source.(Prepared)
-	if !ok {
-		return message
-	}
-	messages, ok := message.([]any)
-	if !ok || len(messages) != 1 {
-		return message
-	}
-	item, ok := messages[0].(map[string]any)
-	if !ok {
-		return message
-	}
-	parts, ok := item["parts"].([]any)
-	if !ok || len(parts) != 1 {
-		return message
-	}
-	part, ok := parts[0].(map[string]any)
-	if !ok || part["type"] != "text" {
-		return message
-	}
-	item, part = copyFields(item), copyFields(part)
-	part["content"] = prepared
-	item["parts"] = []any{part}
-	return []any{item}
-}
-
 func SourceObserved(value any) bool {
 	if source, ok := value.(Prepared); ok {
 		return source.Observed
