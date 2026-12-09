@@ -328,23 +328,20 @@ Parameters:
 
 | Parameter | Description |
 | --- | --- |
-| `--yes` | Skip the connector confirmation. Machine removal still requires administrator authorization. |
+| `--yes` | Skip confirmation |
 | `--dry-run` | Print the uninstall plan only |
-| `--keep-config` | Keep global and per-Agent connector-managed settings |
+| `--keep-config` | Keep global and per-Agent connector-managed configuration |
 
 Behavior:
 
-- removes the OBS-owned Claude Desktop machine Hook policy and runtime when either is present
+- removes the current connector binary
 - removes per-user built-in adapters, including Pi, and compatible legacy plugin residue where applicable
-- removes connector-managed per-Agent config, Hook logs, and upload state by default, including the current Claude Desktop account's config and Hook log
+- removes connector-managed per-Agent config, Hook logs, and upload state by default
+- keeps Claude Desktop's account config and shared Claude upload state while its machine files are present. Run `remove claude-desktop` before uninstalling to remove the machine files.
 - removes the global connector config by default
-- keeps global and per-Agent config files with `--keep-config`
+- with `--keep-config`, preserves global and per-Agent config while still removing Hooks, logs, and upload state
 - removes the PATH entry previously added by the installer when it can be identified
-- removes the connector binary. On Windows, it schedules removal after the process exits.
-
-Run `uninstall` from the regular connector CLI. When OBS machine files are
-present, the plan shows their paths. The connector removes those files with
-administrator authorization before cleaning up the current account.
+- on Windows, schedules self-delete after the process exits
 
 ## `install`
 

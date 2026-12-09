@@ -20,7 +20,7 @@ obs-agent-connector <command> [arguments]
 | `disable <agent>` | Disable one installed Agent plugin by setting its runtime JSON `enabled` switch to `false`. |
 | `update <agent>` | Update one installed Agent plugin without modifying its current configuration. |
 | `remove <agent>` | Remove one installed Agent plugin. Built-in Agents also remove their connector-managed directory; legacy and external configuration is kept unless `--purge-config` is used. |
-| `uninstall` | Remove the Claude Desktop machine registration, current-user built-in integrations, and the connector binary, config, and managed PATH entry. |
+| `uninstall` | Uninstall all managed built-in adapters and then remove `obs-agent-connector`, its config, and its managed PATH entry. |
 | `version` | Show the current CLI version, check the latest GitHub release, and print or run a matching self-update action when a newer release is available. |
 
 Tables and details fit the current terminal width. Long paths may be abbreviated
@@ -355,21 +355,14 @@ obs-agent-connector uninstall --keep-config
 
 Behavior:
 
-- removes the OBS-owned Claude Desktop machine Hook policy and runtime when either is present
+- removes the current `obs-agent-connector` binary
 - removes current-user registrations for Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy, including compatible legacy plugin residue where applicable
-- removes connector-managed per-user config, Hook logs, and upload state by default, including the current Claude Desktop account's config and Hook log
+- removes connector-managed per-user config, Hook logs, and upload state by default. A remaining Claude Desktop machine registration keeps its per-user config and shared Claude upload state.
+- run `remove claude-desktop` before uninstalling to decommission the machine registration and stop its Hooks
 - removes `~/.obs-agent-connector/config.json` by default
-- keeps connector-managed global and per-Agent config files with `--keep-config`, including the current account's Desktop settings
+- keeps connector-managed global and per-Agent configuration when `--keep-config` is used; Hooks, logs, and upload state are still removed
 - removes the installer-managed PATH export from `~/.zshrc`, `~/.bashrc`, or `~/.profile` when found
 - removes the connector install directory from the Windows user PATH when present
-- removes the current `obs-agent-connector` binary
-
-Run `uninstall` from the regular `obs-agent-connector` CLI. When machine files are
-present, the plan shows both paths and the connector requests administrator
-authorization through `sudo` on macOS and Linux or UAC on Windows. `--yes` skips
-the connector confirmation. If authorization or machine removal fails, the
-connector keeps the current account's files, CLI, and PATH entry for a retry.
-The CLI and PATH entry are also kept if current-account Claude cleanup fails.
 
 
 ### MiMo Code
