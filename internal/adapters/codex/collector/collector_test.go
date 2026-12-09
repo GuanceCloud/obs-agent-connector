@@ -522,6 +522,15 @@ func TestCollectRolloutStitchesSubagentRolloutsIntoSameTrace(t *testing.T) {
 			"type":               "task_complete",
 			"last_agent_message": "child result",
 		}),
+		row("2026-07-24T08:00:05.000Z", "event_msg", map[string]any{
+			"type": "task_started", "turn_id": "turn-child-active",
+		}),
+		row("2026-07-24T08:00:05.100Z", "response_item", map[string]any{
+			"type":    "message",
+			"role":    "assistant",
+			"phase":   "commentary",
+			"content": []any{map[string]any{"type": "output_text", "text": "child still working"}},
+		}),
 	))
 	if err := os.WriteFile(childRollout, childBody, 0o644); err != nil {
 		t.Fatal(err)
@@ -542,6 +551,11 @@ func TestCollectRolloutStitchesSubagentRolloutsIntoSameTrace(t *testing.T) {
 	}
 	if childRoot.ParentID != parentRoot.SpanID {
 		t.Fatalf("expected child parent id %s to equal parent span id %s", childRoot.ParentID, parentRoot.SpanID)
+	}
+	for _, span := range result.Spans {
+		if span.Attributes["run_id"] == "turn-child-active" {
+			t.Fatalf("active child turn emitted a %q span", span.Name)
+		}
 	}
 	if len(result.UploadedTurnStates) != 1 || result.UploadedTurnStates[0].TurnID != "turn-parent" {
 		t.Fatalf("expected only root turn upload state, got %#v", result.UploadedTurnStates)

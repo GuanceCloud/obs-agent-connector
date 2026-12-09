@@ -23,6 +23,8 @@ import (
 
 type Input struct {
 	TranscriptPath string `json:"transcript_path"`
+	EventName      string `json:"hook_event_name"`
+	TurnID         string `json:"turn_id"`
 }
 
 type Summary struct {
@@ -111,7 +113,11 @@ func RunWithOptions(options RunOptions) error {
 	if _, err := WaitForStableTranscript(input.TranscriptPath, 250*time.Millisecond, 2, 2*time.Second); err != nil {
 		return err
 	}
-	collected, err := collector.CollectRollout(input.TranscriptPath, cfg, nil)
+	var collectContext collector.CollectContext
+	if input.EventName == "Stop" {
+		collectContext.StopTurnID = &input.TurnID
+	}
+	collected, err := collector.CollectRollout(input.TranscriptPath, cfg, &collectContext)
 	if err != nil {
 		return err
 	}

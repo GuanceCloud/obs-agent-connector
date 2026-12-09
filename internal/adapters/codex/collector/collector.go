@@ -81,6 +81,7 @@ var (
 type CollectContext struct {
 	TraceID          string
 	ParentSpanID     string
+	StopTurnID       *string
 	SkillMetadata    map[string]skillMetadata
 	SkipUploaded     bool
 	IncludeSubagents bool
@@ -149,7 +150,7 @@ func CollectRollout(rolloutFile string, cfg config.Config, ctx *CollectContext) 
 	if err != nil {
 		return Result{}, err
 	}
-	parsed := parse.ParseSession(lines)
+	parsed := parse.ParseSession(lines, ctx.StopTurnID)
 	result := Result{
 		SessionMeta: parsed.SessionMeta,
 		Turns:       parsed.Turns,
@@ -170,7 +171,7 @@ func CollectRollout(rolloutFile string, cfg config.Config, ctx *CollectContext) 
 
 	if ctx.ParentSpanID != "" {
 		for _, turn := range parsed.Turns {
-			if !isObservableTurn(turn, cfg.MaxChars) {
+			if !isObservableTurn(turn, cfg.MaxChars) || !isTerminalTurn(turn) {
 				continue
 			}
 			if err := populateTurnSkillMetadata(turn, skillCache); err != nil {
