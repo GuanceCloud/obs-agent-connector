@@ -311,8 +311,8 @@ func buildTurnSpans(turn *model.Turn, sessionMeta model.SessionMeta, cfg config.
 			capture := contentCapture{mode: cfg.CaptureContent, policy: cfg.Privacy, maxChars: maxChars}
 			safe, forPreview := *tc, *tc
 			safe.Args, forPreview.Args = capture.pair(privacy.ToolArguments, attrToolCallArguments, tc.Args)
-			safe.Output, forPreview.Output = capture.pair(privacy.ToolResults, attrToolCallResult, tc.Output)
-			errorValue, errorPreview := capture.pair(privacy.ToolResults, attrToolCallResult+".error", tc.Error)
+			safe.Output, forPreview.Output = capture.toolResultPair(attrToolCallResult, tc.Output)
+			errorValue, errorPreview := capture.toolResultPair(attrToolCallResult+".error", tc.Error)
 			safe.Error, forPreview.Error = util.ToText(errorValue), util.ToText(errorPreview)
 			safeCalls = append(safeCalls, &safe)
 			previewCalls = append(previewCalls, &forPreview)
