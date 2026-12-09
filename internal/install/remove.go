@@ -387,7 +387,7 @@ func removeClaude(home string, options RemoveOptions) (RemoveResult, error) {
 	}
 	settings, exists, err := readJSONObjectIfExists(result.HookFile)
 	if err != nil {
-		return result, err
+		return result, fmt.Errorf("read Claude Hook settings %s: %w", result.HookFile, err)
 	}
 	if exists {
 		hooks, _ := settings["hooks"].(map[string]any)
@@ -397,7 +397,7 @@ func removeClaude(home string, options RemoveOptions) (RemoveResult, error) {
 		}
 		for _, event := range []string{"Stop", "SessionEnd"} {
 			groups, _ := hooks[event].([]any)
-			next, changed := removeManagedGroups(groups, managed)
+			next, changed := removeManagedClaudeHandlers(groups, managed)
 			if changed {
 				hooks[event] = next
 				result.HookRemoved = true
@@ -405,7 +405,7 @@ func removeClaude(home string, options RemoveOptions) (RemoveResult, error) {
 		}
 		if result.HookRemoved {
 			if err := writeJSONAtomic(result.HookFile, settings); err != nil {
-				return result, err
+				return result, fmt.Errorf("update Claude Hook settings %s: %w", result.HookFile, err)
 			}
 		}
 	}
@@ -441,6 +441,31 @@ func removeClaude(home string, options RemoveOptions) (RemoveResult, error) {
 		}
 	}
 	return result, nil
+}
+
+func removeManagedClaudeHandlers(groups []any, managed func(any) bool) ([]any, bool) {
+	next := make([]any, 0, len(groups))
+	changed := false
+	for _, rawGroup := range groups {
+		group, _ := rawGroup.(map[string]any)
+		handlers, _ := group["hooks"].([]any)
+		kept := make([]any, 0, len(handlers))
+		for _, handler := range handlers {
+			if !managed(map[string]any{"hooks": []any{handler}}) {
+				kept = append(kept, handler)
+			}
+		}
+		if len(kept) == len(handlers) {
+			next = append(next, rawGroup)
+			continue
+		}
+		changed = true
+		if len(kept) != 0 {
+			group["hooks"] = kept
+			next = append(next, group)
+		}
+	}
+	return next, changed
 }
 
 func removeClaudeConfigKeepingState(path string) error {

@@ -16,35 +16,27 @@ import (
 
 func TestClaudeDesktopTerminalReplayAfterRemovingLegacyHook(t *testing.T) {
 	for _, tc := range []struct {
-		name, goos           string
-		command              []string
-		managed, customState bool
+		name, goos  string
+		customState bool
 	}{
-		{"managed with default state", "windows", []string{"remove", "claude", "--purge-config", "--yes"}, true, false},
-		{"managed with custom state", "linux", []string{"remove", "claude", "--purge-config", "--yes"}, true, true},
-		{"uninstall with managed state", "darwin", []string{"uninstall", "--yes"}, true, true},
-		{"uninstall without a machine registration", "darwin", []string{"uninstall", "--yes"}, false, false},
+		{"managed with default state", "windows", false},
+		{"managed with custom state", "linux", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home, project := t.TempDir(), t.TempDir()
 			setTestHome(t, home)
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("PATH", t.TempDir())
-			t.Setenv("CODEX_HOME", "")
-			t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", filepath.Join(home, "connector.json"))
-			originalExecutable, originalGOOS, originalState, originalRemove := currentExecutable, currentGOOS, managedDesktopState, removeManagedDesktop
+			originalGOOS, originalState, originalRemove := currentGOOS, managedDesktopState, removeManagedDesktop
 			t.Cleanup(func() {
-				currentExecutable, currentGOOS, managedDesktopState, removeManagedDesktop = originalExecutable, originalGOOS, originalState, originalRemove
+				currentGOOS, managedDesktopState, removeManagedDesktop = originalGOOS, originalState, originalRemove
 			})
-			executable := filepath.Join(home, "obs-agent-connector")
-			writeClaudeDesktopFixture(t, executable, "connector")
-			currentExecutable = func() (string, error) { return executable, nil }
 			currentGOOS = tc.goos
 			managedDesktopState = func() (telemetryinstall.ManagedDesktopState, error) {
-				return telemetryinstall.ManagedDesktopState{Policy: tc.managed, Runtime: tc.managed}, nil
+				return telemetryinstall.ManagedDesktopState{Policy: true, Runtime: true}, nil
 			}
 			removeManagedDesktop = func(string) error {
-				t.Fatal("legacy removal or generic uninstall reached the privileged Desktop remover")
+				t.Fatal("legacy removal reached the privileged Desktop remover")
 				return nil
 			}
 			legacySettings := filepath.Join(home, ".claude", "settings.json")
@@ -87,18 +79,10 @@ func TestClaudeDesktopTerminalReplayAfterRemovingLegacyHook(t *testing.T) {
 				t.Fatalf("initial Stop requests = %v, want one of each signal", requests)
 			}
 			output := captureStdout(t, func() {
-				if err := Run(tc.command); err != nil {
+				if err := Run([]string{"remove", "claude", "--purge-config", "--yes"}); err != nil {
 					t.Fatal(err)
 				}
 			})
-			if !tc.managed && tc.command[0] == "uninstall" {
-				for _, path := range []string{stateDir, desktopConfig, managedConfig, executable} {
-					if _, err := os.Stat(path); !os.IsNotExist(err) {
-						t.Fatalf("uninstall left %s: %v", path, err)
-					}
-				}
-				return
-			}
 			if !strings.Contains(output, "Shared Claude upload state") {
 				t.Fatalf("removal plan should describe shared state preservation: %s", output)
 			}
@@ -112,11 +96,9 @@ func TestClaudeDesktopTerminalReplayAfterRemovingLegacyHook(t *testing.T) {
 			if err != nil || exists != tc.customState || (exists && (len(configAfter) != 1 || configAfter["state_dir"] != stateDir)) {
 				t.Fatalf("managed legacy settings were not cleaned: %v, %v, %v", configAfter, exists, err)
 			}
-			if tc.command[0] == "remove" {
-				configAfter, exists, err := telemetryinstall.ReadRuntimeConfig(legacyConfig)
-				if err != nil || exists != tc.customState || (exists && (len(configAfter) != 1 || configAfter["state_dir"] != legacy["state_dir"])) {
-					t.Fatalf("legacy settings were not cleaned: %v, %v, %v", configAfter, exists, err)
-				}
+			configAfter, exists, err = telemetryinstall.ReadRuntimeConfig(legacyConfig)
+			if err != nil || exists != tc.customState || (exists && (len(configAfter) != 1 || configAfter["state_dir"] != legacy["state_dir"])) {
+				t.Fatalf("legacy settings were not cleaned: %v, %v, %v", configAfter, exists, err)
 			}
 			payload["hook_event_name"] = "SessionEnd"
 			resolve.Desktop = true

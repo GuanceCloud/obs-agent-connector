@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os/user"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -20,15 +19,15 @@ func TestManagedDesktopUsesOperatingSystemAccount(t *testing.T) {
 	if got, err := homeForUID(501, 501, lookup); got != home || err != nil {
 		t.Fatalf("managed Hook resolved %q, want the account home: %v", got, err)
 	}
-	if _, err := homeForUID(0, 0, lookup); err == nil {
-		t.Fatal("managed Hook allowed root")
+	if _, err := homeForUID(0, 0, lookup); !errors.Is(err, ErrNotSessionAccount) {
+		t.Fatalf("managed Hook did not reject root as a session account: %v", err)
 	}
-	if _, err := homeForUID(501, 502, lookup); err == nil {
-		t.Fatal("managed Hook allowed a mismatched effective account")
+	if _, err := homeForUID(501, 502, lookup); !errors.Is(err, ErrNotSessionAccount) {
+		t.Fatalf("managed Hook did not reject a mismatched effective account: %v", err)
 	}
 	if got, err := homeForUID(501, 501, func(string) (*user.User, error) {
 		return &user.User{Uid: "501", HomeDir: "relative"}, nil
-	}); got != "" || err == nil {
+	}); got != "" || err == nil || errors.Is(err, ErrNotSessionAccount) {
 		t.Fatalf("managed Hook resolved a relative account home: %q, %v", got, err)
 	}
 }
@@ -82,12 +81,12 @@ func TestManagedDesktopUsesWindowsProfile(t *testing.T) {
 	}
 	for _, sid := range []string{"S-1-5-18", "S-1-5-19", "S-1-5-20"} {
 		account.Uid = sid
-		if got, err := homeForWindowsAccount(lookup); got != "" || err == nil || !strings.Contains(err.Error(), "account using Claude Desktop") {
+		if got, err := homeForWindowsAccount(lookup); got != "" || !errors.Is(err, ErrNotSessionAccount) {
 			t.Errorf("accepted Windows service account %s: %q, %v", sid, got, err)
 		}
 	}
 	account.Uid, account.HomeDir = "S-1-5-21-123-456-789-1001", "relative"
-	if got, err := homeForWindowsAccount(lookup); got != "" || err == nil {
+	if got, err := homeForWindowsAccount(lookup); got != "" || err == nil || errors.Is(err, ErrNotSessionAccount) {
 		t.Fatalf("accepted relative Windows profile: %q, %v", got, err)
 	}
 }

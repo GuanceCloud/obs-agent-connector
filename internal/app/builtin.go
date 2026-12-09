@@ -238,16 +238,11 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 	return nil
 }
 
-func removeBuiltinAdapter(p agent.Definition, options telemetryinstall.RemoveOptions) error {
-	if p.Name == "claude" && claudeDesktopKeepsUploadLedger() {
-		options.KeepClaudeLedger = true
+func removeBuiltinAdapter(p agent.Definition, home string, options telemetryinstall.RemoveOptions) error {
+	if options.KeepClaudeLedger {
 		printSingleDetail("Shared Claude upload state", "Kept for Claude Desktop, including any configured state_dir.")
 	}
-	if p.Name == desktop.Name && claudeDesktopKeepsUploadLedger() {
-		printSingleDetail("Registration", "For machine Hook removal, run remove claude-desktop.")
-		return nil
-	}
-	result, err := telemetryinstall.RemoveAdapter(p.Name, "", options)
+	result, err := telemetryinstall.RemoveAdapter(p.Name, home, options)
 	if err != nil {
 		return err
 	}

@@ -1,10 +1,18 @@
 package app
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
+	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
 func TestRemovePathLineFromContent(t *testing.T) {
@@ -33,9 +41,8 @@ func TestRemovePathEntry(t *testing.T) {
 
 func TestUninstallDryRun(t *testing.T) {
 	home := t.TempDir()
-	setTestHome(t, home)
-
 	executablePath := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+	isolateUninstall(t, home, executablePath)
 	if err := os.MkdirAll(filepath.Dir(executablePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -57,18 +64,6 @@ func TestUninstallDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	previousExecutable := currentExecutable
-	previousEvalSymlinks := currentEvalSymlinks
-	previousGOOS := currentGOOS
-	currentExecutable = func() (string, error) { return executablePath, nil }
-	currentEvalSymlinks = func(path string) (string, error) { return path, nil }
-	currentGOOS = "linux"
-	t.Cleanup(func() {
-		currentExecutable = previousExecutable
-		currentEvalSymlinks = previousEvalSymlinks
-		currentGOOS = previousGOOS
-	})
-
 	output := captureStdout(t, func() {
 		if err := uninstallConnector([]string{"--dry-run"}); err != nil {
 			t.Fatal(err)
@@ -78,7 +73,7 @@ func TestUninstallDryRun(t *testing.T) {
 	for _, expected := range []string{
 		"Uninstall plan:",
 		"Binary         : " + executablePath,
-		"Built-in Agents: remove claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy; remove managed config, logs, and state",
+		"Built-in Agents: Clean up current-user integrations for claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. Remove managed config, logs, and state.",
 		"Config         : remove " + configPath,
 		"Shell PATH     : remove managed entry from " + zshrcPath,
 	} {
@@ -91,12 +86,82 @@ func TestUninstallDryRun(t *testing.T) {
 	}
 }
 
+func TestUninstallRejectsClaudeDesktopMachineRuntime(t *testing.T) {
+	for _, name := range []string{"direct", "symlink"} {
+		t.Run(name, func(t *testing.T) {
+			home, machine := t.TempDir(), t.TempDir()
+			runtimePath := filepath.Join(machine, desktop.ManagedRuntime)
+			policy := filepath.Join(machine, "managed-settings.d", desktop.ManagedDropIn)
+			config := filepath.Join(home, ".obs-agent-connector", "config.json")
+			profile := filepath.Join(home, ".zshrc")
+			fixtures := map[string]string{
+				runtimePath: "machine runtime",
+				policy:      "machine Hook policy",
+				config:      "{}",
+				profile:     "export PATH=\"" + machine + ":$PATH\"\n",
+			}
+			for path, body := range fixtures {
+				writeClaudeDesktopFixture(t, path, body)
+			}
+			executable := runtimePath
+			if name == "symlink" {
+				executable = filepath.Join(home, "obs-agent-connector")
+				if err := os.Symlink(runtimePath, executable); err != nil {
+					if runtime.GOOS == "windows" {
+						t.Skipf("symlink creation is unavailable: %v", err)
+					}
+					t.Fatal(err)
+				}
+			}
+			isolateUninstall(t, home, executable)
+			currentEvalSymlinks = filepath.EvalSymlinks
+			managedDesktopPaths = func() (desktop.MachinePaths, error) {
+				return desktop.MachinePaths{RuntimePath: runtimePath, PolicyPath: policy}, nil
+			}
+
+			err := Run([]string{"uninstall", "--yes"})
+			if err == nil || !strings.Contains(err.Error(), "run obs-agent-connector uninstall from the regular connector CLI") {
+				t.Fatalf("expected instructions for uninstalling the machine runtime, got %v", err)
+			}
+			for path, want := range fixtures {
+				if body, err := os.ReadFile(path); err != nil || string(body) != want {
+					t.Fatalf("uninstall changed %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUninstallGlobalConfigFailureKeepsCLIAndPath(t *testing.T) {
+	home := t.TempDir()
+	executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+	isolateUninstall(t, home, executable)
+	profile := filepath.Join(home, ".zshrc")
+	pathLine := "export PATH=\"" + filepath.Dir(executable) + ":$PATH\"\n"
+	config := filepath.Join(home, ".obs-agent-connector", "config.json")
+	writeClaudeDesktopFixture(t, executable, "connector")
+	writeClaudeDesktopFixture(t, profile, pathLine)
+	writeClaudeDesktopFixture(t, filepath.Join(config, "blocker"), "unrelated file")
+
+	err := Run([]string{"uninstall", "--yes"})
+	if err == nil || !strings.Contains(err.Error(), config) {
+		t.Fatalf("expected an error removing the global configuration at %s, got %v", config, err)
+	}
+	if body, err := os.ReadFile(executable); err != nil || string(body) != "connector" {
+		t.Fatalf("uninstall removed or changed the CLI: %v", err)
+	}
+	if body, err := os.ReadFile(profile); err != nil || string(body) != pathLine {
+		t.Fatalf("uninstall removed the PATH entry before cleanup could be retried: %v", err)
+	}
+}
+
 func TestUninstallRemovesAllBuiltInAdaptersAndManagedFiles(t *testing.T) {
 	home := t.TempDir()
-	setTestHome(t, home)
-	t.Setenv("PATH", t.TempDir())
-
 	executablePath := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+	isolateUninstall(t, home, executablePath)
+	managedDesktopHome = func() (string, error) {
+		return "", desktop.ErrNotSessionAccount
+	}
 	if err := os.MkdirAll(filepath.Dir(executablePath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +176,7 @@ func TestUninstallRemovesAllBuiltInAdaptersAndManagedFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configRoot, "config.json"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, adapter := range []string{"claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro"} {
+	for _, adapter := range []string{"claude", desktop.Name, "codebuddy", "codex", "cursor", "dcode", "grok", "kiro"} {
 		dir := filepath.Join(configRoot, adapter)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -142,18 +207,6 @@ func TestUninstallRemovesAllBuiltInAdaptersAndManagedFiles(t *testing.T) {
 		}
 	}
 
-	previousExecutable := currentExecutable
-	previousEvalSymlinks := currentEvalSymlinks
-	previousGOOS := currentGOOS
-	currentExecutable = func() (string, error) { return executablePath, nil }
-	currentEvalSymlinks = func(path string) (string, error) { return path, nil }
-	currentGOOS = "linux"
-	t.Cleanup(func() {
-		currentExecutable = previousExecutable
-		currentEvalSymlinks = previousEvalSymlinks
-		currentGOOS = previousGOOS
-	})
-
 	if err := uninstallConnector([]string{"--yes"}); err != nil {
 		t.Fatal(err)
 	}
@@ -179,10 +232,11 @@ func TestUninstallRemovesAllBuiltInAdaptersAndManagedFiles(t *testing.T) {
 
 func TestUninstallKeepConfigPreservesManagedConfigAndRemovesHookLog(t *testing.T) {
 	home := t.TempDir()
-	setTestHome(t, home)
-	t.Setenv("PATH", t.TempDir())
-
 	executablePath := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+	isolateUninstall(t, home, executablePath)
+	managedDesktopPaths = func() (desktop.MachinePaths, error) {
+		return desktop.MachinePaths{}, errors.New("machine directory lookup unavailable")
+	}
 	managedDir := filepath.Join(home, ".obs-agent-connector", "codex")
 	globalConfigPath := filepath.Join(home, ".obs-agent-connector", "config.json")
 	managedConfigPath := filepath.Join(managedDir, "gtrace.json")
@@ -196,17 +250,9 @@ func TestUninstallKeepConfigPreservesManagedConfigAndRemovesHookLog(t *testing.T
 		}
 	}
 
-	previousExecutable := currentExecutable
-	previousEvalSymlinks := currentEvalSymlinks
-	previousGOOS := currentGOOS
-	currentExecutable = func() (string, error) { return executablePath, nil }
-	currentEvalSymlinks = func(path string) (string, error) { return path, nil }
-	currentGOOS = "linux"
-	t.Cleanup(func() {
-		currentExecutable = previousExecutable
-		currentEvalSymlinks = previousEvalSymlinks
-		currentGOOS = previousGOOS
-	})
+	desktopConfig := agentfiles.ConfigPath(home, desktop.Name)
+	const desktopConfigBody = `{"enabled":true,"endpoint":"https://example.invalid"}`
+	writeClaudeDesktopFixture(t, desktopConfig, desktopConfigBody)
 
 	if err := uninstallConnector([]string{"--yes", "--keep-config"}); err != nil {
 		t.Fatal(err)
@@ -218,5 +264,464 @@ func TestUninstallKeepConfigPreservesManagedConfigAndRemovesHookLog(t *testing.T
 	}
 	if _, err := os.Stat(managedLogPath); !os.IsNotExist(err) {
 		t.Fatalf("managed Hook log remains: %v", err)
+	}
+	if body, err := os.ReadFile(desktopConfig); err != nil || string(body) != desktopConfigBody {
+		t.Fatalf("uninstall changed Desktop config with no machine files: %v", err)
+	}
+}
+
+func TestUninstallClaudeDesktopWithMachineHooks(t *testing.T) {
+	const desktopConfigBody = `{ "enabled": true, "endpoint": "https://example.invalid", "headers": {"X-Token": "test-token"}, "captureContent": "none" }`
+	for _, tc := range []struct {
+		name           string
+		missingPolicy  bool
+		missingRuntime bool
+		missingConfig  bool
+		keepConfig     bool
+		dryRun         bool
+		decline        bool
+	}{
+		{name: "remove both machine and account files"},
+		{name: "keep config bytes", keepConfig: true},
+		{name: "runtime only and no account config", missingPolicy: true, missingConfig: true, keepConfig: true},
+		{name: "policy only", missingRuntime: true},
+		{name: "preview", keepConfig: true, dryRun: true},
+		{name: "decline at confirmation", decline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, accountHome := t.TempDir(), t.TempDir()
+			executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+			isolateUninstall(t, home, executable)
+			paths := stubUninstallMachine(t, !tc.missingPolicy, !tc.missingRuntime)
+			fixtureState := managedDesktopState
+			managedDesktopState = func() (telemetryinstall.ManagedDesktopState, error) {
+				state, err := fixtureState()
+				state.Blocked = errors.New("another machine policy disables Hooks")
+				return state, err
+			}
+			homeLookups := 0
+			managedDesktopHome = func() (string, error) {
+				homeLookups++
+				return accountHome, nil
+			}
+
+			config := agentfiles.ConfigPath(accountHome, desktop.Name)
+			desktopLog := agentfiles.HookLogPath(accountHome, desktop.Name)
+			claudeLog := agentfiles.HookLogPath(home, "claude")
+			claudeSettings := filepath.Join(home, ".claude", "settings.json")
+			const settings = `{"model":"test-model","hooks":{
+				"Stop":[{"hooks":[{"type":"command","command":"/tmp/obs-agent-connector hook claude"},{"type":"command","command":"echo user-stop"}]}],
+				"SessionEnd":[{"hooks":[{"type":"command","command":"obs-agent-connector","args":["hook","claude"]},{"type":"command","command":"echo user-end"}]}],
+				"PreToolUse":[{"hooks":[{"type":"command","command":"echo user-tool"}]}]
+			}}`
+			legacyConfig := filepath.Join(home, ".claude", "gtrace.json")
+			const legacyConfigBody = `{"enabled":true,"endpoint":"https://legacy.invalid"}`
+			claudeConfig := agentfiles.ConfigPath(home, "claude")
+			ledger := filepath.Join(home, ".claude", "state", "gtrace-agent", "checkpoint")
+			globalConfig := filepath.Join(home, ".obs-agent-connector", "config.json")
+			profile := filepath.Join(home, ".zshrc")
+			pathLine := "export PATH=\"" + filepath.Dir(executable) + ":$PATH\"\n"
+			const claudeConfigBody = `{ "endpoint": "https://cli.invalid" }`
+			preservedFiles := map[string]string{
+				agentfiles.ConfigPath(home, desktop.Name):        desktopConfigBody,
+				agentfiles.ConfigPath(t.TempDir(), desktop.Name): desktopConfigBody,
+				legacyConfig: legacyConfigBody,
+				filepath.Join(paths.Directory, "managed-settings.json"):         `{"disableAllHooks":true}`,
+				filepath.Join(filepath.Dir(paths.PolicyPath), "60-custom.json"): `{"custom":true}`,
+			}
+			userFiles := map[string]string{
+				executable:     "connector",
+				desktopLog:     "Desktop Hook log",
+				claudeLog:      "Claude Hook log",
+				claudeSettings: settings,
+				claudeConfig:   claudeConfigBody,
+				globalConfig:   "{}",
+				ledger:         "completed turn",
+				profile:        pathLine,
+			}
+			if !tc.missingConfig {
+				userFiles[config] = desktopConfigBody
+			}
+			for path, body := range preservedFiles {
+				writeClaudeDesktopFixture(t, path, body)
+			}
+			for path, body := range userFiles {
+				writeClaudeDesktopFixture(t, path, body)
+			}
+			removals := 0
+			removeManagedDesktop = func(string) error {
+				removals++
+				if homeLookups != 1 {
+					t.Fatalf("expected one account lookup before authorization, got %d", homeLookups)
+				}
+				assertUninstallFiles(t, userFiles)
+				return removeUninstallMachineFixture(paths)
+			}
+
+			args := []string{"uninstall"}
+			confirmation := stubUninstallConfirmation(t, strings.NewReader("no\n"))
+			if !tc.decline {
+				args = append(args, "--yes")
+			}
+			if tc.keepConfig {
+				args = append(args, "--keep-config")
+			}
+			if tc.dryRun {
+				args = append(args, "--dry-run")
+			}
+			output := captureStdout(t, func() {
+				if err := Run(args); err != nil {
+					t.Fatal(err)
+				}
+			})
+			for _, want := range []string{paths.PolicyPath, paths.RuntimePath, "administrator authorization required"} {
+				if !strings.Contains(output, want) {
+					t.Fatalf("uninstall omitted %q from the machine removal plan: %s", want, output)
+				}
+			}
+			wantPrompts := 0
+			if tc.decline {
+				wantPrompts = 1
+			}
+			if prompts := strings.Count(confirmation.String(), "Continue uninstall?"); prompts != wantPrompts {
+				t.Fatalf("got %d connector confirmations, want %d", prompts, wantPrompts)
+			}
+			assertUninstallFiles(t, preservedFiles)
+			if tc.dryRun || tc.decline {
+				if removals != 0 || homeLookups != 0 {
+					t.Fatalf("preview or decline made %d removal calls and %d account lookups", removals, homeLookups)
+				}
+				assertUninstallFiles(t, userFiles)
+				state, err := fixtureState()
+				if err != nil || !state.Policy || !state.Runtime {
+					t.Fatalf("preview or decline removed machine files: %+v, %v", state, err)
+				}
+				return
+			}
+			if removals != 1 || homeLookups != 1 {
+				t.Fatalf("expected one removal and one account lookup, got %d and %d", removals, homeLookups)
+			}
+			removed := []string{paths.PolicyPath, paths.RuntimePath, desktopLog, claudeLog, executable, ledger}
+			if tc.keepConfig {
+				assertUninstallFiles(t, map[string]string{globalConfig: "{}", claudeConfig: claudeConfigBody})
+			} else {
+				removed = append(removed, globalConfig, claudeConfig)
+			}
+			if tc.keepConfig && !tc.missingConfig {
+				assertUninstallFiles(t, map[string]string{config: desktopConfigBody})
+			} else {
+				removed = append(removed, config)
+			}
+			for _, path := range removed {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("uninstall left %s: %v", path, err)
+				}
+			}
+			if body, err := os.ReadFile(profile); err != nil || string(body) != "" {
+				t.Fatalf("uninstall left the installer PATH entry: %v", err)
+			}
+			if body, err := os.ReadFile(claudeSettings); err != nil || strings.Contains(string(body), "obs-agent-connector") ||
+				!strings.Contains(string(body), "echo user-stop") || !strings.Contains(string(body), "echo user-end") ||
+				!strings.Contains(string(body), "echo user-tool") || !strings.Contains(string(body), "test-model") {
+				t.Fatalf("uninstall did not preserve the unrelated Claude settings and Hooks: %s, %v", body, err)
+			}
+		})
+	}
+}
+
+func TestUninstallClaudeCleanupFailureLeavesCLIForRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		adapter      string
+		relativePath string
+		body         string
+		directory    bool
+	}{
+		{"Claude Hook settings", "claude", ".claude/settings.json", "{", false},
+		{"Desktop Hook log", desktop.Name, ".obs-agent-connector/claude-desktop/gtrace-hooks.json", "log", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+			isolateUninstall(t, home, executable)
+			paths := stubUninstallMachine(t, true, true)
+			removals := 0
+			removeManagedDesktop = func(string) error {
+				removals++
+				return removeUninstallMachineFixture(paths)
+			}
+			profile := filepath.Join(home, ".zshrc")
+			pathLine := "export PATH=\"" + filepath.Dir(executable) + ":$PATH\"\n"
+			cleanupPath := filepath.Join(home, filepath.FromSlash(tc.relativePath))
+			blocker := cleanupPath
+			if tc.directory {
+				blocker = filepath.Join(cleanupPath, "blocker")
+			}
+			writeClaudeDesktopFixture(t, profile, pathLine)
+			writeClaudeDesktopFixture(t, executable, "connector")
+			writeClaudeDesktopFixture(t, blocker, tc.body)
+			args := []string{"uninstall", "--yes"}
+
+			err := Run(args)
+			if err == nil || !strings.Contains(err.Error(), "remove built-in "+tc.adapter) || !strings.Contains(err.Error(), cleanupPath) {
+				t.Fatalf("expected an actionable %s cleanup error, got %v", tc.adapter, err)
+			}
+			if _, err := os.Stat(executable); err != nil {
+				t.Fatalf("uninstall removed CLI before cleanup could be retried: %v", err)
+			}
+			if body, err := os.ReadFile(profile); err != nil || string(body) != pathLine {
+				t.Fatalf("uninstall changed PATH before cleanup could be retried: %v", err)
+			}
+			if err := os.Remove(blocker); err != nil {
+				t.Fatal(err)
+			}
+			if err := Run(args); err != nil {
+				t.Fatalf("uninstall did not recover after removing the blocker: %v", err)
+			}
+			if _, err := os.Stat(executable); !os.IsNotExist(err) {
+				t.Fatalf("successful retry left the CLI: %v", err)
+			}
+			if removals != 1 {
+				t.Fatalf("user cleanup retry called the machine remover again, total calls %d", removals)
+			}
+		})
+	}
+}
+
+func TestUninstallDesktopAccountLookupFailureLeavesCLIForRetry(t *testing.T) {
+	home, accountHome := t.TempDir(), t.TempDir()
+	executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+	isolateUninstall(t, home, executable)
+	paths := stubUninstallMachine(t, true, true)
+	lookupErr := errors.New("system account lookup unavailable")
+	managedDesktopHome = func() (string, error) { return "", lookupErr }
+	profile := filepath.Join(home, ".zshrc")
+	pathLine := "export PATH=\"" + filepath.Dir(executable) + ":$PATH\"\n"
+	config := agentfiles.ConfigPath(accountHome, desktop.Name)
+	environmentConfig := agentfiles.ConfigPath(home, desktop.Name)
+	const configBody = `{"enabled":true,"endpoint":"https://example.invalid"}`
+
+	fixtures := map[string]string{
+		executable:        "connector",
+		profile:           pathLine,
+		config:            configBody,
+		environmentConfig: configBody,
+		paths.PolicyPath:  "OBS policy",
+		paths.RuntimePath: "OBS runtime",
+	}
+	for path, body := range fixtures {
+		writeClaudeDesktopFixture(t, path, body)
+	}
+
+	args := []string{"uninstall", "--yes", "--keep-config"}
+	if err := Run(args); !errors.Is(err, lookupErr) {
+		t.Fatalf("uninstall did not report the account lookup failure: %v", err)
+	}
+	assertUninstallFiles(t, fixtures)
+
+	managedDesktopHome = func() (string, error) { return accountHome, nil }
+	removeManagedDesktop = func(string) error { return removeUninstallMachineFixture(paths) }
+	if err := Run(args); err != nil {
+		t.Fatalf("uninstall failed after the account lookup recovered: %v", err)
+	}
+	assertUninstallFiles(t, map[string]string{config: configBody, environmentConfig: configBody})
+	for _, path := range []string{executable, paths.PolicyPath, paths.RuntimePath} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("successful retry left %s: %v", path, err)
+		}
+	}
+	if body, err := os.ReadFile(profile); err != nil || strings.Contains(string(body), strings.TrimSpace(pathLine)) {
+		t.Fatalf("successful retry left the installer PATH entry: %v", err)
+	}
+}
+
+func TestUninstallDesktopMachineFailureKeepsUserFilesForRetry(t *testing.T) {
+	for _, tc := range []struct{ name, want string }{
+		{"inspection error", "inspect Claude Desktop machine files"},
+		{"authorization declined", "remove Claude Desktop machine files"},
+		{"runtime remains", "machine files remain"},
+		{"verification error", "verify Claude Desktop machine file removal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+			isolateUninstall(t, home, executable)
+			paths := stubUninstallMachine(t, true, true)
+			fixtureState := managedDesktopState
+			stateError := func() (telemetryinstall.ManagedDesktopState, error) {
+				return telemetryinstall.ManagedDesktopState{}, errors.New("machine inspection unavailable")
+			}
+			if tc.name == "inspection error" {
+				managedDesktopState = stateError
+			}
+			removeManagedDesktop = func(string) error {
+				switch tc.name {
+				case "authorization declined":
+					return errors.New("administrator authorization canceled")
+				case "runtime remains":
+					return os.Remove(paths.PolicyPath)
+				case "verification error":
+					managedDesktopState = stateError
+					return removeUninstallMachineFixture(paths)
+				default:
+					t.Fatal("uninstall attempted removal despite the inspection failure")
+					return nil
+				}
+			}
+			config := agentfiles.ConfigPath(home, desktop.Name)
+			userFiles := map[string]string{
+				executable: "connector",
+				config:     `{"enabled":true}`,
+				agentfiles.HookLogPath(home, desktop.Name):                 "Desktop Hook log",
+				filepath.Join(home, ".zshrc"):                              "export PATH=\"" + filepath.Dir(executable) + ":$PATH\"\n",
+				filepath.Join(home, ".obs-agent-connector", "config.json"): "{}",
+			}
+			for path, body := range userFiles {
+				writeClaudeDesktopFixture(t, path, body)
+			}
+			args := []string{"uninstall", "--yes"}
+			if err := Run(args); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected machine failure containing %q, got %v", tc.want, err)
+			}
+			assertUninstallFiles(t, userFiles)
+			if tc.name == "authorization declined" {
+				assertUninstallFiles(t, map[string]string{paths.PolicyPath: "OBS policy", paths.RuntimePath: "OBS runtime"})
+			}
+			managedDesktopState = fixtureState
+			removeManagedDesktop = func(string) error { return removeUninstallMachineFixture(paths) }
+			if err := Run(args); err != nil {
+				t.Fatalf("uninstall failed after the machine blocker was cleared: %v", err)
+			}
+			for _, path := range []string{executable, config, paths.PolicyPath, paths.RuntimePath} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("successful retry left %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
+func TestUninstallRefreshesDesktopMachinePlanAfterConfirmation(t *testing.T) {
+	home := t.TempDir()
+	executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+	isolateUninstall(t, home, executable)
+	paths := stubUninstallMachine(t, false, false)
+	writeClaudeDesktopFixture(t, executable, "connector")
+	prompt := stubUninstallConfirmation(t, uninstallConfirmationReader(func(p []byte) (int, error) {
+		writeClaudeDesktopFixture(t, paths.PolicyPath, "OBS policy")
+		writeClaudeDesktopFixture(t, paths.RuntimePath, "OBS runtime")
+		return copy(p, "yes\n"), io.EOF
+	}))
+	removeManagedDesktop = func(string) error { return removeUninstallMachineFixture(paths) }
+	output := captureStdout(t, func() {
+		if err := Run([]string{"uninstall"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Count(prompt.String(), "Continue uninstall?") != 1 {
+		t.Fatalf("expected one connector confirmation, got %s", prompt)
+	}
+	for _, want := range []string{paths.PolicyPath, paths.RuntimePath, "administrator authorization required"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("updated uninstall plan omitted %q: %s", want, output)
+		}
+	}
+	for _, path := range []string{paths.PolicyPath, paths.RuntimePath, executable} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("uninstall left %s: %v", path, err)
+		}
+	}
+}
+
+func stubUninstallMachine(t *testing.T, policy, runtime bool) desktop.MachinePaths {
+	t.Helper()
+	root := t.TempDir()
+	paths := desktop.MachinePaths{
+		Directory:   root,
+		PolicyPath:  filepath.Join(root, "managed-settings.d", desktop.ManagedDropIn),
+		RuntimePath: filepath.Join(root, desktop.ManagedRuntime),
+	}
+	if policy {
+		writeClaudeDesktopFixture(t, paths.PolicyPath, "OBS policy")
+	}
+	if runtime {
+		writeClaudeDesktopFixture(t, paths.RuntimePath, "OBS runtime")
+	}
+	managedDesktopPaths = func() (desktop.MachinePaths, error) { return paths, nil }
+	managedDesktopState = func() (telemetryinstall.ManagedDesktopState, error) {
+		_, policyErr := os.Stat(paths.PolicyPath)
+		_, runtimeErr := os.Stat(paths.RuntimePath)
+		state := telemetryinstall.ManagedDesktopState{Policy: policyErr == nil, Runtime: runtimeErr == nil}
+		if os.IsNotExist(policyErr) {
+			policyErr = nil
+		}
+		if os.IsNotExist(runtimeErr) {
+			runtimeErr = nil
+		}
+		return state, errors.Join(policyErr, runtimeErr)
+	}
+	return paths
+}
+
+func removeUninstallMachineFixture(paths desktop.MachinePaths) error {
+	return errors.Join(removeFileIfExists(paths.PolicyPath), removeFileIfExists(paths.RuntimePath))
+}
+
+type uninstallConfirmationReader func([]byte) (int, error)
+
+func (r uninstallConfirmationReader) Read(p []byte) (int, error) { return r(p) }
+
+func stubUninstallConfirmation(t *testing.T, input io.Reader) *bytes.Buffer {
+	t.Helper()
+	originalInput, originalOutput := confirmInput, confirmOutput
+	t.Cleanup(func() { confirmInput, confirmOutput = originalInput, originalOutput })
+	var output bytes.Buffer
+	confirmInput, confirmOutput = input, &output
+	return &output
+}
+
+func assertUninstallFiles(t *testing.T, files map[string]string) {
+	t.Helper()
+	for path, want := range files {
+		if body, err := os.ReadFile(path); err != nil || string(body) != want {
+			t.Fatalf("uninstall changed %s: %v", path, err)
+		}
+	}
+}
+
+func isolateUninstall(t *testing.T, home, executable string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+	for _, env := range []string{"OBS_AGENT_CONNECTOR_CONFIG", "CODEX_HOME", "PI_CODING_AGENT_DIR", "WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"} {
+		t.Setenv(env, "")
+	}
+	// An explicit fixture takes precedence over the Codex Desktop bundle.
+	codex := filepath.Join(t.TempDir(), "codex-stub.exe")
+	if err := os.WriteFile(codex, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_BINARY", codex)
+
+	originalExecutable, originalEvalSymlinks, originalOS := currentExecutable, currentEvalSymlinks, currentGOOS
+	originalHome, originalState, originalPaths, originalRemove := managedDesktopHome, managedDesktopState, managedDesktopPaths, removeManagedDesktop
+	t.Cleanup(func() {
+		currentExecutable, currentEvalSymlinks, currentGOOS = originalExecutable, originalEvalSymlinks, originalOS
+		managedDesktopHome, managedDesktopState, managedDesktopPaths, removeManagedDesktop = originalHome, originalState, originalPaths, originalRemove
+	})
+	currentExecutable = func() (string, error) { return executable, nil }
+	currentEvalSymlinks = func(path string) (string, error) { return path, nil }
+	currentGOOS = "linux"
+	managedDesktopHome = func() (string, error) { return home, nil }
+	managedDesktopState = func() (telemetryinstall.ManagedDesktopState, error) {
+		return telemetryinstall.ManagedDesktopState{}, nil
+	}
+	managedDesktopPaths = func() (desktop.MachinePaths, error) {
+		return desktop.MachinePaths{RuntimePath: filepath.Join(home, "mock-machine", desktop.ManagedRuntime)}, nil
+	}
+	removeManagedDesktop = func(string) error {
+		t.Fatal("uninstall attempted privileged Desktop removal")
+		return nil
 	}
 }

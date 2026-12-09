@@ -1,13 +1,14 @@
 package app
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
@@ -18,7 +19,7 @@ var currentEvalSymlinks = filepath.EvalSymlinks
 func uninstallConnector(args []string) error {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	yes := fs.Bool("yes", false, "Skip confirmation")
+	yes := fs.Bool("yes", false, "Skip connector confirmation")
 	dryRun := fs.Bool("dry-run", false, "Print what would be removed")
 	keepConfig := fs.Bool("keep-config", false, "Keep connector config files")
 	if err := fs.Parse(args); err != nil {
@@ -28,15 +29,18 @@ func uninstallConnector(args []string) error {
 		return fmt.Errorf("unrecognized uninstall arguments: %s", strings.Join(fs.Args(), " "))
 	}
 
-	executablePath, err := currentExecutable()
+	desktopPaths, desktopPathsErr := managedDesktopPaths()
+	executablePath, err := uninstallExecutablePath(desktopPaths.RuntimePath)
 	if err != nil {
-		return fmt.Errorf("resolve current executable: %w", err)
-	}
-	if resolved, err := currentEvalSymlinks(executablePath); err == nil {
-		executablePath = resolved
+		return err
 	}
 
 	configPath, err := connectorConfigPath()
+	if err != nil {
+		return err
+	}
+
+	removeDesktopMachine, err := uninstallDesktopMachineFilesPresent(desktopPathsErr)
 	if err != nil {
 		return err
 	}
@@ -46,16 +50,15 @@ func uninstallConnector(args []string) error {
 	unixPathFiles := pathCleanupCandidates(pathLine)
 
 	fmt.Println("Uninstall plan:")
-	rows := make([][2]string, 0, 4+len(unixPathFiles))
+	rows := make([][2]string, 0, 7+len(unixPathFiles))
 	rows = append(rows, [2]string{"Binary", executablePath})
-	managedFilesMode := "remove managed config, logs, and state"
+	managedFilesMode := "Remove managed config, logs, and state."
 	if *keepConfig {
-		managedFilesMode = "keep managed config; remove Hooks, logs, and state"
+		managedFilesMode = "Keep managed config and remove Hooks, logs, and state."
 	}
-	rows = append(rows, [2]string{"Built-in Agents", "remove claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy; " + managedFilesMode})
-	if claudeDesktopKeepsUploadLedger() {
-		rows = append(rows, [2]string{"Claude Desktop managed Hooks", "Machine Hooks can keep collecting. Run remove claude-desktop before uninstall to remove them."})
-		rows = append(rows, [2]string{"Shared Claude upload state", "keep the ledger, state_dir, and shared Desktop user config"})
+	rows = append(rows, [2]string{"Built-in Agents", "Clean up current-user integrations for claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. " + managedFilesMode})
+	if removeDesktopMachine {
+		rows = append(rows, managedDesktopPlan(desktopPaths)...)
 	}
 	if *keepConfig {
 		rows = append(rows, [2]string{"Config", "keep " + configPath})
@@ -88,17 +91,52 @@ func uninstallConnector(args []string) error {
 			printSingleDetail("Result", "canceled")
 			return nil
 		}
+		present, err := uninstallDesktopMachineFilesPresent(desktopPathsErr)
+		if err != nil {
+			return err
+		}
+		if present && !removeDesktopMachine {
+			printDetails(managedDesktopPlan(desktopPaths))
+		}
+		removeDesktopMachine = present
 	}
-	for _, adapter := range []string{"claude-desktop", "claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
+
+	desktopHome, err := uninstallDesktopHome(removeDesktopMachine)
+	if err != nil {
+		return err
+	}
+	if removeDesktopMachine {
+		if err := uninstallDesktopMachineFiles(); err != nil {
+			return err
+		}
+	}
+
+	for _, adapter := range []string{desktop.Name, "claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
 		selected := agent.ResolveForRemove([]agent.Definition{agent.Get(adapter)})
 		if len(selected) == 0 {
 			continue
 		}
-		if err := removeBuiltinAdapter(selected[0], telemetryinstall.RemoveOptions{
+		home := ""
+		if adapter == desktop.Name {
+			home = desktopHome
+		}
+		if err := removeBuiltinAdapter(selected[0], home, telemetryinstall.RemoveOptions{
 			PurgeState:   true,
 			PurgeManaged: !*keepConfig,
 		}); err != nil {
+			if adapter == "claude" || adapter == desktop.Name {
+				return fmt.Errorf("remove built-in %s: %w", adapter, err)
+			}
 			printSingleDetail("Warning", fmt.Sprintf("failed to remove built-in %s; continuing uninstall: %v", adapter, err))
+		}
+	}
+
+	if !*keepConfig {
+		if err := removeFileIfExists(configPath); err != nil {
+			return err
+		}
+		if err := removeDirIfEmpty(filepath.Dir(configPath)); err != nil {
+			return err
 		}
 	}
 
@@ -111,15 +149,6 @@ func uninstallConnector(args []string) error {
 			if err := removePathLineFromFile(path, pathLine); err != nil {
 				return err
 			}
-		}
-	}
-
-	if !*keepConfig {
-		if err := removeFileIfExists(configPath); err != nil {
-			return err
-		}
-		if err := removeDirIfEmpty(filepath.Dir(configPath)); err != nil {
-			return err
 		}
 	}
 
@@ -136,6 +165,83 @@ func uninstallConnector(args []string) error {
 		return err
 	}
 	printSingleDetail("Result", "uninstalled")
+	return nil
+}
+
+func uninstallExecutablePath(machineRuntime string) (string, error) {
+	path, err := currentExecutable()
+	if err != nil {
+		return "", fmt.Errorf("resolve current executable: %w", err)
+	}
+	resolvedPath := path
+	if resolved, err := currentEvalSymlinks(path); err == nil {
+		resolvedPath = resolved
+	}
+	if isManagedDesktopExecutable(path, resolvedPath, machineRuntime) {
+		return "", errors.New("run obs-agent-connector uninstall from the regular connector CLI to remove the Claude Desktop machine registration and connector")
+	}
+	return resolvedPath, nil
+}
+
+func isManagedDesktopExecutable(path, resolvedPath, machineRuntime string) bool {
+	if machineRuntime == "" {
+		return false
+	}
+	runtimePath := filepath.Clean(machineRuntime)
+	if runtimePath == filepath.Clean(path) || runtimePath == filepath.Clean(resolvedPath) {
+		return true
+	}
+	runtimeInfo, err := os.Stat(runtimePath)
+	if err != nil {
+		return false
+	}
+	executableInfo, err := os.Stat(resolvedPath)
+	return err == nil && os.SameFile(runtimeInfo, executableInfo)
+}
+
+func uninstallDesktopHome(machineFilesPresent bool) (string, error) {
+	if !desktop.SupportsManagedOS(currentGOOS) {
+		return "", nil
+	}
+	home, err := managedDesktopHome()
+	if err == nil {
+		return home, nil
+	}
+	if machineFilesPresent && !errors.Is(err, desktop.ErrNotSessionAccount) {
+		return "", fmt.Errorf("resolve Claude Desktop account home: %w", err)
+	}
+	return "", nil
+}
+
+func uninstallDesktopMachineFilesPresent(pathsErr error) (bool, error) {
+	if !desktop.SupportsManagedOS(currentGOOS) {
+		return false, nil
+	}
+	state, err := managedDesktopState()
+	if err != nil {
+		return false, fmt.Errorf("inspect Claude Desktop machine files for uninstall: %w", err)
+	}
+	if !state.Policy && !state.Runtime {
+		return false, nil
+	}
+	if pathsErr != nil {
+		return false, fmt.Errorf("resolve Claude Desktop machine paths for uninstall: %w", pathsErr)
+	}
+	return true, nil
+}
+
+func uninstallDesktopMachineFiles() error {
+	if err := removeManagedDesktop(""); err != nil {
+		return fmt.Errorf("remove Claude Desktop machine files: %w", err)
+	}
+	state, err := managedDesktopState()
+	if err != nil {
+		return fmt.Errorf("verify Claude Desktop machine file removal: %w", err)
+	}
+	if state.Policy || state.Runtime {
+		return errors.New("Claude Desktop machine files remain after removal. Retry uninstall from the regular connector CLI")
+	}
+	printSingleDetail("Claude Desktop registration", "Machine Hook policy and runtime removed.")
 	return nil
 }
 
@@ -194,80 +300,18 @@ func removePathLineFromContent(content string, pathLine string) (string, bool) {
 	return strings.Join(filtered, "\n"), true
 }
 
-func removeInstallDirFromWindowsUserPath(installDir string) error {
-	current := os.Getenv("PATH")
-	updated, changed := removePathEntry(current, installDir, ";")
-	if changed {
-		_ = os.Setenv("PATH", updated)
-	}
-
-	userPath, err := windowsReadUserPath()
-	if err != nil {
-		return err
-	}
-	nextUserPath, changed := removePathEntry(userPath, installDir, ";")
-	if !changed {
-		return nil
-	}
-	return windowsWriteUserPath(nextUserPath)
-}
-
 func removePathEntry(pathValue string, installDir string, separator string) (string, bool) {
 	parts := strings.Split(pathValue, separator)
 	filtered := make([]string, 0, len(parts))
 	changed := false
 	for _, part := range parts {
-		trimmed := strings.TrimSpace(part)
-		if trimmed == "" {
-			continue
-		}
-		if strings.EqualFold(trimmed, installDir) {
+		if strings.EqualFold(strings.TrimSpace(part), installDir) {
 			changed = true
 			continue
 		}
-		filtered = append(filtered, trimmed)
+		filtered = append(filtered, part)
 	}
 	return strings.Join(filtered, separator), changed
-}
-
-func windowsReadUserPath() (string, error) {
-	cmd := exec.Command("reg", "query", `HKCU\Environment`, "/v", "Path")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("read user PATH: %w", err)
-	}
-	lines := strings.Split(string(output), "\n")
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(strings.ToLower(line), "path") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		return strings.Join(fields[2:], " "), nil
-	}
-	return "", nil
-}
-
-func windowsWriteUserPath(value string) error {
-	cmd := exec.Command("reg", "add", `HKCU\Environment`, "/v", "Path", "/t", "REG_EXPAND_SZ", "/d", value, "/f")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("write user PATH: %w: %s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
-}
-
-func scheduleWindowsSelfDelete(executablePath string) error {
-	command := fmt.Sprintf(`ping 127.0.0.1 -n 2 > nul & del /f /q "%s"`, windowsCommandEscape(executablePath))
-	cmd := exec.Command("cmd.exe", "/c", command)
-	return cmd.Start()
-}
-
-func windowsCommandEscape(value string) string {
-	return strings.ReplaceAll(value, `"`, `\"`)
 }
 
 func removeFileIfExists(path string) error {
