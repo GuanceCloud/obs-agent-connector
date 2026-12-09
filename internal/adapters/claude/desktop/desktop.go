@@ -17,6 +17,9 @@ const (
 	ManagedRuntime  = "obs-agent-connector-claude-desktop"
 )
 
+// ErrNotSessionAccount indicates that the process cannot run as a Claude Desktop session account.
+var ErrNotSessionAccount = errors.New("run this command as the account using Claude Desktop")
+
 type MachinePaths struct {
 	Directory   string
 	PolicyPath  string
@@ -75,7 +78,7 @@ func ManagedHome() (string, error) {
 
 func homeForUID(uid, effectiveUID int, lookup func(string) (*user.User, error)) (string, error) {
 	if uid <= 0 || uid != effectiveUID {
-		return "", errors.New("run this command as the account using Claude Desktop")
+		return "", ErrNotSessionAccount
 	}
 	id := strconv.Itoa(uid)
 	account, err := lookup(id)
@@ -94,12 +97,14 @@ func homeForWindowsAccount(lookup func() (*user.User, error)) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve the Claude Desktop account: %w", err)
 	}
+	if account != nil {
+		switch account.Uid {
+		case "S-1-5-18", "S-1-5-19", "S-1-5-20":
+			return "", ErrNotSessionAccount
+		}
+	}
 	if account == nil || account.Uid == "" || !filepath.IsAbs(account.HomeDir) {
 		return "", errors.New("the Claude Desktop account has no absolute home directory")
-	}
-	switch account.Uid {
-	case "S-1-5-18", "S-1-5-19", "S-1-5-20":
-		return "", errors.New("run this command as the account using Claude Desktop")
 	}
 	return account.HomeDir, nil
 }

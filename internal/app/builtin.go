@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -239,22 +240,33 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 }
 
 func removeBuiltinAdapter(p agent.Definition, options telemetryinstall.RemoveOptions) error {
+	var home string
 	if p.Name == "claude" && claudeDesktopKeepsUploadLedger() {
 		options.KeepClaudeLedger = true
 		printSingleDetail("Shared Claude upload state", "Kept for Claude Desktop, including any configured state_dir.")
 	}
-	if p.Name == desktop.Name && claudeDesktopKeepsUploadLedger() {
-		printSingleDetail("Registration", "For machine Hook removal, run remove claude-desktop.")
-		return nil
+	if p.Name == desktop.Name && desktop.SupportsManagedOS(currentGOOS) {
+		accountHome, err := managedDesktopHome()
+		switch {
+		case err == nil:
+			home = accountHome
+			options.DisableClaudeDesktopConfig = !options.PurgeManaged && !options.PurgeConfig && claudeDesktopKeepsUploadLedger()
+		case !errors.Is(err, desktop.ErrNotSessionAccount) && claudeDesktopKeepsUploadLedger():
+			return fmt.Errorf("resolve Claude Desktop account home: %w", err)
+		}
 	}
-	result, err := telemetryinstall.RemoveAdapter(p.Name, "", options)
+	result, err := telemetryinstall.RemoveAdapter(p.Name, home, options)
 	if err != nil {
 		return err
 	}
 	if p.Name != desktop.Name {
 		printSingleDetail("Hook", removedOrKept(result.HookRemoved))
 	}
-	printSingleDetail("Config", removedOrKept(result.ConfigRemoved))
+	if result.ConfigDisabled {
+		printSingleDetail("Config", "kept with Claude Desktop collection disabled")
+	} else {
+		printSingleDetail("Config", removedOrKept(result.ConfigRemoved))
+	}
 	if options.PurgeManaged {
 		printSingleDetail("Managed Files", removedOrKept(result.ManagedFilesRemoved))
 	}

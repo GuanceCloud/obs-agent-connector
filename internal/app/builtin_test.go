@@ -697,8 +697,14 @@ func TestCodexBuiltinRemoveAlsoCleansLegacyPluginResidue(t *testing.T) {
 
 func TestClaudeBuiltinRemoveAlsoCleansLegacyPluginResidue(t *testing.T) {
 	home := t.TempDir()
-	setTestHome(t, home)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("PATH", t.TempDir())
+	originalState := managedDesktopState
+	managedDesktopState = func() (telemetryinstall.ManagedDesktopState, error) {
+		return telemetryinstall.ManagedDesktopState{}, nil
+	}
+	t.Cleanup(func() { managedDesktopState = originalState })
 
 	settingsPath := filepath.Join(home, ".claude", "settings.json")
 	gtracePath := filepath.Join(home, ".claude", "gtrace.json")

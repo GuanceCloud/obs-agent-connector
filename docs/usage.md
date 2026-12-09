@@ -330,18 +330,21 @@ Parameters:
 | --- | --- |
 | `--yes` | Skip confirmation |
 | `--dry-run` | Print the uninstall plan only |
-| `--keep-config` | Keep global and per-Agent connector-managed configuration |
+| `--keep-config` | Keep global and per-Agent connector-managed settings |
 
 Behavior:
 
 - removes the current connector binary
 - removes per-user built-in adapters, including Pi, and compatible legacy plugin residue where applicable
-- removes connector-managed per-Agent config, Hook logs, and upload state by default
-- keeps Claude Desktop's account config and shared Claude upload state while its machine files are present. Run `remove claude-desktop` before uninstalling to remove the machine files.
+- removes connector-managed per-Agent config, Hook logs, and upload state by default, including the current Claude Desktop account's config and Hook log
+- preserves the shared Claude upload ledger and `state_dir` declarations while the Claude Desktop machine registration remains
 - removes the global connector config by default
-- with `--keep-config`, preserves global and per-Agent config while still removing Hooks, logs, and upload state
+- keeps global and per-Agent settings with `--keep-config`. When Claude Desktop machine Hooks can still run, it sets `enabled: false` in the account's existing Desktop config.
 - removes the PATH entry previously added by the installer when it can be identified
 - on Windows, schedules self-delete after the process exits
+
+For machine-wide removal, run `obs-agent-connector remove claude-desktop` before
+uninstalling. Administrator authorization is required.
 
 ## `install`
 

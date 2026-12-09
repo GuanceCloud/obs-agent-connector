@@ -86,11 +86,14 @@ obs-agent-connector config claude-desktop edit --enabled=true \
 ```
 
 `update claude-desktop` refreshes the machine files from the current OBS binary.
-`remove claude-desktop` deletes the machine files and keeps the user configuration
-and Claude upload ledger.
-Machine Hooks with an enabled user configuration can continue collecting after a
-plain `uninstall`. Run `remove claude-desktop` before uninstalling the
-connector when decommissioning the machine registration.
+For machine-wide removal, run `obs-agent-connector remove claude-desktop` with
+administrator authorization before uninstalling the connector. This command
+deletes the machine files and keeps the user configuration and Claude upload ledger.
+
+`uninstall` stops Desktop collection for the current OS account and removes its
+Hook log. It deletes the account config by default. With `--keep-config`, the
+settings and credentials are preserved and `enabled` is set to `false` if the
+machine Hooks can still run.
 
 ### Telemetry
 
