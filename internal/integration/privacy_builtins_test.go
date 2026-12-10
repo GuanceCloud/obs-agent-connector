@@ -78,7 +78,7 @@ func TestBuiltinCollectorPrivacyOTLP(t *testing.T) {
 				t.Run(label, func(t *testing.T) {
 					fixture, requests := newBuiltinPrivacyRun(t, binary, name, policy)
 					scenario(fixture)
-					got := waitBuiltinUploads(t, requests)
+					got := waitBuiltinUploads(t, requests, fixture.state)
 					got.check(t, name, policy)
 					if policy {
 						fixture.checkState()
@@ -357,7 +357,7 @@ type builtinUpload struct {
 	traces, metrics []byte
 }
 
-func waitBuiltinUploads(t *testing.T, requests func() []request) builtinUpload {
+func waitBuiltinUploads(t *testing.T, requests func() []request, stateDir string) builtinUpload {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
@@ -370,13 +370,42 @@ func waitBuiltinUploads(t *testing.T, requests func() []request) builtinUpload {
 				result.metrics = request.body
 			}
 		}
-		if result.traces != nil && result.metrics != nil {
+		// Receiving the HTTP bodies precedes the collector's response handling,
+		// completion ledger, final log, and queue cleanup. Wait for that terminal
+		// state before assertions and TempDir teardown race with detached workers.
+		if result.traces != nil && result.metrics != nil && builtinWorkersFinished(t, stateDir) {
 			return result
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("did not receive both signals: %d requests", len(requests()))
+	t.Fatalf("uploads and worker cleanup did not finish: %d requests", len(requests()))
 	return builtinUpload{}
+}
+
+func builtinWorkersFinished(t *testing.T, stateDir string) bool {
+	t.Helper()
+	completed, active := false, false
+	err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name := entry.Name()
+		completed = completed || name == "completed.json"
+		// Queue locks are released after the worker's final writes. A queue
+		// without a lock may still be waiting to start, so require both gone.
+		if name == "claim.json" || strings.HasSuffix(name, ".lock") ||
+			filepath.Base(filepath.Dir(path)) == "queue" {
+			active = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return completed && !active
 }
 
 func (got builtinUpload) check(t *testing.T, agent string, policy bool) {
