@@ -120,6 +120,9 @@ func togglePlugin(args []string, enabled bool) error {
 		return fmt.Errorf("failed to %s %s: %w", commandName, p.Name, err)
 	}
 
+	if err := syncBuiltinRuntime(p); err != nil {
+		return err
+	}
 	fmt.Printf("%s %s in %s\n", capitalizeWord(stateLabel), p.Name, displayPath)
 	return nil
 }

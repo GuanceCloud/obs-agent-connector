@@ -17,6 +17,7 @@ func TestRegisteredPluginNames(t *testing.T) {
 		"claude-desktop": "obs-agent-connector",
 		"codebuddy":      "obs-agent-connector",
 		"codex":          "codex-otel-plugin",
+		"copilot":        "obs-agent-connector",
 		"cursor":         "cursor-otel-plugin",
 		"dcode":          "obs-agent-connector",
 		"dsh":            "dsh-otel-plugin",
@@ -30,6 +31,7 @@ func TestRegisteredPluginNames(t *testing.T) {
 		"openclaw":       "openclaw-otel-plugin",
 		"qoder":          "qoder-otel-plugin",
 		"qoder-cn":       "qoder-otel-plugin",
+		"qwenwork-cn":    "obs-agent-connector",
 		"workbuddy":      "obs-agent-connector",
 	}
 
@@ -46,7 +48,7 @@ func TestRegisteredPluginNames(t *testing.T) {
 }
 
 func TestSupportedNamesForWindows(t *testing.T) {
-	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn", "workbuddy"}
+	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "copilot", "cursor", "dcode", "dsh", "grok", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn", "workbuddy"}
 	got := SupportedNames("windows")
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("expected Windows supported names %v, got %v", expected, got)
@@ -54,7 +56,7 @@ func TestSupportedNamesForWindows(t *testing.T) {
 }
 
 func TestSupportedNamesForLinux(t *testing.T) {
-	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "hermes", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn"}
+	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "copilot", "cursor", "dcode", "dsh", "grok", "hermes", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn"}
 	got := SupportedNames("linux")
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("expected Linux supported names %v, got %v", expected, got)

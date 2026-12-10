@@ -9,10 +9,14 @@ import (
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
+	sharedreceiver "github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
 var installCodexAdapter = telemetryinstall.InstallCodex
+var startCopilotReceiver = func(configFile, executable string) error {
+	return (sharedreceiver.Service{ConfigPath: configFile, Executable: executable}).Reconcile()
+}
 
 func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool) error {
 	executable, err := currentExecutable()
@@ -30,6 +34,39 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 		})
 		if err == nil {
 			printSingleDetail("Note", "Start a new Antigravity session or restart the client to load the hooks.")
+		}
+	case "copilot":
+		result, installErr := telemetryinstall.InstallCopilot(telemetryinstall.CopilotOptions{
+			StartSharedReceiver: startCopilotReceiver,
+			CodexOptions: telemetryinstall.CodexOptions{
+				SourceExecutable: executable, DestinationExecutable: executable,
+				Endpoint: input.Endpoint, TracePath: input.TracePath, MetricsPath: input.MetricsPath,
+				InstallType: fixedType, XToken: input.XToken, Headers: input.Headers,
+				ResourceAttributes: builtinResourceAttributes(input), CaptureContent: input.CaptureContent,
+				MaxChars: input.MaxChars, Enabled: input.Enabled, NoConfig: noConfig,
+			},
+		})
+		err = installErr
+		if err == nil {
+			printSingleDetail("Environment", "Standard OTEL variables and Node CA trust also apply to other programs and tools launched from the configured shell.")
+			printSingleDetail("Scope", "GitHub Copilot CLI and the VS Code Copilot Harness; legacy Local is not supported.")
+			if result.ReceiverStarted {
+				printSingleDetail("Receiver", "Using the shared user service; pending telemetry stays in bounded memory only.")
+			}
+
+			if result.CLISettingsFile != "" {
+				printSingleDetail("CLI settings", result.CLISettingsFile)
+			}
+			if len(result.CLIProfileFiles) > 0 {
+				printSingleDetail("CLI", "After installation or update, open a new terminal window or tab, then run copilot.")
+				printSingleDetail("CLI note", "Exiting and restarting Copilot in the same terminal does not load the new shell configuration.")
+			} else {
+				printSingleDetail("CLI", "No supported shell profile was configured; explicit CLI environment setup is required for this shell.")
+			}
+			printSingleDetail("Note", "Fully quit VS Code, then launch it from the new terminal so the Harness inherits native OTLP authentication and CA settings.")
+			if len(result.VSCodeSettingsFiles) == 0 {
+				printSingleDetail("VS Code", "No standard VS Code user settings were found; initialize VS Code and rerun installation to configure its Copilot Harness.")
+			}
 		}
 	case "qwenwork-cn":
 		_, err = telemetryinstall.InstallQwenWork(telemetryinstall.QwenWorkOptions{
@@ -248,7 +285,19 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 	return nil
 }
 
+func syncBuiltinRuntime(p agent.Definition) error {
+	if p.Name == "copilot" {
+		if err := telemetryinstall.ReconcileCopilotSettings("", startCopilotReceiver); err != nil {
+			return fmt.Errorf("Copilot config was saved, but its managed VS Code settings could not be synchronized: %w", err)
+		}
+	}
+	return nil
+}
+
 func removeBuiltinAdapter(p agent.Definition, home string, options telemetryinstall.RemoveOptions) error {
+	if p.Name == "copilot" {
+		options.SharedReceiverReconcile = startCopilotReceiver
+	}
 	if options.KeepClaudeLedger {
 		printSingleDetail("Shared Claude upload state", "Kept for Claude Desktop, including any configured state_dir.")
 	}

@@ -15,7 +15,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 )
 
-var reconcileReceiver = func(s receiver.Service) error { return s.Reconcile() }
+var reconcileReceiver = reconcileSharedReceiver
 var stopReceiver = func(s receiver.Service) error { return s.Stop() }
 var removeReceiverService = func(s receiver.Service, keep bool) error { return s.Remove(keep) }
 var removeReceiver = func(s receiver.Service, keep bool) error {
@@ -122,7 +122,7 @@ See docs/receiver.md for destination, authentication, and resource settings.
 	}
 	svc := receiver.Service{ConfigPath: absolute}
 	if command == "run" {
-		return receiver.Run(absolute)
+		return runSharedReceiver(absolute)
 	}
 	if command == "reconcile" {
 		return reconcileReceiver(svc)

@@ -11,6 +11,7 @@ The CLI supports plugin lifecycle operations for:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
+- `copilot`
 - `hermes`
 - `kiro`
 - `openclaw`

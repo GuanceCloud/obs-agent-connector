@@ -43,9 +43,10 @@ var scopeFixtures = map[string]func(*builtinPrivacyRun){
 }
 
 func TestAllBuiltinRegistrationsHavePrivacyScenarios(t *testing.T) {
-	// These five targets exercise their product-specific boundaries in
-	// TestClaudePrivacyOTLP, TestPrivacyOTLP, and TestPrivacyNativeBridge.
-	covered := []string{"claude", "claude-desktop", "codex", "omp", "pi"}
+	// These targets exercise their product-specific boundaries in
+	// TestClaudePrivacyOTLP, TestPrivacyOTLP, TestPrivacyNativeBridge, and
+	// TestCopilotPrivacyOTLP (public embedded native-OTLP consumer).
+	covered := []string{"claude", "claude-desktop", "codex", "copilot", "omp", "pi"}
 	for name := range scopeFixtures {
 		covered = append(covered, name)
 	}

@@ -14,6 +14,7 @@ var definitions = map[string]Definition{
 	"claude-desktop": claudeDesktopPlugin(),
 	"codebuddy":      codeBuddyPlugin(),
 	"codex":          codexPlugin(),
+	"copilot":        copilotPlugin(),
 	"cursor":         cursorPlugin(),
 	"dcode":          dcodePlugin(),
 	"dsh":            dshPlugin(),

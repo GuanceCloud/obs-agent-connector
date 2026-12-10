@@ -13,6 +13,7 @@ This document is a compact reference for:
 | `claude-desktop` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Machine Hooks for local Code and Cowork |
 | `codebuddy` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop / SessionEnd Hook plus native `index.json` replay; Linux x64 is product-validated |
 | `codex` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop Hook adapter plus built-in Codex trust/config handling |
+| `copilot` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Development adapter for CLI and new VS Code Harness; old Local excluded; local simulation tests; current real-product acceptance pending |
 | `cursor` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Detects `~/.cursor`, prefers `cursor-agent`, and manages user-level Cursor Hooks |
 | `dcode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Hooks v2 plus transcript replay; normal `Stop` plus failed `SessionEnd` fallback |
 | `grok` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Grok Build CLI 1.0.5+ TUI/headless; Hook journal plus terminal `updates.jsonl` replay |
@@ -25,6 +26,7 @@ This document is a compact reference for:
 | `mimo` | `opencode-otel-plugin` (MiMo variant) | `✅` | `✅` | `✅` | Native MiMo paths; requires the host-aware plugin release |
 | `openclaw` | `openclaw-otel-plugin` | `✅` | `✅` | `✅` | OpenClaw plugin |
 | `qoder` | `qoder-otel-plugin` | `✅` | `✅` | `✅` | Auto-detects CN vs global layout and passes the matching `--variant` value |
+| `qwenwork-cn` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Domestic local Hooks; macOS tested and Windows AMD64 user smoke passed; Linux/Windows ARM64 runtime unverified; [setup and limits](product-research/qwenwork-cn.md) |
 | `workbuddy` | Built into `obs-agent-connector` | `✅` | `❌` | `✅` | Uses the detected WorkBuddy profile directory and managed command Hooks |
 
 ## Agent Notes
@@ -34,6 +36,7 @@ This document is a compact reference for:
 | `claude` | Uses the built-in adapter and writes managed runtime config under `~/.obs-agent-connector/claude/`. |
 | `claude-desktop` | Run `install claude-desktop` to register machine Hooks with administrator authorization. [Setup and lifecycle](plugins.md#claude-desktop) |
 | `codebuddy` | Uses the built-in adapter. The connector manages Hook entries in `~/.codebuddy/settings.json`. |
+| `copilot` | One target for CLI and the new VS Code Copilot Harness. Open a new terminal for CLI native file export and restart VS Code as described in [Copilot setup](product-research/copilot.md). |
 | `cursor` | Uses the built-in adapter, detects the local Cursor CLI family, and prefers `cursor-agent` when available. |
 | `dcode` | Uses Hooks v2 in `~/.deepagents/hooks.json` and transcript JSONL under `~/.deepagents/transcripts/`. Start a new session or run `/reload` after installation. A failed `SessionEnd(reason=other)` produces an error root Trace without fabricated LLM or usage data. |
 | `grok` | Uses `~/.grok/hooks/obs-agent-connector.json` and exact-session `updates.jsonl` replay. Restart Grok or run `/hooks`, select the Hooks tab, and press `l` to reload. Runtime files live under `~/.obs-agent-connector/grok/`. |
@@ -44,6 +47,7 @@ This document is a compact reference for:
 | `qoder-cn` | Legacy compatibility target that always forces the CN layout. |
 | `hermes` | Runtime enable/disable is not managed by this CLI because Hermes uses YAML config instead of the supported JSON structure. |
 | `openclaw` | Runtime enable/disable is supported through `~/.openclaw/openclaw.json`, but `config <agent>` is still not supported because the plugin owns its private config shape. |
+| `qwenwork-cn` | Uses managed local Hooks in `~/.qwenworkcn/settings.json`; see [QwenWork setup and diagnostics](product-research/qwenwork-cn.md). |
 | `workbuddy` | Supported on macOS and Windows, but not on Linux. |
 
 ## Most Common Commands
@@ -94,7 +98,7 @@ External plugin contract:
 
 ### Built-in adapter install parameters
 
-These parameters apply to the built-in `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `grok`, `kiro`, `omp`, `pi`, and `workbuddy` adapters:
+These parameters apply to the built-in `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `grok`, `kiro`, `omp`, `pi`, `qwenwork-cn`, and `workbuddy` adapters:
 
 | Parameter | Meaning |
 | --- | --- |
@@ -107,7 +111,7 @@ These parameters apply to the built-in `claude`, `claude-desktop`, `codebuddy`, 
 | `--enable` | Set runtime `enabled=true` |
 | `--disable` | Set runtime `enabled=false` |
 
-CodeBuddy values are merged into the existing `~/.codebuddy/gtrace.json`, and unknown fields are preserved.
+Built-in adapter values are merged into `~/.obs-agent-connector/<agent>/gtrace.json`, and unknown fields are preserved. A legacy Agent-local configuration may be read during migration; the managed file is the installation destination.
 
 ### `discover` parameters
 
@@ -145,6 +149,7 @@ Current JSON runtime toggle support:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
+- `copilot`
 - `cursor`
 - `dcode`
 - `grok`
@@ -156,6 +161,7 @@ Current JSON runtime toggle support:
 - `opencode`
 - `openclaw`
 - `qoder`
+- `qwenwork-cn`
 - `workbuddy`
 
 ### `remove` parameters
@@ -164,7 +170,7 @@ Current JSON runtime toggle support:
 | --- | --- |
 | `--yes` | Skip confirmation |
 | `--dry-run` | Print the removal plan only |
-| `--purge-config` | Also remove runtime config. For CodeBuddy this also removes upload state |
+| `--purge-config` | Also remove legacy Agent-local or external configuration and associated upload state. A built-in adapter's managed directory is removed even without this flag. |
 
 ### `version` parameters
 

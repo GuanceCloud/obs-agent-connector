@@ -26,11 +26,12 @@ type RemoveResult struct {
 }
 
 type RemoveOptions struct {
-	PurgeConfig      bool
-	PurgeState       bool
-	PurgeManaged     bool
-	ConnectorOnly    bool
-	KeepClaudeLedger bool
+	PurgeConfig             bool
+	PurgeState              bool
+	PurgeManaged            bool
+	ConnectorOnly           bool
+	KeepClaudeLedger        bool
+	SharedReceiverReconcile func(configFile, executable string) error
 }
 
 func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, error) {
@@ -62,6 +63,17 @@ func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, e
 		result, err = removeCodeBuddy(home, options)
 	case "codex":
 		result, err = removeCodex(home, options)
+	case "copilot":
+		release, stopErr := stopCopilot(home)
+		if stopErr != nil {
+			return result, stopErr
+		}
+		if release != nil {
+			// Both collectors have observed their persistent stop markers. Close
+			// the handles before removing the managed directory on Windows.
+			release()
+		}
+		result, err = removeCopilot(home, options)
 	case "cursor":
 		result, err = removeCursor(home, options)
 	case "dcode":

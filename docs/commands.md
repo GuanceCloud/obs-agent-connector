@@ -28,7 +28,7 @@ Tables and details fit the current terminal width. Long paths may be abbreviated
 in tables, and very narrow terminals show each row as labeled fields. Redirect
 output to a file to capture complete paths, for example `obs-agent-connector list > list.txt`.
 
-Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
+Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
 
 The shared receiver is configured separately from Agent plugins. For example,
 `obs-agent-connector receiver configure --endpoint http://127.0.0.1:4318`
@@ -165,7 +165,7 @@ Supported edit parameters:
 Notes:
 
 - `edit` merges the supplied values into the existing config and rewrites the file atomically
-- supported Agents: `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
+- supported Agents: `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` and `openclaw` are excluded because they do not use the managed `gtrace.json` layout
 
 ## Install
@@ -174,6 +174,7 @@ Install one Agent with stored connector defaults:
 
 ```bash
 obs-agent-connector install codex
+obs-agent-connector install copilot
 obs-agent-connector install cursor
 obs-agent-connector install dcode
 obs-agent-connector install grok
@@ -204,6 +205,7 @@ Install the default built-in adapters:
 obs-agent-connector install claude
 obs-agent-connector install codebuddy
 obs-agent-connector install codex
+obs-agent-connector install copilot
 obs-agent-connector install cursor
 obs-agent-connector install dcode
 obs-agent-connector install grok
@@ -227,8 +229,9 @@ By default, `install` reuses the CLI download source recorded in `~/.obs-agent-c
 If that source is unavailable, `install` derives the installer base from `--endpoint`.
 For example, `https://llm-openway.guance.com` maps to `https://static.guance.com/agent_plugins`, and `https://llm-openway.truewatch.com` maps to `https://static.truewatch.com/agent_plugins`.
 Use `--static-base` when you need to override the installer base.
-On Windows, Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. External plugins use the PowerShell installer from the configured OSS or GitHub source.
-Claude Desktop uses administrator authorization for its machine-level Hook policy. Antigravity, Claude, Claude Desktop, Cursor, CodeBuddy, Codex, Deep Agents Code, Grok Build, Kiro, OMP, Pi, OpenCode, OpenClaw, Qoder, QwenWork CN, and WorkBuddy are supported on Windows.
+On Windows, Antigravity, Claude, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. External plugins use the PowerShell installer from the configured OSS or GitHub source.
+Claude Desktop uses administrator authorization for its machine-level Hook policy.
+Windows supports `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`. Platform support describes connector installation and builds; product acceptance limits are listed in the [plugin matrix](plugins.md).
 For Grok Build, installation creates the global trusted Hook file at `~/.grok/hooks/obs-agent-connector.json`. Restart Grok, or run `/hooks`, select the Hooks tab, and press `l` to reload it in an active session. Runtime config, Hook logs, and durable queue/upload state are stored under `~/.obs-agent-connector/grok/`.
 
 For QwenWork CN, a normal install registers local Hooks and enables native token
@@ -250,6 +253,20 @@ obs-agent-connector install codex \
   --agent-name production-codex \
   --dry-run
 ```
+
+### GitHub Copilot
+
+Use one target for GitHub Copilot CLI and the new VS Code Copilot Harness:
+
+```bash
+obs-agent-connector install copilot
+obs-agent-connector status copilot
+obs-agent-connector config copilot list
+obs-agent-connector update copilot
+obs-agent-connector remove copilot
+```
+
+The old VS Code Local harness is outside this target. Installation configures native HTTPS OTLP export to the shared receiver, personal `telemetry.captureContent` and a marked shell block that sources a private exporter environment file. It leaves the `copilot` command unchanged and registers no business Hooks. The shared service starts automatically when needed. Open a new terminal for the CLI; restarting Copilot in the same terminal does not load the new environment. Fully quit VS Code and launch it from that new terminal for the Harness. Standard OTel variables and additional Node CA trust also affect other programs inheriting this shell environment. A conflicting customer Node CA path is rejected. Cloud upload credentials stay in `~/.obs-agent-connector/copilot/gtrace.json`. Updates preserve configuration with `--no-config`; a retired development collection mode requires one explicit installation to migrate. See [Copilot activation and validation](product-research/copilot.md) for scope and acceptance limits.
 
 ## Update
 
@@ -288,7 +305,7 @@ obs-agent-connector disable codex --dry-run
 
 `enable` and `disable` update the Agent runtime JSON config in place:
 
-- `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `grok`, `kiro`, `dsh`, `mimo`, `opencode`, `pi`, and `qoder` set top-level `enabled`
+- `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `grok`, `kiro`, `dsh`, `mimo`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy` set top-level `enabled`
 - `openclaw` sets `plugins.entries.openclaw-otel-plugin.enabled`
 
 `hermes` is not currently supported because its runtime config is YAML rather than a supported JSON `enabled` switch.
@@ -365,7 +382,7 @@ obs-agent-connector uninstall --keep-config
 Behavior:
 
 - removes the current `obs-agent-connector` binary
-- removes current-user registrations for Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy, including compatible legacy plugin residue where applicable
+- removes current-user registrations for Antigravity, Claude, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy, including compatible legacy plugin residue where applicable
 - removes connector-managed per-user config, Hook logs, and upload state by default. A remaining Claude Desktop machine registration keeps its per-user config and shared Claude upload state.
 - run `remove claude-desktop` before uninstalling to decommission the machine registration and stop its Hooks
 - removes `~/.obs-agent-connector/config.json` by default

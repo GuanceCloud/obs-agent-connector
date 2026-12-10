@@ -10,22 +10,26 @@ Supported Agents:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
+- `copilot`
 - `cursor`
 - `dcode`
 - `dsh`
+- `grok`
 - `hermes`
 - `kiro`
 - `mimo`
+- `omp`
 - `opencode`
 - `openclaw`
 - `pi`
 - `qoder`
+- `qwenwork-cn`
 - `workbuddy`
 
 Notes:
 
 - `qoder` automatically detects global vs CN layouts
-- Windows currently supports `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `kiro`, `mimo`, `opencode`, `openclaw`, `pi`, `qoder`, and `workbuddy`
+- Windows currently supports `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
 
 ## Install obs-agent-connector
 
@@ -193,7 +197,7 @@ The output includes:
 
 If the version cannot be derived from the local layout or plugin manifest, the version column shows `-`.
 
-Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, and WorkBuddy use built-in runtimes. Other Agents use their external plugins.
+Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy use built-in runtimes. Other Agents use their external plugins.
 
 ## `status`
 
@@ -250,7 +254,7 @@ Notes:
 - `list` prints the current managed `gtrace.json` values
 - `edit` merges the supplied values into the existing config and rewrites the file
 - built-in adapters write `~/.obs-agent-connector/<agent>/gtrace.json`; an existing Agent-local config is used as the migration source when necessary
-- supported Agents: `claude`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, and `workbuddy`
+- supported Agents: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` and `openclaw` are not supported by this command
 
 ## `discover`
@@ -457,16 +461,7 @@ Parameters:
 Notes:
 
 - these commands update the Agent runtime config in place
-- currently supported:
-  - `claude`
-  - `claude-desktop`
-  - `codebuddy`
-  - `codex`
-  - `cursor`
-  - `dcode`
-  - `kiro`
-  - `qoder`
-  - `openclaw`
+- currently supported: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` is not supported because its runtime config is YAML, not the JSON `enabled` structure handled by this CLI
 
 ## `remove`
@@ -543,8 +538,11 @@ Supported Agents on Windows:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
+- `copilot`
 - `cursor`
 - `dcode`
+- `dsh`
+- `grok`
 - `kiro`
 - `mimo`
 - `omp`
@@ -552,6 +550,7 @@ Supported Agents on Windows:
 - `opencode`
 - `openclaw`
 - `qoder`
+- `qwenwork-cn`
 - `workbuddy`
 
 Notes:
@@ -559,6 +558,10 @@ Notes:
 - built-in adapters register the current connector executable directly. Claude Desktop registers machine Hooks with administrator authorization.
 - external plugins use the PowerShell installer from the configured OSS or GitHub source
 - unsupported Agents return a friendly error
+
+## GitHub Copilot Notes
+
+Use `copilot` for GitHub Copilot CLI and the new VS Code Copilot Harness. The old Local harness is excluded. Installation writes two Copilot file-export environment variables to supported Shell profiles and merges personal `telemetry.captureContent`. It leaves the original command unchanged. Hooks start a collector that exits when idle; no receiver or manual activation command is required. Open a new terminal window or tab for the CLI; restarting Copilot in the same terminal does not load the new configuration. Fully quit and reopen VS Code for the Harness. Configuration-preserving updates retain the previous collection mode. See [Copilot setup and validation](product-research/copilot.md) for exact steps and supported profile paths.
 
 ## Qoder Notes
 
