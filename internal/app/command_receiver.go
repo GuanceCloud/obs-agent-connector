@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
@@ -22,16 +23,14 @@ var removeReceiver = func(s receiver.Service, keep bool) error {
 		return err
 	}
 	if _, err := os.Stat(path); err == nil {
-		cfg, err := receiver.LoadConfig(path)
-		if err != nil {
-			return err
-		}
-		cfg.Enabled = false
-		for name, consumer := range cfg.Consumers {
-			consumer.Enabled = false
-			cfg.Consumers[name] = consumer
-		}
-		if err = receiver.SaveConfig(path, cfg); err != nil {
+		if err = receiver.UpdateConfig(path, func(cfg *receiver.Config) error {
+			cfg.Enabled = false
+			for name, consumer := range cfg.Consumers {
+				consumer.Enabled = false
+				cfg.Consumers[name] = consumer
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	} else if !os.IsNotExist(err) {
@@ -234,7 +233,40 @@ See docs/receiver.md for destination, authentication, and resource settings.
 	if err = cfg.ValidateFiles(); err != nil {
 		return err
 	}
-	if err = receiver.SaveConfig(absolute, cfg); err != nil {
+	if err = receiver.UpdateConfig(absolute, func(latest *receiver.Config) error {
+		latest.Enabled = cfg.Enabled
+		if command == "configure" {
+			visited := map[string]bool{}
+			fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+			fields := map[string]string{"listen": "Listen", "endpoint": "Endpoint", "traces-endpoint": "TracesEndpoint", "metrics-endpoint": "MetricsEndpoint", "logs-endpoint": "LogsEndpoint", "allow-remote": "AllowRemote", "tls-cert-file": "TLSCertFile", "tls-key-file": "TLSKeyFile", "ca-file": "CAFile"}
+			for flag, field := range fields {
+				if visited[flag] {
+					reflect.ValueOf(latest).Elem().FieldByName(field).Set(reflect.ValueOf(cfg).FieldByName(field))
+				}
+			}
+			if latest.AuthToken == "" || visited["auth-token-file"] {
+				latest.AuthToken = cfg.AuthToken
+			}
+			if latest.Headers == nil {
+				latest.Headers = map[string]string{}
+			}
+			for _, header := range headers {
+				key, value, _ := strings.Cut(header, "=")
+				key = strings.TrimSpace(key)
+				for existing := range latest.Headers {
+					if strings.EqualFold(existing, key) {
+						delete(latest.Headers, existing)
+					}
+				}
+				latest.Headers[key] = strings.TrimSpace(value)
+			}
+		}
+		if err := latest.ValidateFiles(); err != nil {
+			return err
+		}
+		cfg = *latest
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err = reconcileReceiver(svc); err != nil {

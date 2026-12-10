@@ -35,8 +35,10 @@ These use `/agents/<consumer>/v1/traces`, `/v1/metrics`, and `/v1/logs` under
 that consumer's prefix, sharing the same listener and bounded ingress queue.
 Product processing is explicit; standard paths retain their original forwarding
 behavior. A consumer can run without a generic forwarding destination. The
-processor implementation must be registered by the executable, so unknown
-consumers fail startup rather than being mislabeled or silently forwarded.
+processor implementation must be registered by the executable. An unavailable
+consumer returns HTTP 503 while other routes keep operating; startup fails if
+no route is usable. Product processing failures do not terminate the shared
+process or get silently forwarded to the generic destination.
 
 Change the listener without changing the destination:
 

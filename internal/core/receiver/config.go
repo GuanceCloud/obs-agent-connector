@@ -236,6 +236,10 @@ func LoadConfig(path string) (Config, error) {
 		return c, errors.New("invalid receiver config JSON")
 	}
 	c = c.WithDefaults()
+	for name, consumer := range c.Consumers {
+		consumer.Revision = consumerRevision(consumer.ConfigFile)
+		c.Consumers[name] = consumer
+	}
 	for _, file := range []*string{&c.TLSCertFile, &c.TLSKeyFile, &c.CAFile} {
 		if *file != "" && !filepath.IsAbs(*file) {
 			*file = filepath.Join(filepath.Dir(path), *file)

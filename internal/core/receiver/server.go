@@ -207,12 +207,20 @@ func (s *Server) health(w http.ResponseWriter, req *http.Request) {
 	if !ready {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}
+	consumerStatus := map[string]string{}
+	for name, p := range s.processors {
+		consumerStatus[name] = "ready"
+		if ready, ok := p.(interface{ Available() bool }); ok && !ready.Available() {
+			consumerStatus[name] = "unavailable"
+		}
+	}
 	_ = json.NewEncoder(w).Encode(struct {
-		Service     string `json:"service"`
-		Status      string `json:"status"`
-		Fingerprint string `json:"fingerprint"`
-		Stats       Stats  `json:"stats"`
-	}{ServiceName, status, ConfigFingerprint(s.cfg), stats})
+		Service     string            `json:"service"`
+		Status      string            `json:"status"`
+		Fingerprint string            `json:"fingerprint"`
+		Stats       Stats             `json:"stats"`
+		Consumers   map[string]string `json:"consumers,omitempty"`
+	}{ServiceName, status, ConfigFingerprint(s.cfg), stats, consumerStatus})
 }
 
 func (s *Server) reserve() bool {
@@ -239,8 +247,13 @@ func (s *Server) receive(consumer, signal string, w http.ResponseWriter, req *ht
 		s.reject(w, req, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	if consumer == "" && s.cfg.SignalEndpoint(signal) == "" {
+	if consumer == "" && (!s.cfg.Enabled || s.cfg.SignalEndpoint(signal) == "") {
 		s.reject(w, req, http.StatusNotFound, "signal destination is not configured")
+		return
+	}
+	if p, ok := s.processors[consumer].(interface{ Available() bool }); ok && !p.Available() {
+		w.Header().Set("Retry-After", "1")
+		s.reject(w, req, http.StatusServiceUnavailable, "integration processor is unavailable")
 		return
 	}
 	contentType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
@@ -643,7 +656,7 @@ func (s *Server) export(job exportJob) (bool, uint64) {
 	if job.consumer != "" {
 		ctx, cancel := context.WithTimeout(s.workerCtx, time.Duration(s.cfg.TimeoutMS)*time.Millisecond)
 		defer cancel()
-		return s.processors[job.consumer].Process(ctx, job.signal, job.contentType, job.body) == nil, 0
+		return callProcessor(ctx, s.processors[job.consumer], job.signal, job.contentType, job.body) == nil, 0
 	}
 	for attempt := 0; attempt < s.cfg.MaxAttempts; attempt++ {
 		req, err := http.NewRequestWithContext(s.workerCtx, http.MethodPost, s.cfg.SignalEndpoint(job.signal), bytes.NewReader(job.body))
@@ -843,7 +856,7 @@ func (s *Server) Close(ctx context.Context) error {
 func (s *Server) closeProcessors(ctx context.Context) {
 	s.processorClose.Do(func() {
 		for _, p := range s.processors {
-			_ = p.Close(ctx)
+			closeProcessor(ctx, p)
 		}
 	})
 }

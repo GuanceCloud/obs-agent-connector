@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -96,5 +97,96 @@ func TestConsumerRemovalPreservesOtherDemand(t *testing.T) {
 	cfg, err = LoadConfig(path)
 	if err != nil || cfg.Active() {
 		t.Fatal("last consumer left a running-service demand")
+	}
+}
+
+type panicProcessor struct{ testProcessor }
+
+func (p *panicProcessor) Process(context.Context, string, string, []byte) error {
+	panic("synthetic processor failure")
+}
+
+func TestConsumerFailuresAreIsolated(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Consumers = map[string]Consumer{"bad": {Enabled: true, ConfigFile: filepath.Join(t.TempDir(), "bad.json")}, "good": {Enabled: true, ConfigFile: filepath.Join(t.TempDir(), "good.json")}}
+	good := &testProcessor{}
+	s, err := New(cfg, map[string]Processor{"bad": unavailableProcessor{}, "good": good})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"local"}}]}]}]}`)
+	for _, tc := range []struct {
+		path string
+		want int
+	}{{"/agents/bad/v1/logs", 503}, {"/agents/good/v1/logs", 200}} {
+		r := httptest.NewRequest("POST", tc.path, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("%s status %d", tc.path, w.Code)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err = s.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(good.signals) != 1 {
+		t.Fatal("bad integration disrupted good integration")
+	}
+	if err = callProcessor(context.Background(), &panicProcessor{}, "logs", "application/json", body); err == nil {
+		t.Fatal("processor panic was not contained")
+	}
+	if p, err := createProcessor(func(string) (Processor, error) { panic("synthetic factory failure") }, "unused"); err == nil || p != nil {
+		t.Fatal("factory panic was not contained")
+	}
+}
+
+func TestConsumerConfigurationRevisionAndAtomicEdits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "receiver.json")
+	product := filepath.Join(dir, "producer.json")
+	if err := os.WriteFile(product, []byte(`{"enabled":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConsumer(path, "sample", product, true); err != nil {
+		t.Fatal(err)
+	}
+	before, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(product, []byte(`{"enabled":false}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ConfigFingerprint(before) == ConfigFingerprint(after) {
+		t.Fatal("explicit reconciliation cannot detect a changed integration config")
+	}
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- UpdateConfig(path, func(cfg *Config) error { close(entered); <-release; cfg.Listen = "127.0.0.1:24318"; return nil })
+	}()
+	<-entered
+	if err := SetConsumer(path, "other", product, true); err == nil {
+		t.Fatal("concurrent edit bypassed the configuration lock")
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConsumer(path, "other", product, true); err != nil {
+		t.Fatal(err)
+	}
+	final, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(final.Consumers) != 2 || final.Listen != "127.0.0.1:24318" {
+		t.Fatal("configuration edit lost unrelated demand or listener values")
 	}
 }

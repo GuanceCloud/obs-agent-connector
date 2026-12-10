@@ -28,24 +28,26 @@ func Run(configPath string, registries ...Factories) error {
 	}
 	defer lock.Close()
 	processors := map[string]Processor{}
-	for name, consumer := range cfg.Consumers {
-		if consumer.Enabled && (len(registries) == 0 || registries[0][name] == nil) {
-			return errors.New("receiver consumer processor is not registered: " + name)
-		}
-	}
+	available := cfg.Enabled && (cfg.Endpoint != "" || cfg.TracesEndpoint != "" || cfg.MetricsEndpoint != "" || cfg.LogsEndpoint != "")
 	for name, consumer := range cfg.Consumers {
 		if !consumer.Enabled {
 			continue
 		}
-		if len(registries) == 0 || registries[0][name] == nil {
-			return errors.New("receiver consumer processor is not registered: " + name)
+		var factory func(string) (Processor, error)
+		if len(registries) > 0 {
+			factory = registries[0][name]
 		}
-		p, e := registries[0][name](consumer.ConfigFile)
-		if e != nil {
-			closeProcessorSet(processors)
-			return e
+		p, e := createProcessor(factory, consumer.ConfigFile)
+		if e != nil || p == nil {
+			processors[name] = unavailableProcessor{}
+			continue
 		}
+		available = true
 		processors[name] = p
+	}
+	if !available {
+		closeProcessorSet(processors)
+		return errors.New("no available receiver route; check integration configurations and registered processors")
 	}
 	server, err := New(cfg, processors)
 	if err != nil {
