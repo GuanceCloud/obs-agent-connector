@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,5 +151,53 @@ func TestUninstallStopsReceiverBeforeDeletingExecutable(t *testing.T) {
 func TestReceiverStatusNeverExposesURLQuerySecrets(t *testing.T) {
 	if got := safeReceiverURL("https://example.invalid/v1/traces?token=secret"); strings.Contains(got, "secret") || strings.Contains(got, "?") {
 		t.Fatal("query credentials leaked")
+	}
+}
+
+func TestReceiverRemovePreservesIntegrationRegisteredBeforeServiceRemoval(t *testing.T) {
+	for _, purge := range []bool{false, true} {
+		t.Run(fmt.Sprint(purge), func(t *testing.T) {
+			home := t.TempDir()
+			setTestHome(t, home)
+			path := filepath.Join(home, "receiver", "config.json")
+			cfg := receiver.DefaultConfig()
+			cfg.Enabled = true
+			cfg.Endpoint = "http://127.0.0.1:4318"
+			cfg.Consumers = map[string]receiver.Consumer{"existing": {ConfigFile: filepath.Join(home, "existing.json")}}
+			if err := receiver.SaveConfig(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			oldService, oldRemove := removeReceiverService, removeReceiver
+			t.Cleanup(func() { removeReceiverService, removeReceiver = oldService, oldRemove })
+			removeReceiver = func(receiver.Service, bool) error {
+				t.Fatal("receiver remove used connector-wide demand removal")
+				return nil
+			}
+			removeReceiverService = func(s receiver.Service, keep bool) error {
+				if keep == purge {
+					t.Fatal("incorrect configuration retention")
+				}
+				// Registration races with the command after its initial config
+				// transaction. The final service check must preserve this demand.
+				if err := receiver.SetConsumer(path, "new-agent", filepath.Join(home, "new.json"), true); err != nil {
+					t.Fatal(err)
+				}
+				return s.Remove(keep)
+			}
+			args := []string{"remove", "--config", path}
+			if purge {
+				args = append(args, "--purge-config")
+			}
+			if err := receiverCommand(args); err == nil || !strings.Contains(err.Error(), "required by enabled integrations") {
+				t.Fatalf("new integration demand was not rejected: %v", err)
+			}
+			after, err := receiver.LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Enabled || !after.Consumers["new-agent"].Enabled || after.Consumers["existing"].ConfigFile != cfg.Consumers["existing"].ConfigFile || len(after.Consumers) != 2 {
+				t.Fatal("removal lost or disabled unrelated integration configuration")
+			}
+		})
 	}
 }

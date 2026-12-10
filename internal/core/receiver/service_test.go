@@ -141,6 +141,46 @@ func TestServiceKeepsConfigAndRecoversCustomOwnerPath(t *testing.T) {
 	}
 }
 
+func TestServiceRemoveSerializesConsumerRegistrationThroughStop(t *testing.T) {
+	s, r := testUserService(t, "darwin")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	consumerPath := filepath.Join(s.homeDir, "consumer.json")
+	registeredDuringStop := false
+	s.runner = func(name string, args ...string) ([]byte, error) {
+		if name == "launchctl" && len(args) > 0 && args[0] == "bootout" {
+			registeredDuringStop = true
+			if err := SetConsumer(s.ConfigPath, "new-agent", consumerPath, true); err == nil {
+				t.Fatal("consumer registration raced through service removal")
+			}
+		}
+		return r.run(name, args...)
+	}
+	if err := s.Remove(false); err != nil {
+		t.Fatal(err)
+	}
+	if !registeredDuringStop {
+		t.Fatal("service manager was not exercised")
+	}
+	// A caller receives a retryable conflict while removal owns the config,
+	// and may register after removal without losing the successful edit.
+	if err := SetConsumer(s.ConfigPath, "new-agent", consumerPath, true); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.calls)
+	if err := s.Remove(true); err == nil || !strings.Contains(err.Error(), "required by enabled integrations") {
+		t.Fatalf("removal ignored enabled consumer: %v", err)
+	}
+	if len(r.calls) != before {
+		t.Fatal("enabled integration caused a service manager call")
+	}
+	cfg, err := LoadConfig(s.ConfigPath)
+	if err != nil || !cfg.Consumers["new-agent"].Enabled {
+		t.Fatal("successful registration was lost")
+	}
+}
+
 func TestServiceRejectsDifferentConfigAndUnownedDefinitions(t *testing.T) {
 	s, r := testUserService(t, "linux")
 	if err := s.Reconcile(); err != nil {

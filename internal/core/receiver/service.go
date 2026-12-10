@@ -184,6 +184,23 @@ func (s Service) Remove(keepConfig bool) error {
 		return err
 	}
 	defer lock.Close()
+	// Keep consumer registration serialized through the final demand check and
+	// removal. Lifecycle operations always take the service lock before this
+	// config lock; SetConsumer releases its config lock before reconciliation.
+	configLock, err := lockRuntime(p.config + ".write.lock")
+	if err != nil {
+		return errors.New("receiver configuration is being updated; retry the operation")
+	}
+	defer configLock.Close()
+	cfg, err := LoadConfig(p.config)
+	if err != nil {
+		return err
+	}
+	for _, consumer := range cfg.Consumers {
+		if consumer.Enabled {
+			return errors.New("shared receiver is required by enabled integrations; disable or remove those integrations first")
+		}
+	}
 	if err = s.stopLocked(p); err != nil {
 		return err
 	}

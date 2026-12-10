@@ -17,6 +17,7 @@ import (
 
 var reconcileReceiver = func(s receiver.Service) error { return s.Reconcile() }
 var stopReceiver = func(s receiver.Service) error { return s.Stop() }
+var removeReceiverService = func(s receiver.Service, keep bool) error { return s.Remove(keep) }
 var removeReceiver = func(s receiver.Service, keep bool) error {
 	path, err := s.ResolvedConfigPath()
 	if err != nil {
@@ -130,30 +131,27 @@ See docs/receiver.md for destination, authentication, and resource settings.
 		return stopReceiver(svc)
 	}
 	if command == "remove" {
-		cfg, loadErr := receiver.LoadConfig(absolute)
-		if loadErr != nil {
-			return loadErr
-		}
-		for _, consumer := range cfg.Consumers {
-			if consumer.Enabled {
-				return errors.New("shared receiver is required by enabled integrations; disable or remove those integrations first")
-			}
-		}
 		// Retained configuration is disabled so a later install cannot silently
-		// re-enable a receiver the user deliberately removed.
-		if !*purge {
-			if _, err := os.Stat(absolute); err == nil {
-				cfg, err := receiver.LoadConfig(absolute)
-				if err != nil {
-					return err
+		// re-enable a receiver the user deliberately removed. Recheck consumer
+		// demand inside the shared write lock rather than saving a stale snapshot.
+		if _, err := os.Stat(absolute); err == nil {
+			if err = receiver.UpdateConfig(absolute, func(cfg *receiver.Config) error {
+				for _, consumer := range cfg.Consumers {
+					if consumer.Enabled {
+						return errors.New("shared receiver is required by enabled integrations; disable or remove those integrations first")
+					}
 				}
 				cfg.Enabled = false
-				if err = receiver.SaveConfig(absolute, cfg); err != nil {
-					return err
-				}
+				return nil
+			}); err != nil {
+				return err
 			}
+		} else if !os.IsNotExist(err) {
+			return err
 		}
-		if err = removeReceiver(svc, !*purge); err != nil {
+		// Service.Remove holds the same write lock and checks demand again, so
+		// an integration registered after the edit is never silently disabled.
+		if err = removeReceiverService(svc, !*purge); err != nil {
 			return err
 		}
 		printSingleDetail("Receiver", "removed")
