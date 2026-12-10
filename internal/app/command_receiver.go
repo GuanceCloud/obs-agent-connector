@@ -16,7 +16,29 @@ import (
 
 var reconcileReceiver = func(s receiver.Service) error { return s.Reconcile() }
 var stopReceiver = func(s receiver.Service) error { return s.Stop() }
-var removeReceiver = func(s receiver.Service, keep bool) error { return s.Remove(keep) }
+var removeReceiver = func(s receiver.Service, keep bool) error {
+	path, err := s.ResolvedConfigPath()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		cfg, err := receiver.LoadConfig(path)
+		if err != nil {
+			return err
+		}
+		cfg.Enabled = false
+		for name, consumer := range cfg.Consumers {
+			consumer.Enabled = false
+			cfg.Consumers[name] = consumer
+		}
+		if err = receiver.SaveConfig(path, cfg); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return s.Remove(keep)
+}
 
 func receiverCommand(args []string) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
@@ -109,6 +131,15 @@ See docs/receiver.md for destination, authentication, and resource settings.
 		return stopReceiver(svc)
 	}
 	if command == "remove" {
+		cfg, loadErr := receiver.LoadConfig(absolute)
+		if loadErr != nil {
+			return loadErr
+		}
+		for _, consumer := range cfg.Consumers {
+			if consumer.Enabled {
+				return errors.New("shared receiver is required by enabled integrations; disable or remove those integrations first")
+			}
+		}
 		// Retained configuration is disabled so a later install cannot silently
 		// re-enable a receiver the user deliberately removed.
 		if !*purge {
@@ -138,7 +169,7 @@ See docs/receiver.md for destination, authentication, and resource settings.
 		if err != nil {
 			return err
 		}
-		printDetails([][2]string{{"Config", absolute}, {"Enabled", fmt.Sprint(cfg.Enabled)}, {"Listen", cfg.Listen}, {"Installed", fmt.Sprint(status.Installed)}, {"Running", fmt.Sprint(status.Running)}, {"Manager", status.Manager}})
+		printDetails([][2]string{{"Config", absolute}, {"Enabled", fmt.Sprint(cfg.Active())}, {"Manual demand", fmt.Sprint(cfg.Enabled)}, {"Listen", cfg.Listen}, {"Installed", fmt.Sprint(status.Installed)}, {"Running", fmt.Sprint(status.Running)}, {"Manager", status.Manager}})
 		return nil
 	}
 	cfg, err := receiver.LoadConfig(absolute)
@@ -216,6 +247,9 @@ See docs/receiver.md for destination, authentication, and resource settings.
 		}
 	}
 	printDetails(rows)
+	if !cfg.Enabled && cfg.Active() {
+		printSingleDetail("Note", "The shared service remains required by an enabled integration.")
+	}
 	return nil
 }
 

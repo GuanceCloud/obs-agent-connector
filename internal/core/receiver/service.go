@@ -78,7 +78,7 @@ func (s Service) Reconcile() error {
 	if err != nil {
 		return err
 	}
-	if !cfg.Enabled {
+	if !cfg.Active() {
 		return s.stopLocked(p)
 	}
 	if err = cfg.ValidateFiles(); err != nil {
@@ -214,7 +214,7 @@ func (s Service) Status() (ServiceStatus, error) {
 		status.Manager = "Task Scheduler"
 	}
 	if cfg, e := LoadConfig(p.config); e == nil {
-		status.Enabled = cfg.Enabled
+		status.Enabled = cfg.Active()
 	} else {
 		return status, e
 	}

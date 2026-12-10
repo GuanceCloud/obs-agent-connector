@@ -22,13 +22,21 @@ obs-agent-connector receiver status
 
 `configure` enables the receiver and automatically registers and starts its
 user service. The default listener is `127.0.0.1:14318`. An unconfigured or
-disabled receiver does not run a service. Installing an Agent that uses Hooks
+disabled receiver with no enabled integration consumers does not run a service. Installing an Agent that uses Hooks
 does not require this receiver.
 
 The destination must accept standard OTLP. The receiver does not inherit the
 connector's GTrace endpoint or `X-Token`: those defaults belong to Agent
 integrations. Use `--header KEY=VALUE` for destination authentication when needed.
 Ingress authentication is separate from destination authentication.
+
+Integrations can register their own consumer demand and product processor.
+These use `/agents/<consumer>/v1/traces`, `/v1/metrics`, and `/v1/logs` under
+that consumer's prefix, sharing the same listener and bounded ingress queue.
+Product processing is explicit; standard paths retain their original forwarding
+behavior. A consumer can run without a generic forwarding destination. The
+processor implementation must be registered by the executable, so unknown
+consumers fail startup rather than being mislabeled or silently forwarded.
 
 Change the listener without changing the destination:
 
@@ -157,6 +165,10 @@ Validation, decoding, connection buffers, and the Go runtime also use memory.
 Parsing concurrency is limited to the worker count. Requests also have a
 structure limit of 64 nesting levels and 131,072 Protobuf fields or JSON tokens
 to bound decoding work; overly complex requests are rejected before decoding.
+JSON uses one bounded structural/identifier pass followed by official Protobuf
+JSON validation. Unknown fields use the same depth and token budget. When all
+validation slots are occupied, the receiver returns HTTP 503 without reading
+the new request body instead of parking additional uploads behind slow clients.
 
 The receiver uses an in-memory queue and performs short, bounded retries for
 transient failures. A full queue returns HTTP 503. HTTP 200 acknowledges
@@ -187,6 +199,10 @@ obs-agent-connector receiver remove --purge-config
 ```
 
 `disable` stops and unregisters the service while retaining configuration.
+If an enabled integration still requires it, `disable` removes only manual
+demand and the service keeps running. `remove` refuses while enabled integration
+consumers exist; disable or remove those integrations first. Connector-wide
+uninstall clears all demand before stopping the service.
 `enable` starts it again using the saved configuration. `remove` unregisters the
 service and keeps a disabled config by default; `--purge-config` deletes that
 managed configuration. `status` is read-only. `receiver run --config <path>` runs

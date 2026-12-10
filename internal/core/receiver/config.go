@@ -22,25 +22,26 @@ const DefaultListen = "127.0.0.1:14318"
 // Config is independent of Agent plugin configuration. Endpoint is a standard
 // OTLP/HTTP base URL, not a GTrace semantic-conversion endpoint.
 type Config struct {
-	Enabled         bool              `json:"enabled"`
-	Listen          string            `json:"listen"`
-	AllowRemote     bool              `json:"allow_remote,omitempty"`
-	AuthToken       string            `json:"auth_token,omitempty"`
-	TLSCertFile     string            `json:"tls_cert_file,omitempty"`
-	TLSKeyFile      string            `json:"tls_key_file,omitempty"`
-	Endpoint        string            `json:"endpoint,omitempty"`
-	TracesEndpoint  string            `json:"traces_endpoint,omitempty"`
-	MetricsEndpoint string            `json:"metrics_endpoint,omitempty"`
-	LogsEndpoint    string            `json:"logs_endpoint,omitempty"`
-	Headers         map[string]string `json:"headers,omitempty"`
-	CAFile          string            `json:"ca_file,omitempty"`
-	MaxRequestBytes int64             `json:"max_request_bytes,omitempty"`
-	MaxQueueBytes   int64             `json:"max_queue_bytes,omitempty"`
-	QueueCapacity   int               `json:"queue_capacity,omitempty"`
-	Workers         int               `json:"workers,omitempty"`
-	MaxConnections  int               `json:"max_connections,omitempty"`
-	TimeoutMS       int               `json:"timeout_ms,omitempty"`
-	MaxAttempts     int               `json:"max_attempts,omitempty"`
+	Enabled         bool                `json:"enabled"`
+	Consumers       map[string]Consumer `json:"consumers,omitempty"`
+	Listen          string              `json:"listen"`
+	AllowRemote     bool                `json:"allow_remote,omitempty"`
+	AuthToken       string              `json:"auth_token,omitempty"`
+	TLSCertFile     string              `json:"tls_cert_file,omitempty"`
+	TLSKeyFile      string              `json:"tls_key_file,omitempty"`
+	Endpoint        string              `json:"endpoint,omitempty"`
+	TracesEndpoint  string              `json:"traces_endpoint,omitempty"`
+	MetricsEndpoint string              `json:"metrics_endpoint,omitempty"`
+	LogsEndpoint    string              `json:"logs_endpoint,omitempty"`
+	Headers         map[string]string   `json:"headers,omitempty"`
+	CAFile          string              `json:"ca_file,omitempty"`
+	MaxRequestBytes int64               `json:"max_request_bytes,omitempty"`
+	MaxQueueBytes   int64               `json:"max_queue_bytes,omitempty"`
+	QueueCapacity   int                 `json:"queue_capacity,omitempty"`
+	Workers         int                 `json:"workers,omitempty"`
+	MaxConnections  int                 `json:"max_connections,omitempty"`
+	TimeoutMS       int                 `json:"timeout_ms,omitempty"`
+	MaxAttempts     int                 `json:"max_attempts,omitempty"`
 }
 
 func DefaultConfig() Config {
@@ -135,7 +136,19 @@ func (c Config) Validate() error {
 	if c.AuthToken != "" && (len(c.AuthToken) < 32 || strings.ContainsAny(c.AuthToken, "\r\n")) {
 		return errors.New("receiver auth_token must contain at least 32 characters and no line breaks")
 	}
-	if c.Enabled && c.Endpoint == "" && c.TracesEndpoint == "" && c.MetricsEndpoint == "" && c.LogsEndpoint == "" {
+	activeConsumers := 0
+	if len(c.Consumers) > 16 {
+		return errors.New("receiver supports at most 16 consumer registrations")
+	}
+	for name, consumer := range c.Consumers {
+		if !validConsumerName(name) || consumer.ConfigFile == "" || !filepath.IsAbs(consumer.ConfigFile) {
+			return errors.New("receiver consumer requires a valid name and absolute config_file")
+		}
+		if consumer.Enabled {
+			activeConsumers++
+		}
+	}
+	if c.Active() && activeConsumers == 0 && c.Endpoint == "" && c.TracesEndpoint == "" && c.MetricsEndpoint == "" && c.LogsEndpoint == "" {
 		return errors.New("enabled receiver requires at least one OTLP destination")
 	}
 	for _, value := range []string{c.Endpoint, c.TracesEndpoint, c.MetricsEndpoint, c.LogsEndpoint} {
@@ -178,7 +191,7 @@ func (c Config) Validate() error {
 // ValidateFiles checks static TLS material before replacing a healthy service.
 // Disabled configurations can still be stopped after their certificates vanish.
 func (c Config) ValidateFiles() error {
-	if !c.Enabled {
+	if !c.Active() {
 		return nil
 	}
 	if c.TLSCertFile != "" {

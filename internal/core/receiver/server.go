@@ -47,6 +47,7 @@ var errPayloadComplexity = errors.New("OTLP request exceeds decoder complexity l
 type Stats struct {
 	Accepted        uint64 `json:"accepted"`
 	Exported        uint64 `json:"exported"`
+	Processed       uint64 `json:"processed"`
 	Failed          uint64 `json:"failed"`
 	Dropped         uint64 `json:"dropped"`
 	Retried         uint64 `json:"retried"`
@@ -58,6 +59,7 @@ type Stats struct {
 
 type exportJob struct {
 	signal, contentType string
+	consumer            string
 	body                []byte
 }
 
@@ -73,6 +75,8 @@ type Server struct {
 	cancel          context.CancelFunc
 	done            chan struct{}
 	closeOnce       sync.Once
+	processorClose  sync.Once
+	processors      map[string]Processor
 	mu              sync.Mutex
 	accepting       bool
 	served          bool
@@ -86,16 +90,26 @@ func ConfigFingerprint(c Config) string {
 	return hex.EncodeToString(hash[:16])
 }
 
-func New(c Config) (*Server, error) {
+func New(c Config, registered ...map[string]Processor) (*Server, error) {
 	c = c.WithDefaults()
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	if !c.Enabled {
+	if !c.Active() {
 		return nil, errors.New("receiver is disabled")
 	}
 	if err := c.ValidateFiles(); err != nil {
 		return nil, err
+	}
+	processors := map[string]Processor{}
+	for name, consumer := range c.Consumers {
+		if !consumer.Enabled {
+			continue
+		}
+		if len(registered) == 0 || registered[0][name] == nil {
+			return nil, errors.New("receiver consumer processor is not registered: " + name)
+		}
+		processors[name] = registered[0][name]
 	}
 	// Keep configuration immutable even if a caller changes its original map.
 	headers := make(map[string]string, len(c.Headers))
@@ -103,6 +117,11 @@ func New(c Config) (*Server, error) {
 		headers[key] = value
 	}
 	c.Headers = headers
+	consumers := make(map[string]Consumer, len(c.Consumers))
+	for name, consumer := range c.Consumers {
+		consumers[name] = consumer
+	}
+	c.Consumers = consumers
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
 	if c.CAFile != "" {
 		body, err := os.ReadFile(c.CAFile)
@@ -126,7 +145,7 @@ func New(c Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: c, transport: transport, workerCtx: ctx, cancel: cancel,
-		jobs: make(chan exportJob, c.QueueCapacity), validationSlots: make(chan struct{}, c.Workers), done: make(chan struct{}), accepting: true}
+		jobs: make(chan exportJob, c.QueueCapacity), validationSlots: make(chan struct{}, c.Workers), done: make(chan struct{}), accepting: true, processors: processors}
 	s.client = &http.Client{Transport: transport, Timeout: time.Duration(c.TimeoutMS) * time.Millisecond,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var workers sync.WaitGroup
@@ -155,7 +174,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/health", s.health)
 	for _, signal := range []string{"traces", "metrics", "logs"} {
 		kind := signal
-		mux.HandleFunc("/v1/"+kind, func(w http.ResponseWriter, req *http.Request) { s.receive(kind, w, req) })
+		mux.HandleFunc("/v1/"+kind, func(w http.ResponseWriter, req *http.Request) { s.receive("", kind, w, req) })
+		for consumer := range s.processors {
+			name := consumer
+			mux.HandleFunc("/agents/"+name+"/v1/"+kind, func(w http.ResponseWriter, req *http.Request) { s.receive(name, kind, w, req) })
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if s.cfg.AuthToken != "" && subtle.ConstantTimeCompare([]byte(req.Header.Get("Authorization")), []byte("Bearer "+s.cfg.AuthToken)) != 1 {
@@ -210,13 +233,13 @@ func (s *Server) releaseReservation() {
 	s.mu.Unlock()
 }
 
-func (s *Server) receive(signal string, w http.ResponseWriter, req *http.Request) {
+func (s *Server) receive(consumer, signal string, w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		s.reject(w, req, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
-	if s.cfg.SignalEndpoint(signal) == "" {
+	if consumer == "" && s.cfg.SignalEndpoint(signal) == "" {
 		s.reject(w, req, http.StatusNotFound, "signal destination is not configured")
 		return
 	}
@@ -239,6 +262,12 @@ func (s *Server) receive(signal string, w http.ResponseWriter, req *http.Request
 		defer func() { <-s.validationSlots }()
 	case <-req.Context().Done():
 		s.reject(w, req, http.StatusRequestTimeout, "request canceled before validation")
+		return
+	default:
+		// Do not park handlers behind slow uploads or expensive validation.
+		// The producer can retry within its own bounded export policy.
+		w.Header().Set("Retry-After", "1")
+		s.reject(w, req, http.StatusServiceUnavailable, "receiver validation capacity is full")
 		return
 	}
 	if !s.reserve() {
@@ -294,7 +323,7 @@ func (s *Server) receive(signal string, w http.ResponseWriter, req *http.Request
 		s.stats.QueueBytes -= s.cfg.MaxRequestBytes - int64(len(body))
 		// The request reservation includes queue and in-flight jobs, so this
 		// buffered send cannot block while the queue is accepting requests.
-		s.jobs <- exportJob{signal: signal, contentType: contentType, body: body}
+		s.jobs <- exportJob{signal: signal, contentType: contentType, body: body, consumer: consumer}
 		reserved = false
 	}
 	s.mu.Unlock()
@@ -319,14 +348,20 @@ func validatePayload(signal, contentType string, body []byte) (int, error) {
 	}
 	var err error
 	if contentType == "application/json" {
-		if err = checkJSONComplexity(body); err != nil {
+		// OTLP JSON represents trace/span IDs as hex, unlike ordinary ProtoJSON
+		// bytes fields. One bounded walk checks both IDs and structural cost,
+		// including unknown fields. The official decoder still validates all
+		// known field types; neither pass changes the forwarded bytes.
+		decoder := &boundedJSONDecoder{Decoder: json.NewDecoder(bytes.NewReader(body)), remaining: maxPayloadFields}
+		decoder.UseNumber()
+		if err = checkJSONIDs(decoder, message.ProtoReflect().Descriptor()); err != nil {
 			return 0, err
 		}
-		// OTLP JSON represents trace/span IDs as hex, unlike ordinary ProtoJSON
-		// bytes fields. Validate those IDs explicitly without re-encoding any
-		// payload. The generic decoder is used only to count signal records.
-		if err = checkJSONIDs(json.NewDecoder(bytes.NewReader(body)), message.ProtoReflect().Descriptor()); err != nil {
-			return 0, err
+		if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
+			if err != nil {
+				return 0, err
+			}
+			return 0, errors.New("unexpected trailing OTLP JSON")
 		}
 		err = (protojson.UnmarshalOptions{DiscardUnknown: true, RecursionLimit: 64}).Unmarshal(body, message)
 	} else {
@@ -363,34 +398,35 @@ func validatePayload(signal, contentType string, body []byte) (int, error) {
 	return count, nil
 }
 
-func checkJSONComplexity(body []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.UseNumber()
-	depth, budget := 0, maxPayloadFields
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
+// Every token consumed by ID validation or by skipping an unknown value uses
+// this shared budget. Combining the checks avoids a separate full JSON walk.
+type boundedJSONDecoder struct {
+	*json.Decoder
+	remaining int
+	depth     int
+}
+
+func (d *boundedJSONDecoder) Token() (json.Token, error) {
+	token, err := d.Decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	d.remaining--
+	if d.remaining < 0 {
+		return nil, errPayloadComplexity
+	}
+	if delimiter, ok := token.(json.Delim); ok {
+		switch delimiter {
+		case '{', '[':
+			d.depth++
+		case '}', ']':
+			d.depth--
 		}
-		if err != nil {
-			return err
-		}
-		budget--
-		if budget < 0 {
-			return errPayloadComplexity
-		}
-		if delim, ok := token.(json.Delim); ok {
-			switch delim {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-			}
-			if depth > maxPayloadDepth {
-				return errPayloadComplexity
-			}
+		if d.depth > maxPayloadDepth {
+			return nil, errPayloadComplexity
 		}
 	}
+	return token, nil
 }
 
 func checkProtoComplexity(body []byte, descriptor protoreflect.MessageDescriptor, depth int, budget *int) error {
@@ -456,8 +492,7 @@ func checkProtoComplexity(body []byte, descriptor protoreflect.MessageDescriptor
 	return nil
 }
 
-func checkJSONIDs(decoder *json.Decoder, descriptor protoreflect.MessageDescriptor) error {
-	decoder.UseNumber()
+func checkJSONIDs(decoder *boundedJSONDecoder, descriptor protoreflect.MessageDescriptor) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -526,8 +561,11 @@ func checkJSONIDs(decoder *json.Decoder, descriptor protoreflect.MessageDescript
 			if len(value) != expected {
 				return errors.New("invalid OTLP identifier length")
 			}
-			if _, err = hex.DecodeString(value); err != nil {
-				return errors.New("invalid OTLP identifier hex")
+			for index := 0; index < len(value); index++ {
+				ch := value[index]
+				if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f' || ch >= 'A' && ch <= 'F') {
+					return errors.New("invalid OTLP identifier hex")
+				}
 			}
 		} else if err = skipJSONValue(decoder); err != nil {
 			return err
@@ -537,7 +575,7 @@ func checkJSONIDs(decoder *json.Decoder, descriptor protoreflect.MessageDescript
 	return err
 }
 
-func skipJSONValue(decoder *json.Decoder) error {
+func skipJSONValue(decoder *boundedJSONDecoder) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
@@ -589,7 +627,11 @@ func (s *Server) finish(job exportJob, ok bool, rejected uint64) {
 	s.stats.QueueRequests--
 	s.stats.QueueBytes -= int64(len(job.body))
 	if ok {
-		s.stats.Exported++
+		if job.consumer != "" {
+			s.stats.Processed++
+		} else {
+			s.stats.Exported++
+		}
 	} else {
 		s.stats.Failed++
 		s.stats.Dropped++
@@ -598,6 +640,11 @@ func (s *Server) finish(job exportJob, ok bool, rejected uint64) {
 }
 
 func (s *Server) export(job exportJob) (bool, uint64) {
+	if job.consumer != "" {
+		ctx, cancel := context.WithTimeout(s.workerCtx, time.Duration(s.cfg.TimeoutMS)*time.Millisecond)
+		defer cancel()
+		return s.processors[job.consumer].Process(ctx, job.signal, job.contentType, job.body) == nil, 0
+	}
 	for attempt := 0; attempt < s.cfg.MaxAttempts; attempt++ {
 		req, err := http.NewRequestWithContext(s.workerCtx, http.MethodPost, s.cfg.SignalEndpoint(job.signal), bytes.NewReader(job.body))
 		if err != nil {
@@ -778,9 +825,11 @@ func (s *Server) Close(ctx context.Context) error {
 	select {
 	case <-s.done:
 		s.cancel()
+		s.closeProcessors(ctx)
 		return nil
 	case <-ctx.Done():
 		s.cancel()
+		s.closeProcessors(ctx)
 		s.mu.Lock()
 		server := s.httpServer
 		s.mu.Unlock()
@@ -789,6 +838,14 @@ func (s *Server) Close(ctx context.Context) error {
 		}
 		return ctx.Err()
 	}
+}
+
+func (s *Server) closeProcessors(ctx context.Context) {
+	s.processorClose.Do(func() {
+		for _, p := range s.processors {
+			_ = p.Close(ctx)
+		}
+	})
 }
 
 type connectionLimitedListener struct {

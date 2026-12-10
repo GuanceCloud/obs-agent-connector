@@ -449,18 +449,25 @@ func TestConcurrentRequestsUseOneBoundedQueue(t *testing.T) {
 	s := testReceiver(t, Config{Endpoint: backend.URL, Workers: 3, QueueCapacity: 32, MaxRequestBytes: 4096, MaxQueueBytes: 128 << 10})
 	body, _ := marshalFixtureJSON(signalFixtures()["logs"])
 	var group sync.WaitGroup
+	var accepted, rejected atomic.Uint64
 	for n := 0; n < 20; n++ {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			if response := submit(t, s, "logs", "application/json", body, nil); response.Code != 200 {
+			response := submit(t, s, "logs", "application/json", body, nil)
+			switch response.Code {
+			case 200:
+				accepted.Add(1)
+			case 503:
+				rejected.Add(1)
+			default:
 				t.Errorf("concurrent ingestion: %d", response.Code)
 			}
 		}()
 	}
 	group.Wait()
-	stats := waitStats(t, s, func(v Stats) bool { return v.Exported == 20 })
-	if stats.Accepted != 20 || stats.QueueBytes != 0 || stats.Dropped != 0 {
+	stats := waitStats(t, s, func(v Stats) bool { return v.Exported == accepted.Load() && v.QueueRequests == 0 })
+	if accepted.Load() == 0 || accepted.Load()+rejected.Load() != 20 || stats.Accepted != accepted.Load() || stats.Rejected != rejected.Load() || stats.QueueBytes != 0 || stats.Dropped != 0 {
 		t.Fatalf("concurrent stats: %+v", stats)
 	}
 }
