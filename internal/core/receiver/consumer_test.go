@@ -190,3 +190,25 @@ func TestConsumerConfigurationRevisionAndAtomicEdits(t *testing.T) {
 		t.Fatal("configuration edit lost unrelated demand or listener values")
 	}
 }
+
+func TestConsumerRemovalDoesNotRecreateMissingConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unused", "receiver.json")
+	if err := SetConsumer(path, "sample", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("unregister created an unused receiver directory: %v", err)
+	}
+	if err := SetConsumer(path, "sample", filepath.Join(t.TempDir(), "producer.json"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetConsumer(path, "sample", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unregister recreated removed configuration: %v", err)
+	}
+}

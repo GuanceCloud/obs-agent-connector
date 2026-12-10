@@ -102,7 +102,24 @@ func SetConsumer(path, name, configFile string, enabled bool) error {
 	if !validConsumerName(name) {
 		return errors.New("invalid receiver consumer name")
 	}
-	return UpdateConfig(path, func(cfg *Config) error {
+	if configFile == "" {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	// A connector-wide uninstall may remove the common configuration before
+	// individual integrations unregister. Deletion must never recreate it.
+	skipMissing := errors.New("receiver configuration was already removed")
+	err := UpdateConfig(path, func(cfg *Config) error {
+		if configFile == "" {
+			if _, err := os.Stat(path); os.IsNotExist(err) {
+				return skipMissing
+			} else if err != nil {
+				return err
+			}
+		}
 		if cfg.Consumers == nil {
 			cfg.Consumers = map[string]Consumer{}
 		}
@@ -117,6 +134,10 @@ func SetConsumer(path, name, configFile string, enabled bool) error {
 		}
 		return nil
 	})
+	if errors.Is(err, skipMissing) {
+		return nil
+	}
+	return err
 }
 
 func closeProcessorSet(processors map[string]Processor) {
