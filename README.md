@@ -11,6 +11,7 @@ The current stable release is [v0.1.30](https://github.com/GuanceCloud/obs-agent
 - Local Agent discovery, installation, updates, status, configuration, enable/disable, and removal.
 - Shared endpoint and X-Token defaults, automatically generated Agent identities, and configuration-preserving plugin updates.
 - CLI version checks and self-update with `version -u`.
+- Optional shared OTLP/HTTP receiver for Trace, Metrics, and Logs, with a configurable listener and user-service lifecycle.
 - Verified release packages and native installers for macOS, Linux, and Windows on AMD64 and ARM64.
 
 ## Install
@@ -139,6 +140,7 @@ GitHub Actions runs CI on pushes and pull requests. The manual `Package` workflo
 - [Command reference](docs/commands.md)
 - [Plugin matrix](docs/plugins.md)
 - [Distribution guide](docs/distribution.md)
+- [Shared OTLP receiver](docs/receiver.md)
 - [DCode checkpoint collection](docs/dcode-checkpoint-collection.md)
 - [Release notes](docs/releases/v0.1.30.md)
 

@@ -309,6 +309,11 @@ func buildSelfUpdateCommand(tag string, cfg connectorConfig) (string, string, er
 	}
 
 	installDir := filepath.Dir(executablePath)
+	configPath, err := connectorConfigPath()
+	if err != nil {
+		return "", "", err
+	}
+	configDir := filepath.Dir(configPath)
 	downloadBase := strings.TrimRight(cfg.DownloadBaseURL, "/")
 	if repo, ok := githubReleaseRepo(cfg.DownloadBaseURL); ok {
 		downloadBase = "https://github.com/" + repo + "/releases/download/" + tag
@@ -316,24 +321,26 @@ func buildSelfUpdateCommand(tag string, cfg connectorConfig) (string, string, er
 
 	if runtime.GOOS == "windows" {
 		command := fmt.Sprintf(
-			"powershell -ExecutionPolicy Bypass -Command \"$installer = Join-Path $env:TEMP 'obs-agent-connector-install.ps1'; Invoke-WebRequest -Uri %s -OutFile $installer; & $installer -BinaryOnly -Version %s -InstallDir %s -DownloadBaseUrl %s\"",
+			"powershell -ExecutionPolicy Bypass -Command \"$installer = Join-Path $env:TEMP 'obs-agent-connector-install.ps1'; Invoke-WebRequest -Uri %s -OutFile $installer; & $installer -BinaryOnly -Version %s -InstallDir %s -DownloadBaseUrl %s -ConfigDir %s\"",
 			powershellSingleQuote(downloadBase+"/install.ps1?v="+url.QueryEscape(tag)),
 			powershellSingleQuote(tag),
 			powershellSingleQuote(installDir),
 			powershellSingleQuote(downloadBase),
+			powershellSingleQuote(configDir),
 		)
 		return command, "", nil
 	}
 
 	installerPath := "/tmp/obs-agent-connector-install.sh"
 	command := fmt.Sprintf(
-		"curl -fsSL -o %s %s && sh %s --binary-only --version %s --install-dir %s --download-base-url %s",
+		"curl -fsSL -o %s %s && sh %s --binary-only --version %s --install-dir %s --download-base-url %s --config-dir %s",
 		shellQuote(installerPath),
 		shellQuote(downloadBase+"/install.sh?v="+url.QueryEscape(tag)),
 		shellQuote(installerPath),
 		shellQuote(tag),
 		shellQuote(installDir),
 		shellQuote(downloadBase),
+		shellQuote(configDir),
 	)
 	return command, "If the current install directory requires elevated permissions, run the command with suitable privileges.", nil
 }

@@ -35,12 +35,12 @@ build() {
 
 package_tar() {
   local name="$1"
-  tar -C "${DIST_DIR}" -czf "${DIST_DIR}/${name}.tar.gz" "${name}"
+  COPYFILE_DISABLE=1 tar -C "${DIST_DIR}" -czf "${DIST_DIR}/${name}.tar.gz" "${name}" LICENSE THIRD_PARTY_NOTICES
 }
 
 package_zip() {
   local name="$1"
-  (cd "${DIST_DIR}" && zip -q "${name}.zip" "${name}.exe")
+  (cd "${DIST_DIR}" && zip -q "${name}.zip" "${name}.exe" LICENSE THIRD_PARTY_NOTICES)
 }
 
 write_checksums() {
@@ -62,6 +62,8 @@ build windows arm64
 
 install -m 0755 "${ROOT_DIR}/scripts/install.sh" "${DIST_DIR}/install.sh"
 install -m 0644 "${ROOT_DIR}/scripts/install.ps1" "${DIST_DIR}/install.ps1"
+install -m 0644 "${ROOT_DIR}/LICENSE" "${DIST_DIR}/LICENSE"
+install -m 0644 "${ROOT_DIR}/THIRD_PARTY_NOTICES" "${DIST_DIR}/THIRD_PARTY_NOTICES"
 
 package_tar "${APP_NAME}-darwin-arm64"
 package_tar "${APP_NAME}-darwin-amd64"

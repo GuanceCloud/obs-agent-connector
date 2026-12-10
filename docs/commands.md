@@ -22,12 +22,20 @@ obs-agent-connector <command> [arguments]
 | `remove <agent>` | Remove one installed Agent plugin. Built-in Agents also remove their connector-managed directory. Antigravity keeps its managed directory unless `--purge-config` is used. Legacy and external configuration is kept by default. |
 | `uninstall` | Uninstall all managed built-in adapters and then remove `obs-agent-connector`, its config, and its managed PATH entry. |
 | `version` | Show the current CLI version, check the latest GitHub release, and print or run a matching self-update action when a newer release is available. |
+| `receiver` | Configure and manage optional shared OTLP/HTTP Trace, Metrics, and Logs ingress. See the [receiver guide](receiver.md). |
 
 Tables and details fit the current terminal width. Long paths may be abbreviated
 in tables, and very narrow terminals show each row as labeled fields. Redirect
 output to a file to capture complete paths, for example `obs-agent-connector list > list.txt`.
 
 Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
+
+The shared receiver is configured separately from Agent plugins. For example,
+`obs-agent-connector receiver configure --endpoint http://127.0.0.1:4318`
+enables a user service listening on `127.0.0.1:14318`; both the listener and
+destination are configurable. `receiver status`, `receiver disable`, and
+`receiver remove` manage that service without changing Agent registrations.
+Remote access and authentication are described in the [receiver guide](receiver.md).
 
 ## Bootstrap
 

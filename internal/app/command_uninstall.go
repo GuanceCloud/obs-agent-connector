@@ -10,6 +10,7 @@ import (
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
@@ -52,6 +53,7 @@ func uninstallConnector(args []string) error {
 	fmt.Println("Uninstall plan:")
 	rows := make([][2]string, 0, 7+len(unixPathFiles))
 	rows = append(rows, [2]string{"Binary", executablePath})
+	rows = append(rows, [2]string{"OTLP receiver", "stop and remove the shared user service"})
 	managedFilesMode := "Remove managed config, logs, and state."
 	if *keepConfig {
 		managedFilesMode = "Keep managed config and remove Hooks, logs, and state."
@@ -99,6 +101,11 @@ func uninstallConnector(args []string) error {
 			printDetails(managedDesktopPlan(desktopPaths))
 		}
 		removeDesktopMachine = present
+	}
+
+	// Stop the shared user service before removing any managed executable.
+	if err := removeReceiver(receiver.Service{}, *keepConfig); err != nil {
+		return fmt.Errorf("stop shared receiver before uninstall: %w", err)
 	}
 
 	desktopHome, err := uninstallDesktopHome(removeDesktopMachine)

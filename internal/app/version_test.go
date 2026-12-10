@@ -1,10 +1,27 @@
 package app
 
 import (
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestSelfUpdateKeepsCustomConnectorConfigDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "custom connector configuration")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", filepath.Join(dir, "connector.json"))
+	command, _, err := buildSelfUpdateCommand("v9.9.9", connectorConfig{DownloadBaseURL: "https://example.invalid/connector"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--config-dir " + shellQuote(dir)
+	if runtime.GOOS == "windows" {
+		want = "-ConfigDir " + powershellSingleQuote(dir)
+	}
+	if !strings.Contains(command, want) {
+		t.Fatal("self-update lost the custom connector config directory")
+	}
+}
 
 func TestGitHubReleaseRepoFromVersionPinnedDownloadBase(t *testing.T) {
 	repo, ok := githubReleaseRepo("https://github.com/GuanceCloud/obs-agent-connector/releases/download/v0.1.8")

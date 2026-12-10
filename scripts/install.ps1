@@ -92,10 +92,17 @@ if ($MyInvocation.InvocationName -eq ".") {
   return
 }
 
+if ((-not $PSBoundParameters.ContainsKey("ConfigDir")) -and $env:OBS_AGENT_CONNECTOR_CONFIG) {
+  $ConfigDir = Split-Path -Parent $env:OBS_AGENT_CONNECTOR_CONFIG
+}
 if (-not $ConfigDir) {
   $ConfigDir = Join-Path $HOME ".obs-agent-connector"
 }
 $ConfigPath = Join-Path $ConfigDir "config.json"
+if ((-not $PSBoundParameters.ContainsKey("ConfigDir")) -and $env:OBS_AGENT_CONNECTOR_CONFIG) {
+  $ConfigPath = $env:OBS_AGENT_CONNECTOR_CONFIG
+}
+$ReceiverConfigPath = Join-Path (Join-Path (Split-Path -Parent $ConfigPath) "receiver") "config.json"
 
 if (-not $DownloadBaseUrl) {
   $DownloadBaseUrl = $env:DOWNLOAD_BASE_URL
@@ -189,6 +196,13 @@ $BinaryName = "$AssetBaseName.exe"
 $DownloadUrl = Add-CacheKey -Url "$DownloadBaseUrl/$AssetName" -Key $Version
 $ChecksumsUrl = Add-CacheKey -Url "$DownloadBaseUrl/SHA256SUMS" -Key $Version
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString("N"))
+$ReceiverUpgradePending = $false
+$ReceiverBinaryChanged = $false
+$ReceiverOldCapable = $false
+$ReceiverNewCapable = $false
+$ReceiverResumeOwned = $false
+$ConnectorPath = Join-Path $InstallDir "$AppName.exe"
+$StagedBinary = $null
 
 try {
   New-Item -ItemType Directory -Path $TempDir | Out-Null
@@ -238,7 +252,35 @@ try {
     Remove-Item -LiteralPath $ProbeConfigPath -Force
   }
 
-  Copy-Item -LiteralPath (Join-Path $TempDir $BinaryName) -Destination (Join-Path $InstallDir "$AppName.exe") -Force
+  $ExtractedConnectorPath = Join-Path $TempDir $BinaryName
+  & $ExtractedConnectorPath receiver --help *> $null
+  $ReceiverNewCapable = ($LASTEXITCODE -eq 0)
+  $ReceiverOwnerPath = Join-Path (Join-Path (Join-Path $HOME ".obs-agent-connector") "receiver") "service-owner.json"
+  $ReceiverResumeOwned = Test-Path -LiteralPath $ReceiverOwnerPath
+  if ($ReceiverResumeOwned -and (-not $ReceiverNewCapable)) {
+    throw "The downloaded release cannot preserve the installed shared receiver service."
+  }
+  $StagedBinary = Join-Path $InstallDir (".$AppName-new-" + [guid]::NewGuid().ToString("N") + ".exe")
+  Copy-Item -LiteralPath $ExtractedConnectorPath -Destination $StagedBinary -Force
+  if (Test-Path -LiteralPath $ConnectorPath) {
+    Copy-Item -LiteralPath $ConnectorPath -Destination (Join-Path $TempDir "previous-binary.exe") -Force
+    & $ConnectorPath receiver --help *> $null
+    $ReceiverOldCapable = ($LASTEXITCODE -eq 0)
+    if ($ReceiverOldCapable) {
+      $ReceiverUpgradePending = $true
+      & $ConnectorPath receiver prepare-upgrade
+      if ($LASTEXITCODE -ne 0) { throw "Failed to stop the shared receiver before replacing its executable." }
+    }
+    elseif ($ReceiverResumeOwned) {
+      throw "The installed binary cannot safely stop the registered receiver service."
+    }
+    [System.IO.File]::Replace($StagedBinary, $ConnectorPath, $null)
+  }
+  else {
+    [System.IO.File]::Move($StagedBinary, $ConnectorPath)
+  }
+  $StagedBinary = $null
+  $ReceiverBinaryChanged = $true
 
   if (-not $BinaryOnly) {
     $ConnectorPath = Join-Path $InstallDir "$AppName.exe"
@@ -260,6 +302,20 @@ try {
       throw "Failed to merge connector config"
     }
   }
+
+  # Reconcile for binary-only updates too. Disabled or absent configuration does
+  # not register a scheduled task or start a process.
+  if ($ReceiverNewCapable) {
+    $ReceiverUpgradePending = $true
+    if ($ReceiverResumeOwned) {
+      & $ConnectorPath receiver reconcile
+    }
+    else {
+      & $ConnectorPath receiver reconcile --config $ReceiverConfigPath
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to reconcile the shared receiver service." }
+  }
+  $ReceiverUpgradePending = $false
 
   if (-not $NoPathUpdate) {
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -285,7 +341,33 @@ try {
     Write-Host "PATH update skipped."
   }
 }
+catch {
+  $InstallError = $_
+  if ($ReceiverUpgradePending) {
+    if ($ReceiverBinaryChanged -and $ReceiverNewCapable) {
+      & $ConnectorPath receiver prepare-upgrade
+      if ($LASTEXITCODE -ne 0) {
+        Write-Warning "Could not stop the new receiver; the executable was not rolled back."
+        throw $InstallError
+      }
+    }
+    $PreviousBinary = Join-Path $TempDir "previous-binary.exe"
+    if ($ReceiverBinaryChanged -and (Test-Path -LiteralPath $PreviousBinary)) {
+      Copy-Item -LiteralPath $PreviousBinary -Destination $ConnectorPath -Force
+      Write-Warning "Restored the previous connector binary after installation failed."
+    }
+    if ($ReceiverOldCapable) {
+      if ($ReceiverResumeOwned) { & $ConnectorPath receiver reconcile }
+      else { & $ConnectorPath receiver reconcile --config $ReceiverConfigPath }
+      if ($LASTEXITCODE -ne 0) { Write-Warning "Failed to restore the previous receiver service." }
+    }
+  }
+  throw $InstallError
+}
 finally {
+  if ($StagedBinary -and (Test-Path -LiteralPath $StagedBinary)) {
+    Remove-Item -LiteralPath $StagedBinary -Force
+  }
   if (Test-Path -LiteralPath $TempDir) {
     Remove-Item -LiteralPath $TempDir -Recurse -Force
   }

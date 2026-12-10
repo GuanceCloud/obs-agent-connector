@@ -1,0 +1,201 @@
+# Shared OTLP Receiver
+
+The shared receiver accepts OTLP/HTTP Trace, Metrics, and Logs on one configurable
+listener. Multiple local or remote producers can use the same user service. It
+preserves their resource attributes, Agent identities, host identities, and
+business fields, then forwards each signal to a configured OTLP/HTTP destination.
+It does not convert arbitrary product telemetry into GTrace semantics.
+
+This is a development capability in the current checkout. Existing Agent
+installations do not automatically use it. Copilot integration with the shared
+receiver is a separate step; configuring this service does not change Copilot
+settings, Hooks, shell profiles, or its existing collection mode.
+
+## Configure and start
+
+Configure a standard OTLP/HTTP destination:
+
+```bash
+obs-agent-connector receiver configure --endpoint http://127.0.0.1:4318
+obs-agent-connector receiver status
+```
+
+`configure` enables the receiver and automatically registers and starts its
+user service. The default listener is `127.0.0.1:14318`. An unconfigured or
+disabled receiver does not run a service. Installing an Agent that uses Hooks
+does not require this receiver.
+
+The destination must accept standard OTLP. The receiver does not inherit the
+connector's GTrace endpoint or `X-Token`: those defaults belong to Agent
+integrations. Use `--header KEY=VALUE` for destination authentication when needed.
+Ingress authentication is separate from destination authentication.
+
+Change the listener without changing the destination:
+
+```bash
+obs-agent-connector receiver configure --listen 127.0.0.1:24318
+```
+
+The configured address is reused after restart and upgrade. A port conflict is
+an error; the receiver does not silently choose another port.
+
+## Protocol and signal destinations
+
+| Signal | Receiver path | Default destination path |
+| --- | --- | --- |
+| Trace | `/v1/traces` | `<endpoint>/v1/traces` |
+| Metrics | `/v1/metrics` | `<endpoint>/v1/metrics` |
+| Logs | `/v1/logs` | `<endpoint>/v1/logs` |
+
+All three paths use the same listener. Producers send HTTP POST requests with
+`application/json` or `application/x-protobuf`. Gzip-compressed requests are
+accepted. This receiver supports OTLP/HTTP, not OTLP/gRPC. Logs means OTLP log
+records; reading log files or receiving Syslog requires a separate collector.
+
+Override complete destination URLs independently:
+
+```bash
+obs-agent-connector receiver configure \
+  --traces-endpoint https://collector.example.com/v1/traces \
+  --metrics-endpoint https://metrics.example.com/v1/metrics \
+  --logs-endpoint https://logs.example.com/v1/logs
+```
+
+An explicit signal URL takes precedence over `--endpoint`. If no base endpoint
+is configured, signals without an explicit destination are rejected rather than
+acknowledged and discarded. At least one destination is required when enabled.
+
+## Authentication and remote access
+
+`configure` generates an ingress bearer token unless a token already exists or
+`--auth-token-file <path>` supplies one. The token is stored in the private
+receiver configuration and is not printed by the CLI. Producers must send:
+
+```text
+Authorization: Bearer <receiver-auth-token>
+```
+
+For an SDK that accepts standard OTLP header configuration, configure
+`OTEL_EXPORTER_OTLP_HEADERS` with `Authorization=Bearer <receiver-auth-token>`
+in that producer's environment. Set its OTLP endpoint to the receiver's URL and
+select a supported HTTP encoding. Use the Agent's own supported settings when
+available. The receiver does not modify producer environments automatically.
+
+Remote listening requires all of the following: an explicit `--allow-remote`,
+a TLS certificate and private key, and an ingress token of at least 32 characters.
+For example:
+
+```bash
+obs-agent-connector receiver configure \
+  --listen 0.0.0.0:14318 \
+  --allow-remote \
+  --tls-cert-file /path/to/server-cert.pem \
+  --tls-key-file /path/to/server-key.pem \
+  --endpoint https://collector.example.com:4318
+```
+
+Remote producers use the receiver machine's reachable IP or DNS name, such as
+`https://receiver.example.com:14318`, and must trust its certificate. The
+certificate must cover that name. `0.0.0.0` is a listening address, not a producer
+endpoint. Network and firewall rules must allow access to the configured port.
+Use `[::]:14318` when explicitly configuring an IPv6 wildcard listener.
+
+`--ca-file <path>` supplies an additional CA for verifying the **destination**.
+It does not configure what certificates remote producers trust.
+
+## Configuration
+
+The default file is `~/.obs-agent-connector/receiver/config.json`. If
+`OBS_AGENT_CONNECTOR_CONFIG` selects a custom connector config file, the receiver
+default is `receiver/config.json` under that file's directory. Every receiver
+command also accepts `--config <path>`.
+
+Configuration updates preserve existing values unless an option explicitly
+overrides them. `configure` enables the receiver by default; use
+`--enabled=false` to save a disabled configuration. Relative TLS and CA paths
+in a manually edited config are resolved against its directory.
+
+The following JSON shows the main fields. Supply your actual private token and
+destination before enabling it:
+
+```json
+{
+  "enabled": true,
+  "listen": "127.0.0.1:14318",
+  "auth_token": "<at-least-32-characters>",
+  "endpoint": "http://127.0.0.1:4318",
+  "max_request_bytes": 4194304,
+  "max_queue_bytes": 33554432,
+  "queue_capacity": 64,
+  "workers": 2,
+  "max_connections": 32,
+  "timeout_ms": 5000,
+  "max_attempts": 3
+}
+```
+
+`traces_endpoint`, `metrics_endpoint`, and `logs_endpoint` override complete
+signal URLs. `headers` contains destination headers. Remote settings are
+`allow_remote`, `tls_cert_file`, and `tls_key_file`; `ca_file` verifies the
+destination. Changes to a manually edited config take effect after service
+reconciliation with `obs-agent-connector receiver reconcile`.
+
+## Resource and delivery limits
+
+| Setting | Default |
+| --- | --- |
+| Request body limit, including after decompression | 4 MiB |
+| Accounted queue payload budget | 32 MiB |
+| Queue request limit, including validation and in-flight requests | 64 |
+| Forwarding workers | 2 |
+| Incoming connection limit | 32 |
+| Destination timeout per attempt | 5 seconds |
+| Maximum attempts per request | 3 |
+
+These are payload and concurrency limits, not a fixed process RSS guarantee.
+Validation, decoding, connection buffers, and the Go runtime also use memory.
+Parsing concurrency is limited to the worker count. Requests also have a
+structure limit of 64 nesting levels and 131,072 Protobuf fields or JSON tokens
+to bound decoding work; overly complex requests are rejected before decoding.
+
+The receiver uses an in-memory queue and performs short, bounded retries for
+transient failures. A full queue returns HTTP 503. HTTP 200 acknowledges
+acceptance into memory, not durable storage or confirmed backend ingestion.
+Shutdown attempts a bounded flush. Crashes, forced shutdown, exhausted retries,
+and restarts can lose accepted data; there is no disk queue or cross-restart
+replay. An ambiguous network failure followed by a retry can duplicate data.
+The receiver does not claim exactly-once delivery. A destination's partial-success
+response is counted without replaying the entire request.
+
+The authenticated `/health` response includes readiness, a configuration
+fingerprint, queue usage, and request outcomes. It excludes payloads and secrets.
+
+## Service lifecycle
+
+One user owns one shared receiver service. Its manager is launchd on macOS,
+systemd's user manager on Linux, or Task Scheduler on Windows. An active user
+service manager/session is required. Linux operation after logout depends on
+the user's systemd/linger configuration; Windows startup uses a user logon task.
+Service-manager restart rules handle process failures without an additional
+connector watchdog process.
+
+```bash
+obs-agent-connector receiver disable
+obs-agent-connector receiver enable
+obs-agent-connector receiver remove
+obs-agent-connector receiver remove --purge-config
+```
+
+`disable` stops and unregisters the service while retaining configuration.
+`enable` starts it again using the saved configuration. `remove` unregisters the
+service and keeps a disabled config by default; `--purge-config` deletes that
+managed configuration. `status` is read-only. `receiver run --config <path>` runs
+an enabled configuration in the foreground for diagnostics; it does not register
+a service.
+
+Connector installation and self-update stop the managed receiver before replacing
+the binary, then restore it from its preserved configuration when enabled.
+Connector uninstall stops and unregisters the receiver before deleting the
+binary. `uninstall --keep-config` keeps configuration, not a running service or
+its startup registration. Removing one Agent does not decommission this shared
+service.

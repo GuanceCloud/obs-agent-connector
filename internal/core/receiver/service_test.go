@@ -1,0 +1,326 @@
+package receiver
+
+import (
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type serviceCommandRecorder struct {
+	calls      []string
+	registered bool
+	failLoad   bool
+}
+
+func (r *serviceCommandRecorder) run(name string, args ...string) ([]byte, error) {
+	line := name + " " + strings.Join(args, " ")
+	r.calls = append(r.calls, line)
+	if strings.Contains(line, " print ") || strings.Contains(line, "/Query") || strings.Contains(line, " show ") {
+		if !r.registered {
+			return []byte("not-found"), errors.New("not registered")
+		}
+		return []byte("loaded"), nil
+	}
+	if strings.Contains(line, "bootstrap") || strings.Contains(line, "enable --now") || strings.Contains(line, "/Create") {
+		if r.failLoad {
+			return nil, errors.New("user manager unavailable")
+		}
+		r.registered = true
+	}
+	if strings.Contains(line, "bootout") || strings.Contains(line, "disable --now") || strings.Contains(line, "/Delete") {
+		r.registered = false
+	}
+	return nil, nil
+}
+
+func testUserService(t *testing.T, platform string) (Service, *serviceCommandRecorder) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", filepath.Join(home, "custom", "connector.json"))
+	executable := filepath.Join(home, "bin with spaces", "obs-agent-connector")
+	if err := os.MkdirAll(filepath.Dir(executable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(executable, []byte("test binary"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(home, "custom", "receiver", "config.json")
+	c := DefaultConfig()
+	c.Enabled = true
+	c.Endpoint = "http://127.0.0.1:24318"
+	if err := SaveConfig(config, c); err != nil {
+		t.Fatal(err)
+	}
+	r := &serviceCommandRecorder{}
+	s := Service{ConfigPath: config, Executable: executable, platform: platform, homeDir: home, userID: "501", runner: r.run, ready: func(Config) error { return nil }}
+	return s, r
+}
+
+func TestServiceLifecycleUsesUserManagers(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			s, r := testUserService(t, platform)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := s.paths()
+			if !fileExists(p.definition) || !fileExists(p.owner) {
+				t.Fatal("missing owned service files")
+			}
+			body, _ := os.ReadFile(p.definition)
+			if !strings.Contains(string(body), "receiver") || !strings.Contains(string(body), "config") {
+				t.Fatal("service definition is missing receiver invocation")
+			}
+			if platform == "linux" && !strings.Contains(strings.Join(r.calls, "\n"), "systemctl --user enable --now") {
+				t.Fatal(r.calls)
+			}
+			if err := s.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			if fileExists(p.definition) {
+				t.Fatal("stop left service definition")
+			}
+			if !fileExists(p.config) || !fileExists(p.owner) {
+				t.Fatal("upgrade pause lost config or resume ownership")
+			}
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			unrelated := filepath.Join(filepath.Dir(p.config), "customer-file")
+			_ = os.WriteFile(unrelated, []byte("keep"), 0600)
+			if err := s.Remove(false); err != nil {
+				t.Fatal(err)
+			}
+			if fileExists(p.config) || fileExists(p.owner) || fileExists(p.definition) {
+				t.Fatal("remove left managed files")
+			}
+			if !fileExists(unrelated) {
+				t.Fatal("remove deleted unrelated file")
+			}
+		})
+	}
+}
+
+func TestServiceKeepsConfigAndRecoversCustomOwnerPath(t *testing.T) {
+	s, _ := testUserService(t, "darwin")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	original, _ := canonicalServicePath(s.ConfigPath)
+	s.ConfigPath = ""
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", filepath.Join(t.TempDir(), "different.json"))
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.config != original {
+		t.Fatalf("resume config = %s, want %s", p.config, original)
+	}
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(true); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(original) || fileExists(p.owner) || fileExists(p.definition) {
+		t.Fatal("keep-config did not remove only service")
+	}
+}
+
+func TestServiceRejectsDifferentConfigAndUnownedDefinitions(t *testing.T) {
+	s, r := testUserService(t, "linux")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.paths()
+	other := s
+	other.ConfigPath = filepath.Join(t.TempDir(), "config.json")
+	c := DefaultConfig()
+	c.Enabled = true
+	c.Endpoint = "http://127.0.0.1:24318"
+	if err := SaveConfig(other.ConfigPath, c); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.calls)
+	if err := other.Reconcile(); err == nil {
+		t.Fatal("different config took over service")
+	}
+	if len(r.calls) != before {
+		t.Fatal("conflicting config invoked service manager")
+	}
+	if err := os.WriteFile(p.definition, []byte("customer edited unit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(); err == nil {
+		t.Fatal("modified definition was deleted")
+	}
+	if err := os.Remove(p.owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconcile(); err == nil {
+		t.Fatal("unowned definition was replaced")
+	}
+}
+
+func TestServiceDisabledDoesNotStartAndManagerFailureIsVisible(t *testing.T) {
+	s, r := testUserService(t, "linux")
+	if err := os.Remove(s.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 0 {
+		t.Fatal("absent config called manager")
+	}
+	c := DefaultConfig()
+	c.Enabled = true
+	c.Endpoint = "http://127.0.0.1:24318"
+	if err := SaveConfig(s.ConfigPath, c); err != nil {
+		t.Fatal(err)
+	}
+	r.failLoad = true
+	if err := s.Reconcile(); err == nil {
+		t.Fatal("manager failure was reported as success")
+	}
+}
+
+func TestServiceRegistrationRefusesExistingUnownedTask(t *testing.T) {
+	s, r := testUserService(t, "windows")
+	r.registered = true
+	if err := s.Reconcile(); err == nil {
+		t.Fatal("replaced unowned scheduled task")
+	}
+	for _, call := range r.calls {
+		if strings.Contains(call, "/Create") {
+			t.Fatal("created conflicting task")
+		}
+	}
+}
+
+func TestServiceDefinitionEscapesArguments(t *testing.T) {
+	s, _ := testUserService(t, "linux")
+	p, _ := s.paths()
+	p.executable = "/tmp/a%u/$NAME/connector"
+	p.config = "/tmp/a\"b\\c/config.json"
+	b, err := s.definition(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "a%%u/$$NAME") || !strings.Contains(string(b), `a\"b\\c`) {
+		t.Fatalf("unsafe systemd definition: %s", b)
+	}
+	if got := quoteWindowsServiceArg(`C:\a b\`); got != `"C:\a b\\"` {
+		t.Fatalf("Windows argument = %s", got)
+	}
+}
+
+func TestServiceReconcileIsIdempotentAndFailedReadinessPauses(t *testing.T) {
+	s, r := testUserService(t, "darwin")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.calls)
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != before {
+		t.Fatal("healthy reconcile restarted service")
+	}
+	s.ready = func(Config) error { return errors.New("unexpected service fingerprint") }
+	if err := s.Reconcile(); err == nil {
+		t.Fatal("failed readiness reported success")
+	}
+	p, _ := s.paths()
+	if fileExists(p.definition) || r.registered {
+		t.Fatal("failed start left automatic restart registration")
+	}
+	owner, err := s.checkOwner(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner == nil || !owner.Paused {
+		t.Fatal("failed start lost resumable ownership")
+	}
+}
+
+func TestServicePreservesOwnedSystemdPathWhenXDGChanges(t *testing.T) {
+	s, _ := testUserService(t, "linux")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	original, _ := s.paths()
+	newDir := filepath.Join(t.TempDir(), "new-xdg")
+	t.Setenv("XDG_CONFIG_HOME", newDir)
+	unrelated := filepath.Join(newDir, "systemd", "user", original.id)
+	_ = os.MkdirAll(filepath.Dir(unrelated), 0700)
+	_ = os.WriteFile(unrelated, []byte("unrelated service"), 0600)
+	resolved, err := s.paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.definition != original.definition {
+		t.Fatal("lost owned definition after XDG change")
+	}
+	if err = s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(original.definition) || !fileExists(unrelated) {
+		t.Fatal("removed wrong service definition")
+	}
+}
+
+func TestServiceReadyProbeChecksIdentityFingerprintAndTLS(t *testing.T) {
+	for _, tlsEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tls=%t", tlsEnabled), func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.AuthToken = strings.Repeat("s", 32)
+			var correct atomic.Bool
+			correct.Store(true)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer "+cfg.AuthToken {
+					http.Error(w, "unauthorized", 401)
+					return
+				}
+				fingerprint := ConfigFingerprint(cfg)
+				if !correct.Load() {
+					fingerprint = "other-config"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]string{"service": serviceOwner, "status": "ready", "fingerprint": fingerprint})
+			})
+			server := httptest.NewUnstartedServer(handler)
+			if tlsEnabled {
+				server.StartTLS()
+			} else {
+				server.Start()
+			}
+			defer server.Close()
+			cfg.Listen = server.Listener.Addr().String()
+			if tlsEnabled {
+				cfg.TLSCertFile = filepath.Join(t.TempDir(), "receiver.pem")
+				_ = os.WriteFile(cfg.TLSCertFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600)
+			}
+			if err := waitServiceReady(cfg, 500*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+			correct.Store(false)
+			if err := waitServiceReady(cfg, 80*time.Millisecond); err == nil {
+				t.Fatal("accepted another config's health")
+			}
+		})
+	}
+}
