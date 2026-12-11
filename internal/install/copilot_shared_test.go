@@ -69,8 +69,8 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.FileExporter || len(r.HooksFiles) != 0 || r.HooksFile != "" || r.ReceiverStartFile != "" || !r.ReceiverStarted {
-		t.Fatalf("new install enabled a retired collection path: %#v", r)
+	if !r.ReceiverStarted {
+		t.Fatalf("installation did not start the shared receiver: %#v", r)
 	}
 	cfg, err := shared.LoadConfig(o.SharedReceiverConfigFile)
 	if err != nil {
@@ -86,7 +86,7 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reg.Version != 2 || reg.SharedReceiverConfig != o.SharedReceiverConfigFile || reg.ActivationVersion != 1 || reg.ActivationFile == "" || len(reg.EnvironmentFiles) != 0 {
+	if reg.Version != 2 || reg.SharedReceiverConfig != o.SharedReceiverConfigFile || reg.ActivationVersion != 1 || reg.ActivationFile == "" {
 		t.Fatal("shared registration incomplete")
 	}
 	gotProfile := readCopilotTestFile(t, o.CLIProfileFiles[0])
@@ -113,7 +113,7 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 		t.Fatal(err)
 	}
 	if string(values["github.copilot.chat.otel.enabled"]) != "false" || values["chat.agentHost.otel.headers"] != nil || values["chat.agentHost.otel.exporterType"] != nil {
-		t.Fatal("legacy Local settings or an ineffective headers setting were changed")
+		t.Fatal("unrelated editor settings were changed")
 	}
 	if string(values[copilotHarnessRuntimeKey]) != string(mustCopilotJSON(t, reg.RuntimeShimFile)) {
 		t.Fatal("Harness settings did not select only its provider runtime shim")
@@ -657,37 +657,6 @@ func TestCopilotSharedRemoveServiceFailureClearsActivationAndRetainsRetryState(t
 	}
 }
 
-func TestCopilotLegacyDevelopmentUpdateRequiresExplicitMigration(t *testing.T) {
-	o := sharedCopilotTestOptions(t)
-	if _, err := installCopilotLegacy(o); err != nil {
-		t.Fatal(err)
-	}
-	before := readCopilotTestFile(t, filepath.Join(o.Home, ".obs-agent-connector", "copilot", "gtrace.json"))
-	o.NoConfig = true
-	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "run install copilot once") {
-		t.Fatal("configuration-preserving update silently migrated collection mode", err)
-	}
-	if !bytes.Equal(before, readCopilotTestFile(t, filepath.Join(o.Home, ".obs-agent-connector", "copilot", "gtrace.json"))) {
-		t.Fatal("migration refusal modified upload configuration")
-	}
-	o.NoConfig = false
-	if _, err := InstallCopilot(o); err != nil {
-		t.Fatal(err)
-	}
-	reg, err := readCopilotRegistration(o.Home)
-	if err != nil || reg.Version != 2 {
-		t.Fatal("explicit migration failed", err)
-	}
-	backup := readCopilotTestFile(t, filepath.Join(o.Home, ".obs-agent-connector", "copilot", "legacy-gtrace.json"))
-	var old map[string]any
-	if json.Unmarshal(backup, &old) != nil {
-		t.Fatal("legacy config backup invalid")
-	}
-	if _, err = os.Stat(filepath.Join(o.CopilotHome, "hooks", "obs-agent-connector.json")); !os.IsNotExist(err) {
-		t.Fatal("migration left the old collector Hook")
-	}
-}
-
 func mustCopilotJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	body, err := json.Marshal(value)
@@ -695,98 +664,6 @@ func mustCopilotJSON(t *testing.T, value any) []byte {
 		t.Fatal(err)
 	}
 	return body
-}
-
-func TestCopilotGlobalSharedActivationMigratesWithoutChangingCustomerConfig(t *testing.T) {
-	o := sharedCopilotTestOptions(t)
-	originalProfile := []byte("# customer shell\nexport CUSTOMER=keep\n")
-	originalSettings := []byte("{\n // customer editor\n \"editor.fontSize\":14\n}\n")
-	writeCopilotTestFile(t, o.CLIProfileFiles[0], originalProfile)
-	writeCopilotTestFile(t, o.VSCodeSettingsFiles[0], originalSettings)
-	r, err := InstallCopilot(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg, err := readCopilotRegistration(o.Home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldAssets := []string{filepath.Join(o.Home, ".obs-agent-connector", "copilot", "otel-env.sh"), filepath.Join(o.Home, ".obs-agent-connector", "copilot", "otel-env.ps1")}
-	oldProfiles, err := prepareCopilotSharedProfiles(o.Home, runtime.GOOS, oldAssets, o.CLIProfileFiles, reg.Profiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, profile := range oldProfiles {
-		if err = writeCopilotBytes(profile.Path, profile.Installed, os.FileMode(profile.Mode)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	baseline, remove, err := restoreCopilotSettings(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]), reg.Settings[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := shared.LoadConfig(o.SharedReceiverConfigFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldEntry, oldBody, err := prepareCopilotSettings(o.VSCodeSettingsFiles[0], baseline, !remove, copilotRegistration{}, copilotSharedSettingsValues("https://127.0.0.1:14318/agents/copilot", true, true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeCopilotTestFile(t, o.VSCodeSettingsFiles[0], oldBody)
-	if err = removeCopilotScopedFiles(o.Home, reg); err != nil {
-		t.Fatal(err)
-	}
-	oldEnv := copilotSharedEnvironment(cfg, "https://127.0.0.1:14318/agents/copilot", filepath.Join(filepath.Dir(o.SharedReceiverConfigFile), "tls", "ca.pem"), true)
-	for i, path := range oldAssets {
-		if err = writeCopilotBytes(path, renderCopilotSharedEnvironment(oldEnv, i == 1), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	reg.ActivationVersion, reg.ActivationFile, reg.RuntimeShimFile = 0, "", ""
-	reg.Profiles, reg.Settings, reg.EnvironmentFiles = oldProfiles, []copilotManagedSettings{oldEntry}, oldAssets
-	if err = writeJSONAtomic(copilotRegistrationPath(o.Home), reg); err != nil {
-		t.Fatal(err)
-	}
-	beforeConfig := readCopilotTestFile(t, r.ConfigFile)
-	beforeProfile := readCopilotTestFile(t, o.CLIProfileFiles[0])
-	o.NoConfig = true
-	if _, err = InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "run install copilot once") {
-		t.Fatal("update silently retained global activation", err)
-	}
-	if !bytes.Equal(beforeProfile, readCopilotTestFile(t, o.CLIProfileFiles[0])) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
-		t.Fatal("refused migration changed customer configuration")
-	}
-	o.NoConfig = false
-	if _, err = InstallCopilot(o); err != nil {
-		t.Fatal(err)
-	}
-	next, err := readCopilotRegistration(o.Home)
-	if err != nil || next.ActivationVersion != 1 || next.ActivationFile == "" || len(next.EnvironmentFiles) != 0 {
-		t.Fatal("migration did not record scoped activation", err)
-	}
-	profile := readCopilotTestFile(t, o.CLIProfileFiles[0])
-	if !bytes.HasPrefix(profile, originalProfile) || bytes.Count(profile, []byte(copilotProfileBegin)) != 1 || bytes.Contains(profile, []byte("otel-env.sh")) || bytes.Contains(profile, []byte("export OTEL_")) {
-		t.Fatal("migration duplicated activation or retained a global export")
-	}
-	for _, path := range oldAssets {
-		if _, err = os.Stat(path); !os.IsNotExist(err) {
-			t.Fatal("migration retained a global environment file", err)
-		}
-	}
-	if !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
-		t.Fatal("activation migration changed existing upload configuration")
-	}
-	_, values, _, _, err := copilotJSONC(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]))
-	if err != nil || values["chat.agentHost.otel.enabled"] != nil || values[copilotHarnessRuntimeKey] == nil {
-		t.Fatal("migration retained Host-wide activation", err)
-	}
-	if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(originalProfile, readCopilotTestFile(t, o.CLIProfileFiles[0])) || !bytes.Equal(originalSettings, readCopilotTestFile(t, o.VSCodeSettingsFiles[0])) {
-		t.Fatal("remove lost the original shell or editor configuration")
-	}
 }
 
 func TestCopilotScopedProfilePowerShellDoesNotMutateParentEnvironment(t *testing.T) {
@@ -922,5 +799,38 @@ func TestCopilotScopedExplicitAppSelectsMatchingDefaultEditorVariant(t *testing.
 	paths := copilotScopedSettingsFiles(o, home, "darwin", copilotRegistration{})
 	if len(paths) != 1 || !strings.Contains(filepath.ToSlash(paths[0]), "/Code - Insiders/") {
 		t.Fatalf("explicit Insiders app was paired with another editor variant: %v", paths)
+	}
+}
+
+func TestCopilotSharedUpdateMissingGTraceConfigDoesNotRecreateBrokenProfile(t *testing.T) {
+	o := sharedCopilotTestOptions(t)
+	r, err := InstallCopilot(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{copilotRegistrationPath(o.Home), o.VSCodeSettingsFiles[0], r.CLISettingsFile, r.CLIProfileFiles[0]}
+	before := map[string][]byte{}
+	for _, path := range paths {
+		before[path] = readCopilotTestFile(t, path)
+	}
+	if err := os.Remove(r.ConfigFile); err != nil {
+		t.Fatal(err)
+	}
+	o.NoConfig = true
+	started := false
+	o.StartSharedReceiver = func(string, string) error { started = true; return nil }
+	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "GTrace configuration is missing") {
+		t.Fatal("update recreated a profile without its upload destination", err)
+	}
+	if started {
+		t.Fatal("failed update reconciled a service for a missing producer configuration")
+	}
+	if _, err := os.Stat(r.ConfigFile); !os.IsNotExist(err) {
+		t.Fatal("failed update recreated the deleted GTrace configuration")
+	}
+	for path, body := range before {
+		if !bytes.Equal(body, readCopilotTestFile(t, path)) {
+			t.Fatalf("failed update changed %s", path)
+		}
 	}
 }

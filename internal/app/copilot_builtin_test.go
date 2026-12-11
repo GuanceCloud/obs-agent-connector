@@ -28,7 +28,7 @@ func TestCopilotBuiltinDispatchAndUpdatePreserveConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	for _, expected := range []string{"GitHub Copilot CLI", "VS Code Copilot Harness", "legacy Local is not supported", "shared user service", "Fully quit VS Code"} {
+	for _, expected := range []string{"GitHub Copilot CLI", "VS Code Copilot Harness", "legacy Local is not supported", "shared user service", "Fully quit VS Code", "VS Code titles", "activeAgent", "existing choices are preserved", "including other providers"} {
 		if !strings.Contains(output, expected) {
 			t.Fatalf("builtin installation did not explain %q: %s", expected, output)
 		}
@@ -65,8 +65,11 @@ func TestCopilotBuiltinDispatchAndUpdatePreserveConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(output, "copilot (reconcile built-in adapter)") || !strings.Contains(output, "upload settings preserved; obsolete receiver metadata migrated when needed") || strings.Contains(output, "synthetic-app-secret") {
+	if !strings.Contains(output, "copilot (reconcile built-in adapter)") || !strings.Contains(output, "will not be modified") || strings.Contains(output, "synthetic-app-secret") {
 		t.Fatalf("unexpected built-in update plan: %s", output)
+	}
+	if strings.Contains(output, "VS Code titles") {
+		t.Fatal("configuration-preserving update claimed to apply a title default")
 	}
 	if !bytes.Equal(configBefore, readCopilotAppTestFile(t, configFile)) || !bytes.Equal(installedSettings, readCopilotAppTestFile(t, settings)) {
 		t.Fatal("public update changed GTrace or VS Code runtime settings")

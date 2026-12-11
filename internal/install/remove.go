@@ -64,15 +64,6 @@ func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, e
 	case "codex":
 		result, err = removeCodex(home, options)
 	case "copilot":
-		release, stopErr := stopCopilot(home)
-		if stopErr != nil {
-			return result, stopErr
-		}
-		if release != nil {
-			// Both collectors have observed their persistent stop markers. Close
-			// the handles before removing the managed directory on Windows.
-			release()
-		}
 		result, err = removeCopilot(home, options)
 	case "cursor":
 		result, err = removeCursor(home, options)

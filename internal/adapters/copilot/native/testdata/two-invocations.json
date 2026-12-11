@@ -1,0 +1,194 @@
+[
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "aaaaaaaaaaaaaaaa",
+    "parent_span_id": "",
+    "name": "vscode.agent_host.session",
+    "start_unix_nano": 1700000000000000000,
+    "end_unix_nano": 1700000000000000000,
+    "attributes": {
+      "gen_ai.conversation.id": "synthetic-session"
+    },
+    "resource": {},
+    "status": {
+      "code": "STATUS_CODE_OK",
+      "message": ""
+    },
+    "scope": {}
+  },
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "cccccccccccccccc",
+    "parent_span_id": "bbbbbbbbbbbbbbbb",
+    "name": "chat probe-model",
+    "start_unix_nano": 1700000000200000000,
+    "end_unix_nano": 1700000000300000000,
+    "attributes": {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.conversation.id": "synthetic-session",
+      "gen_ai.provider.name": "openai",
+      "gen_ai.request.model": "probe-model",
+      "gen_ai.response.model": "probe-model",
+      "gen_ai.usage.input_tokens": 11,
+      "gen_ai.usage.output_tokens": 7,
+      "github.copilot.turn_id": "0",
+      "gen_ai.response.time_to_first_chunk": 0.125,
+      "gen_ai.output.messages": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"tool_call\",\"id\":\"call-1\",\"name\":\"probe_echo\",\"arguments\":{}}]}]"
+    },
+    "resource": {
+      "service.name": "github-copilot",
+      "service.namespace": "vscode.agent-host",
+      "service.version": "1.0.114"
+    },
+    "status": {
+      "code": "STATUS_CODE_UNSET",
+      "message": ""
+    },
+    "scope": {
+      "name": "github.copilot",
+      "version": "1.0.114"
+    }
+  },
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "dddddddddddddddd",
+    "parent_span_id": "bbbbbbbbbbbbbbbb",
+    "name": "execute_tool probe_echo",
+    "start_unix_nano": 1700000000310000000,
+    "end_unix_nano": 1700000000320000000,
+    "attributes": {
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.conversation.id": "synthetic-session",
+      "gen_ai.tool.name": "probe_echo",
+      "gen_ai.tool.call.id": "call-1",
+      "gen_ai.tool.call.arguments": "{\"value\":\"safe\",\"password\":\"synthetic-secret\"}",
+      "gen_ai.tool.call.result": "safe"
+    },
+    "resource": {},
+    "status": {
+      "code": "STATUS_CODE_UNSET",
+      "message": ""
+    },
+    "scope": {
+      "name": "github.copilot",
+      "version": "1.0.114"
+    }
+  },
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "1212121212121212",
+    "parent_span_id": "bbbbbbbbbbbbbbbb",
+    "name": "chat probe-model",
+    "start_unix_nano": 1700000000330000000,
+    "end_unix_nano": 1700000000400000000,
+    "attributes": {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.conversation.id": "synthetic-session",
+      "gen_ai.provider.name": "openai",
+      "gen_ai.request.model": "probe-model",
+      "gen_ai.response.model": "probe-model",
+      "gen_ai.usage.input_tokens": 13,
+      "gen_ai.usage.output_tokens": 5,
+      "gen_ai.usage.cache_read.input_tokens": 5,
+      "github.copilot.turn_id": "1",
+      "gen_ai.output.messages": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"First answer\"}]}]"
+    },
+    "resource": {},
+    "status": {
+      "code": "STATUS_CODE_UNSET",
+      "message": ""
+    },
+    "scope": {
+      "name": "github.copilot",
+      "version": "1.0.114"
+    }
+  },
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "bbbbbbbbbbbbbbbb",
+    "parent_span_id": "aaaaaaaaaaaaaaaa",
+    "name": "invoke_agent",
+    "start_unix_nano": 1700000000100000000,
+    "end_unix_nano": 1700000000500000000,
+    "attributes": {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.conversation.id": "synthetic-session",
+      "gen_ai.response.finish_reasons": [
+        "stop"
+      ],
+      "gen_ai.usage.input_tokens": 24,
+      "gen_ai.usage.output_tokens": 12,
+      "gen_ai.input.messages": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"First prompt\"}]}]",
+      "gen_ai.output.messages": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"First answer\"}]}]",
+      "github.copilot.context.skills": "[\"available-only\"]"
+    },
+    "resource": {
+      "service.name": "github-copilot",
+      "service.namespace": "vscode.agent-host",
+      "service.version": "1.0.114"
+    },
+    "status": {
+      "code": "STATUS_CODE_UNSET",
+      "message": ""
+    },
+    "scope": {
+      "name": "github.copilot",
+      "version": "1.0.114"
+    }
+  },
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "ffffffffffffffff",
+    "parent_span_id": "eeeeeeeeeeeeeeee",
+    "name": "chat probe-model",
+    "start_unix_nano": 1700000000700000000,
+    "end_unix_nano": 1700000000800000000,
+    "attributes": {
+      "gen_ai.operation.name": "chat",
+      "gen_ai.conversation.id": "synthetic-session",
+      "gen_ai.provider.name": "openai",
+      "gen_ai.request.model": "probe-model",
+      "gen_ai.response.model": "probe-model",
+      "github.copilot.turn_id": "0",
+      "gen_ai.output.messages": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Second answer\"}]}]"
+    },
+    "resource": {},
+    "status": {
+      "code": "STATUS_CODE_UNSET",
+      "message": ""
+    },
+    "scope": {
+      "name": "github.copilot",
+      "version": "1.0.114"
+    }
+  },
+  {
+    "trace_id": "11111111111111111111111111111111",
+    "span_id": "eeeeeeeeeeeeeeee",
+    "parent_span_id": "aaaaaaaaaaaaaaaa",
+    "name": "invoke_agent",
+    "start_unix_nano": 1700000000600000000,
+    "end_unix_nano": 1700000000900000000,
+    "attributes": {
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.conversation.id": "synthetic-session",
+      "gen_ai.response.finish_reasons": [
+        "stop"
+      ],
+      "gen_ai.input.messages": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Second prompt\"}]}]"
+    },
+    "resource": {
+      "service.name": "github-copilot",
+      "service.namespace": "vscode.agent-host",
+      "service.version": "1.0.114"
+    },
+    "status": {
+      "code": "STATUS_CODE_UNSET",
+      "message": ""
+    },
+    "scope": {
+      "name": "github.copilot",
+      "version": "1.0.114"
+    }
+  }
+]

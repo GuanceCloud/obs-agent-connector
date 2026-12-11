@@ -26,7 +26,7 @@ import (
 	gproto "google.golang.org/protobuf/proto"
 )
 
-func processorForTest(t *testing.T, o Options) *Processor {
+func processorForTest(t *testing.T, o processorOptions) *Processor {
 	t.Helper()
 	o.Config.Enabled = true
 	if o.Config.MaxChars == 0 {
@@ -93,7 +93,7 @@ func processorProto(t *testing.T, body []byte) []byte {
 	}
 	return out
 }
-func batchSpans(t *testing.T, r *Receiver) []otlp.Span {
+func batchSpans(t *testing.T, r *engine) []otlp.Span {
 	t.Helper()
 	var spans []otlp.Span
 	for _, b := range r.batches {
@@ -161,7 +161,7 @@ func TestProcessorJSONAndProtobufNormalizeExactlyOnce(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
 			})}
-			p := processorForTest(t, Options{Config: fakeConfig(), HTTPClient: client})
+			p := processorForTest(t, processorOptions{Config: fakeConfig(), HTTPClient: client})
 			body := nativeRequest(true)
 			if media != "application/json" {
 				body = processorProto(t, body)
@@ -209,7 +209,7 @@ func TestProcessorPrivacyAndStructuredLongJSON(t *testing.T) {
 			a["value"] = map[string]any{"stringValue": `[{"role":"user","parts":[{"type":"text","content":"` + strings.Repeat("x", 80) + `"}]}]`}
 		}
 	}
-	p := processorForTest(t, Options{Config: config.Config{Enabled: true, CaptureContent: "full", MaxChars: 16}})
+	p := processorForTest(t, processorOptions{Config: config.Config{Enabled: true, CaptureContent: "full", MaxChars: 16}})
 	if err := p.Process(context.Background(), "traces", "application/json", encoded(packet)); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestProcessorPrivacyAndStructuredLongJSON(t *testing.T) {
 }
 
 func TestProcessorPerRequestTraceAndChildAncestryAcrossBatches(t *testing.T) {
-	p := processorForTest(t, Options{Config: fakeConfig()})
+	p := processorForTest(t, processorOptions{Config: fakeConfig()})
 	packet, spans := processorJSON(t, nativeRequest(true))
 	addProcessorAttr(spans[2].(map[string]any), "gen_ai.skill.name", "triage")
 	addProcessorAttr(spans[2].(map[string]any), "gen_ai.skill.description", "a skill")
@@ -295,7 +295,7 @@ func TestProcessorPerRequestTraceAndChildAncestryAcrossBatches(t *testing.T) {
 
 func TestProcessorFailureCancellationAndCapacity(t *testing.T) {
 	for _, cancelled := range []bool{false, true} {
-		p := processorForTest(t, Options{Config: fakeConfig()})
+		p := processorForTest(t, processorOptions{Config: fakeConfig()})
 		packet, spans := processorJSON(t, nativeRequest(true))
 		root := spans[0].(map[string]any)
 		if cancelled {
@@ -321,7 +321,7 @@ func TestProcessorFailureCancellationAndCapacity(t *testing.T) {
 			}
 		}
 	}
-	p := processorForTest(t, Options{Config: fakeConfig(), MemoryMaxBytes: 1})
+	p := processorForTest(t, processorOptions{Config: fakeConfig(), MemoryMaxBytes: 1})
 	if err := p.Process(context.Background(), "traces", "application/json", nativeRequest(true)); err != ErrCapacity {
 		t.Fatal("unbounded admission", err)
 	}
@@ -375,7 +375,7 @@ func TestProcessorIdleAndBoundedShutdownDoNotCreateFiles(t *testing.T) {
 }
 
 func TestProcessorConcurrentClose(t *testing.T) {
-	p := newProcessor(Options{Config: config.Config{Enabled: true}, SettleDelay: -1}, true)
+	p := newProcessor(processorOptions{Config: config.Config{Enabled: true}, SettleDelay: -1}, true)
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
@@ -410,7 +410,7 @@ func TestProcessorPartialSuccessAndIndependentSignalRecovery(t *testing.T) {
 				}
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
 			})}
-			p := processorForTest(t, Options{Config: fakeConfig(), HTTPClient: client, Now: func() time.Time { return now }})
+			p := processorForTest(t, processorOptions{Config: fakeConfig(), HTTPClient: client, Now: func() time.Time { return now }})
 			if err := p.Process(context.Background(), "traces", "application/json", nativeRequest(true)); err != nil {
 				t.Fatal(err)
 			}
@@ -432,7 +432,7 @@ func TestProcessorPartialSuccessAndIndependentSignalRecovery(t *testing.T) {
 
 func TestProcessorIncompleteAndDedupExpireToIdle(t *testing.T) {
 	now := time.Unix(1800000000, 0)
-	p := processorForTest(t, Options{Config: fakeConfig(), IncompleteTTL: time.Second, DedupTTL: time.Second, Now: func() time.Time { return now }})
+	p := processorForTest(t, processorOptions{Config: fakeConfig(), IncompleteTTL: time.Second, DedupTTL: time.Second, Now: func() time.Time { return now }})
 	if err := p.Process(context.Background(), "traces", "application/json", nativeRequest(false)); err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestProcessorIncompleteAndDedupExpireToIdle(t *testing.T) {
 }
 
 func TestProcessorRejectsMalformedIgnoredSignalsWithoutPayload(t *testing.T) {
-	p := processorForTest(t, Options{Config: fakeConfig()})
+	p := processorForTest(t, processorOptions{Config: fakeConfig()})
 	for _, signal := range []string{"metrics", "logs"} {
 		field := map[string]string{"metrics": "resourceMetrics", "logs": "resourceLogs"}[signal]
 		for _, media := range []string{"application/json", "application/x-protobuf"} {
@@ -483,7 +483,7 @@ func TestProcessorCloseTimeoutDuringUploadAndAdmission(t *testing.T) {
 	})}
 	cfg := fakeConfig()
 	cfg.Enabled = true
-	p := newProcessor(Options{Config: cfg, HTTPClient: client, SettleDelay: -1}, true)
+	p := newProcessor(processorOptions{Config: cfg, HTTPClient: client, SettleDelay: -1}, true)
 	if err := p.Process(context.Background(), "traces", "application/json", nativeRequest(true)); err != nil {
 		t.Fatal(err)
 	}
@@ -526,7 +526,7 @@ func TestProcessorWorkerPanicIsContained(t *testing.T) {
 	})}
 	cfg := fakeConfig()
 	cfg.Enabled = true
-	p := newProcessor(Options{Config: cfg, HTTPClient: client, SettleDelay: -1}, true)
+	p := newProcessor(processorOptions{Config: cfg, HTTPClient: client, SettleDelay: -1}, true)
 	if err := p.Process(context.Background(), "traces", "application/json", nativeRequest(true)); err != nil {
 		t.Fatal(err)
 	}

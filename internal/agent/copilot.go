@@ -22,7 +22,7 @@ const (
 func copilotPlugin() Definition {
 	return Definition{
 		Name: "copilot", Backend: BackendBuiltin, PluginName: "obs-agent-connector",
-		AgentCommand: "copilot", BuiltinHookFile: "~/.copilot/hooks/obs-agent-connector.json",
+		AgentCommand: "copilot", BuiltinHookFile: "~/.obs-agent-connector/copilot/registration.json",
 		DiscoveryCommandOptional: true,
 		ConfigFiles:              []string{"~/.obs-agent-connector/copilot/gtrace.json"}, EnabledJSONPath: []string{"enabled"},
 		Resolve: resolveCopilot, ResolveInstall: resolveCopilotInstall, ResolveRemove: resolveCopilot,
@@ -33,21 +33,7 @@ func copilotPlugin() Definition {
 
 func resolveCopilot(p Definition) Definition {
 	home, _ := os.UserHomeDir()
-	copilotHome := strings.TrimSpace(os.Getenv("COPILOT_HOME"))
-	if copilotHome == "" {
-		copilotHome = filepath.Join(home, ".copilot")
-	}
-	p.BuiltinHookFile = filepath.Join(copilotHome, "hooks", "obs-agent-connector.json")
-	var registration struct {
-		HooksFile string `json:"hooksFile"`
-		Version   int    `json:"version"`
-	}
-	if body, err := os.ReadFile(filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")); err == nil && json.Unmarshal(body, &registration) == nil && registration.HooksFile != "" {
-		p.BuiltinHookFile = registration.HooksFile
-	}
-	if body, err := os.ReadFile(filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")); err == nil && json.Unmarshal(body, &registration) == nil && registration.Version == 2 {
-		p.BuiltinHookFile = filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")
-	}
+	p.BuiltinHookFile = filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")
 	p.Markers = []string{p.BuiltinHookFile}
 	if command, ok := copilotCLICommand(); ok {
 		p.AgentCommand = command
@@ -118,7 +104,7 @@ func copilotVSCodeAppCommand(app string) (string, bool) {
 func copilotCommandVersionAtLeast(command, minimum string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, command, "--version").Output()
+	output, err := copilotVersionOutput(ctx, command)
 	if err != nil {
 		return false
 	}
@@ -148,71 +134,22 @@ func copilotVersionAtLeast(version, minimum string) bool {
 func installedCopilot(p Definition) (string, bool) {
 	home, _ := os.UserHomeDir()
 	var registration struct {
-		Version              int      `json:"version"`
-		HooksFile            string   `json:"hooksFile"`
-		HooksFiles           []string `json:"hooksFiles"`
-		Executable           string   `json:"executable"`
-		ConfigFile           string   `json:"configFile"`
-		SharedReceiverConfig string   `json:"sharedReceiverConfig"`
-		EnvironmentFiles     []string `json:"environmentFiles"`
-		ActivationVersion    int      `json:"activationVersion"`
-		ActivationFile       string   `json:"activationFile"`
+		Version              int    `json:"version"`
+		Executable           string `json:"executable"`
+		ConfigFile           string `json:"configFile"`
+		SharedReceiverConfig string `json:"sharedReceiverConfig"`
+		ActivationVersion    int    `json:"activationVersion"`
+		ActivationFile       string `json:"activationFile"`
 	}
-	body, err := os.ReadFile(filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json"))
-	if err != nil || json.Unmarshal(body, &registration) != nil || (registration.Version != 1 && registration.Version != 2) || registration.Executable == "" {
+	path := filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")
+	body, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(body, &registration) != nil || registration.Version != 2 || registration.ActivationVersion != 1 || registration.ActivationFile == "" {
 		return "", false
 	}
-	if registration.Version == 2 {
-		if registration.ConfigFile == "" || registration.SharedReceiverConfig == "" || (len(registration.EnvironmentFiles) == 0 && (registration.ActivationVersion != 1 || registration.ActivationFile == "")) || !PathExists(registration.Executable) || !PathExists(registration.ConfigFile) || !PathExists(registration.SharedReceiverConfig) {
-			return "", false
-		}
-		// Generated activation files may already have been removed after a
-		// service-manager failure. The ownership receipt keeps removal retryable.
-		return filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json"), true
-	}
-	paths := registration.HooksFiles
-	if len(paths) == 0 {
-		paths = []string{registration.HooksFile}
-	}
-	for _, path := range paths {
-		body, err = os.ReadFile(path)
-		if err != nil {
-			return "", false
-		}
-		var hooks struct {
-			Hooks map[string][]map[string]any `json:"hooks"`
-		}
-		if json.Unmarshal(body, &hooks) != nil {
-			return "", false
-		}
-		for _, event := range []string{"userPromptSubmitted", "agentStop", "sessionEnd"} {
-			bash := "'" + strings.ReplaceAll(registration.Executable, "'", "'\"'\"'") + "' hook copilot " + event
-			powershell := "& '" + strings.ReplaceAll(registration.Executable, "'", "''") + "' hook copilot " + event
-			configuredBash, configuredPowerShell := "", ""
-			if registration.ConfigFile != "" {
-				configuredBash = bash + " --config '" + strings.ReplaceAll(registration.ConfigFile, "'", "'\"'\"'") + "'"
-				configuredPowerShell = powershell + " --config '" + strings.ReplaceAll(registration.ConfigFile, "'", "''") + "'"
-			}
-			found := false
-			for _, handler := range hooks.Hooks[event] {
-				for _, key := range []string{"command", "bash", "powershell"} {
-					command, _ := handler[key].(string)
-					if command == bash || command == powershell || (configuredBash != "" && command == configuredBash) || (configuredPowerShell != "" && command == configuredPowerShell) {
-						found = true
-					}
-				}
-			}
-			if !found {
-				return "", false
-			}
-		}
-	}
-	name := "activate.sh"
-	if runtime.GOOS == "windows" {
-		name = "activate.ps1"
-	}
-	if !PathExists(filepath.Join(home, ".obs-agent-connector", "copilot", name)) || !PathExists(registration.Executable) {
+	if !PathExists(registration.Executable) || !PathExists(registration.ConfigFile) || !PathExists(registration.SharedReceiverConfig) {
 		return "", false
 	}
-	return registration.HooksFile, true
+	// A service-manager failure can leave removal partially completed. The
+	// ownership receipt must keep that same installation removable on retry.
+	return path, true
 }

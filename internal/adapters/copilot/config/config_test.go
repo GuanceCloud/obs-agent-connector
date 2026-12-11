@@ -24,7 +24,7 @@ func TestNativeExporterEnvironmentCannotEnableOrRouteUploader(t *testing.T) {
 	if cfg.Enabled || cfg.Transport.Endpoint != "" || cfg.Transport.TraceURL != "" || cfg.Transport.MetricsURL != "" || len(cfg.Transport.Headers) != 0 {
 		t.Fatalf("native/model environment leaked into upload configuration: %#v", cfg)
 	}
-	if cfg.CaptureContent != "preview" || !reflect.DeepEqual(cfg.NativeFiles, managedNativeFiles(home)) {
+	if cfg.CaptureContent != "preview" {
 		t.Fatalf("native capture/file variables overrode managed configuration: %#v", cfg)
 	}
 	writeConfig(t, agentfiles.ConfigPath(home, "copilot"), map[string]any{"enabled": true, "endpoint": "https://managed.invalid"})
@@ -42,7 +42,6 @@ func TestManagedConfigurationAndExplicitCopilotEnvironmentPrecedence(t *testing.
 		"tracePath": "v1/write/otel-llm", "timeoutMs": 1000,
 		"headers":            map[string]any{"X-Token": "managed-token", "X-Keep": "keep"},
 		"resourceAttributes": map[string]any{"team": "managed", "keep": true},
-		"stateDir":           "~/custom-state", "nativeFiles": []string{"~/custom/cli.jsonl", "~/custom/vscode.jsonl"},
 	})
 	cfg := Resolve(ResolveOptions{Home: home, Env: map[string]string{
 		"OBS_COPILOT_ENABLED": "true", "OBS_COPILOT_ENDPOINT": "https://override.invalid/", "GTRACE_ENDPOINT": "https://generic.invalid",
@@ -61,30 +60,25 @@ func TestManagedConfigurationAndExplicitCopilotEnvironmentPrecedence(t *testing.
 	if !reflect.DeepEqual(cfg.Transport.Headers, map[string]string{"X-Token": "override-token", "X-Keep": "keep", "X-Extra": "extra"}) || cfg.ResourceAttributes["team"] != "explicit" || cfg.ResourceAttributes["keep"] != true || cfg.ResourceAttributes["deploy"] != "local" {
 		t.Fatalf("nested managed configuration was overwritten: %#v", cfg)
 	}
-	if cfg.StateDir != filepath.Join(home, "custom-state") || !reflect.DeepEqual(cfg.NativeFiles, []string{filepath.Join(home, "custom", "cli.jsonl"), filepath.Join(home, "custom", "vscode.jsonl")}) {
-		t.Fatalf("managed home-relative paths were not expanded: %#v", cfg)
-	}
+
 }
 
-func TestCopilotConfigDoesNotReadProjectOrLegacyLocalConfiguration(t *testing.T) {
+func TestCopilotConfigUsesOnlyManagedConfiguration(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
-	writeConfig(t, filepath.Join(home, ".copilot", "gtrace.json"), map[string]any{"enabled": true, "endpoint": "https://legacy-home.invalid"})
+	writeConfig(t, filepath.Join(home, ".copilot", "gtrace.json"), map[string]any{"enabled": true, "endpoint": "https://unmanaged-home.invalid"})
 	writeConfig(t, filepath.Join(cwd, ".copilot", "gtrace.json"), map[string]any{"enabled": true, "endpoint": "https://project.invalid"})
 	cfg := Resolve(ResolveOptions{Home: home, Cwd: cwd, Env: map[string]string{}})
 	if cfg.Enabled || cfg.Transport.Endpoint != "" {
-		t.Fatalf("project or legacy configuration was used: %#v", cfg)
+		t.Fatalf("unmanaged product or project configuration was used: %#v", cfg)
 	}
-	managed := agentfiles.Directory(home, "copilot")
-	if cfg.StateDir != filepath.Join(managed, "state") || cfg.LogFile != filepath.Join(managed, "gtrace-hooks.json") || !reflect.DeepEqual(cfg.NativeFiles, managedNativeFiles(home)) {
-		t.Fatalf("default managed runtime paths mismatch: %#v", cfg)
-	}
+
 }
 
 func TestExplicitDisabledAndCaptureBoundsSurviveExporterEnvironment(t *testing.T) {
 	home := t.TempDir()
-	writeConfig(t, agentfiles.ConfigPath(home, "copilot"), map[string]any{"enabled": false, "endpoint": "https://managed.invalid", "captureContent": "none", "nativeFiles": []any{nil, "", 42}})
+	writeConfig(t, agentfiles.ConfigPath(home, "copilot"), map[string]any{"enabled": false, "endpoint": "https://managed.invalid", "captureContent": "none"})
 	cfg := Resolve(ResolveOptions{Home: home, Env: map[string]string{"COPILOT_OTEL_ENABLED": "true", "OBS_COPILOT_MAX_CHARS": "-1"}})
-	if cfg.Enabled || cfg.CaptureContent != "none" || cfg.MaxChars != DefaultMaxChars || !reflect.DeepEqual(cfg.NativeFiles, managedNativeFiles(home)) {
+	if cfg.Enabled || cfg.CaptureContent != "none" || cfg.MaxChars != DefaultMaxChars {
 		t.Fatalf("disabled/capture config or invalid paths changed unexpectedly: %#v", cfg)
 	}
 	cfg = Resolve(ResolveOptions{Home: home, Env: map[string]string{"OBS_COPILOT_ENABLED": "false", "OBS_COPILOT_CAPTURE_CONTENT": "invalid", "OBS_COPILOT_MAX_CHARS": "100001"}})
@@ -93,23 +87,16 @@ func TestExplicitDisabledAndCaptureBoundsSurviveExporterEnvironment(t *testing.T
 	}
 }
 
-func managedNativeFiles(home string) []string {
-	root := filepath.Join(agentfiles.Directory(home, "copilot"), "native")
-	return []string{filepath.Join(root, "copilot.jsonl")}
-}
-
-func TestExplicitReceiverConfigDoesNotReadDefaultConfig(t *testing.T) {
+func TestReceiverReferenceCannotRouteUploader(t *testing.T) {
 	home := t.TempDir()
 	path := filepath.Join(home, "custom", "gtrace.json")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"enabled":true,"endpoint":"https://example.invalid","receiver":{"enabled":true,"listen":"127.0.0.1:43199","endpoint":"https://127.0.0.1:43199","caFile":"~/tls/ca.pem","certFile":"~/tls/server.pem","keyFile":"~/tls/key.pem","token":"synthetic-local"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeConfig(t, path, map[string]any{
+		"enabled": true, "endpoint": "https://upload.invalid",
+		"receiver": map[string]any{"configFile": "/shared/config.json", "endpoint": "https://127.0.0.1:14318/agents/copilot"},
+	})
 	cfg := Resolve(ResolveOptions{Home: home, Env: map[string]string{}, ConfigFile: path})
-	if !cfg.Enabled || !cfg.Receiver.Enabled || cfg.Receiver.Listen != "127.0.0.1:43199" || cfg.Receiver.Endpoint != "https://127.0.0.1:43199" || cfg.Receiver.CAFile != filepath.Join(home, "tls", "ca.pem") || cfg.Receiver.Token != "synthetic-local" {
-		t.Fatalf("explicit receiver config not resolved: %#v", cfg.Receiver)
+	if !cfg.Enabled || cfg.Transport.Endpoint != "https://upload.invalid" {
+		t.Fatal("shared ingress metadata overrode the independent cloud uploader")
 	}
 }
 

@@ -61,12 +61,15 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 			}
 			if len(result.CLIProfileFiles) > 0 {
 				printSingleDetail("CLI", "After installation or update, open a new terminal window or tab, then run copilot.")
-				printSingleDetail("CLI note", "Close old terminals after migration or removal; existing functions and exported variables remain loaded until the shell exits.")
+				printSingleDetail("CLI note", "Close existing terminals after removal; their loaded launch function remains until the shell exits.")
 			} else {
 				printSingleDetail("CLI", "No supported CLI launch function was configured for this installation.")
 			}
 			if result.HarnessCommand != "" && len(result.VSCodeSettingsFiles) > 0 {
 				printSingleDetail("Note", "Fully quit VS Code, then restart it to load the Copilot-only native runtime launcher. No editor-wide OTel environment is configured.")
+				if !noConfig {
+					printSingleDetail("VS Code titles", "Install defaults an unset chat.agentHost.experimental.titleGeneration to activeAgent; existing choices are preserved. Set utility to restore utility naming; separate title Sessions and Token usage may reappear. This application-level preference affects new Harness Sessions, including other providers, not Copilot CLI.")
+				}
 			}
 			if len(result.VSCodeSettingsFiles) == 0 {
 				printSingleDetail("VS Code", "No matching native runtime and user settings were configured; rerun installation after initializing a supported VS Code installation.")

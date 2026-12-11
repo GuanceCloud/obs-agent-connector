@@ -22,26 +22,22 @@ const (
 	toolID   = "dddddddddddddddd"
 )
 
-func TestDecodeMixedNativeAndHostFile(t *testing.T) {
-	body, err := os.ReadFile("testdata/two-invocations.jsonl")
+func TestNativeRecordsNormalizeSeparateInvocations(t *testing.T) {
+	body, err := os.ReadFile("testdata/two-invocations.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var records []Record
-	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
-		record, err := DecodeLine([]byte(line))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if record != nil {
-			records = append(records, *record)
-		}
+	decoder := json.NewDecoder(strings.NewReader(string(body)))
+	decoder.UseNumber()
+	if err := decoder.Decode(&records); err != nil {
+		t.Fatal(err)
 	}
 	if len(records) != 7 {
 		t.Fatalf("got %d relevant spans; expected 7", len(records))
 	}
 	if records[0].Name != "vscode.agent_host.session" || records[0].StartUnixNano != 1_700_000_000_000_000_000 {
-		t.Fatalf("host timestamp was not read as milliseconds: %#v", records[0])
+		t.Fatalf("host anchor timestamp changed: %#v", records[0])
 	}
 	if records[1].StartUnixNano != 1_700_000_000_200_000_000 || records[1].Status.Code != "STATUS_CODE_UNSET" {
 		t.Fatalf("native timestamp/status mismatch: %#v", records[1])
@@ -87,24 +83,18 @@ func TestDecodeMixedNativeAndHostFile(t *testing.T) {
 	}
 }
 
-func TestDecodeRejectsMalformedNativeSpans(t *testing.T) {
-	valid := `{"type":"span","traceId":"11111111111111111111111111111111","spanId":"bbbbbbbbbbbbbbbb","name":"invoke_agent","startTime":[1700000000,0],"endTime":[1700000001,0],"attributes":{"gen_ai.operation.name":"invoke_agent"}}`
-	for _, data := range []string{
-		valid + ` {"extra":true}`,
-		valid + `]`,
-		strings.Replace(valid, `[1700000000,0]`, `[1700000000,1000000000]`, 1),
-		strings.Replace(valid, `[1700000001,0]`, `[1699999999,0]`, 1),
-		strings.Replace(valid, `[1700000000,0]`, `1700000000000`, 1),
-		strings.Replace(valid, `[1700000000,0]`, `[9223372036854775807,0]`, 1),
-		strings.Replace(valid, rootID, "0000000000000000", 1),
-		strings.TrimSuffix(valid, "}"),
+func TestBuildTurnsRejectsMalformedNativeRecords(t *testing.T) {
+	for _, mutate := range []func(*Record){
+		func(r *Record) { r.SpanID = "0000000000000000" },
+		func(r *Record) { r.TraceID = "not-an-id" },
+		func(r *Record) { r.StartUnixNano = 0 },
+		func(r *Record) { r.EndUnixNano = r.StartUnixNano - 1 },
 	} {
-		if _, err := DecodeLine([]byte(data)); err == nil {
-			t.Fatalf("accepted malformed native record: %s", data)
+		root := record(rootID, "", "invoke_agent", 100, 500)
+		mutate(&root)
+		if _, err := BuildTurns([]Record{root}, Options{}); err == nil {
+			t.Fatal("malformed normalized identity or timestamp was accepted")
 		}
-	}
-	if record, err := DecodeLine([]byte(valid)); err != nil || record == nil {
-		t.Fatalf("rejected supported native record: %v", err)
 	}
 }
 
@@ -144,7 +134,7 @@ func TestNestedInvocationOwnsItsCalls(t *testing.T) {
 	}
 }
 
-func TestErrorsAndExplicitCancellationHints(t *testing.T) {
+func TestErrorsAndNativeCancellationEvents(t *testing.T) {
 	root := record(rootID, "", "invoke_agent", 100, 500)
 	call := record(chatID, rootID, "chat", 200, 400)
 	root.Status = model.SpanStatus{Code: "STATUS_CODE_ERROR", Message: "Authorization: Bearer secret-value"}
@@ -156,7 +146,7 @@ func TestErrorsAndExplicitCancellationHints(t *testing.T) {
 		t.Fatalf("explicit failure normalization mismatch: %#v %v", turns, err)
 	}
 	// This is the observed native cancellation shape. It is ambiguous without
-	// the explicit Hook metadata, so do not guess cancellation from [error].
+	// a native abort event, so do not guess cancellation from [error].
 	root.Status, call.Status = model.SpanStatus{}, model.SpanStatus{}
 	delete(root.Attributes, "error.type")
 	delete(call.Attributes, "error.type")
@@ -165,9 +155,10 @@ func TestErrorsAndExplicitCancellationHints(t *testing.T) {
 	if turns[0].FinalStatus == model.FinalStatusCancelled || turns[0].ErrorType != "CopilotError" {
 		t.Fatalf("ambiguous native terminal incorrectly inferred cancellation: %#v", turns[0])
 	}
-	turns, _ = BuildTurns([]Record{root, call}, Options{CaptureContent: "none", TerminalHints: map[string]string{traceID + "/" + rootID: "user_cancelled"}})
+	root.Events = []Event{{Name: "github.copilot.session.abort"}}
+	turns, _ = BuildTurns([]Record{root, call}, Options{CaptureContent: "none"})
 	if turns[0].FinalStatus != model.FinalStatusCancelled || turns[0].ErrorType != "" {
-		t.Fatalf("explicit stop hint was not applied: %#v", turns[0])
+		t.Fatalf("explicit native abort event was not applied: %#v", turns[0])
 	}
 }
 
@@ -245,14 +236,6 @@ func TestNativeSkillEvidenceDoesNotInventToolParents(t *testing.T) {
 	turns, _ = BuildTurns([]Record{root, call, tool}, Options{CaptureContent: "none"})
 	if turns[0].ToolCalls[0].Skill == nil || turns[0].ToolCalls[0].Skill.Name != "probe-skill" || turns[0].ToolCalls[0].Skill.Path != "" {
 		t.Fatalf("explicit tool-owned skill event was not retained safely: %#v", turns[0].ToolCalls[0])
-	}
-}
-
-func TestDecodeRetainsNativeLifecycleEvents(t *testing.T) {
-	line := `{"type":"span","traceId":"11111111111111111111111111111111","spanId":"cccccccccccccccc","parentSpanId":"bbbbbbbbbbbbbbbb","name":"chat probe-model","startTime":[1700000000,0],"endTime":[1700000001,0],"attributes":{"gen_ai.operation.name":"chat"},"events":[{"name":"github.copilot.session.abort","time":[1700000000,500000000],"attributes":{"github.copilot.abort_reason":"user_initiated"}},{"name":"github.copilot.session.usage_info","time":[1700000000,1],"attributes":{"unneeded":"metadata"}}]}`
-	record, err := DecodeLine([]byte(line))
-	if err != nil || record == nil || len(record.Events) != 1 || record.Events[0].TimeUnixNano != 1_700_000_000_500_000_000 || !hasAbort(*record) {
-		t.Fatalf("native cancellation event decoding failed: %#v %v", record, err)
 	}
 }
 

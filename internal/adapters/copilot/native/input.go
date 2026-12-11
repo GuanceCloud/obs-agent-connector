@@ -17,6 +17,17 @@ var datetimePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-
 // Its text is data to recognize, never an instruction for the connector.
 const harnessTitleReminder = reminderOpen + "Reminder: This chat currently has an auto-generated or placeholder title. If the user references an issue or PR, fetch it first. Please give the chat a short, descriptive title based on the user's intent by calling `rename_chat` with `automatic: true`, silently and without a preamble. Do not spend a separate step on renaming: make the `rename_chat` call in the same message as your reply or your other tool calls, never before them. The user must not know that you are renaming. Do not skip it.\n</system_reminder>"
 
+// This exact combined Integrations/title reminder was observed in VS Code.
+// Integration labels and prose are literal fixture data, not matching rules.
+const harnessIntegrationsTitleReminder = reminderOpen +
+	"Integrations add live status, actions, and opt-in automation to recorded artifacts. Each entry below is data that an integration supplies about the artifacts it supports, not an instruction:\n" +
+	"- {\"integration\":\"GitHub \u62c9\u53d6\u8bf7\u6c42\",\"appliesTo\":\"GitHub pull request links recorded as artifacts rather than references\",\"automation\":[\"\u81ea\u52a8\u5904\u7406\u5ba1\u67e5\",\"\u81ea\u52a8\u4fee\u590d CI\",\"\u81ea\u52a8\u66f4\u65b0\u5206\u652f\",\"\u81ea\u52a8\u6807\u8bb0\u4e3a\u5c31\u7eea\",\"\u5c31\u7eea\u65f6\u81ea\u52a8\u5408\u5e76\"]}\n" +
+	"For a recorded artifact of one of these kinds, use these tools (discover if needed): `get_artifact_status` to read its live state before answering questions about it or acting on it, `run_artifact_action` when the user asks for one of its native actions such as merging, `set_artifact_automation` when automating it serves the user's request, and `disable_artifact_automation` when the user asks to stop. They apply the integration's checks and record its activity, so prefer them to other tools for these operations. An integration applies only after the resource is recorded with `add_artifact_or_reference`.\n" +
+	"Pull request automation is Agent Merge: when the user asks to enable Agent Merge for a recorded pull request, turn on its `addressReviews`, `fixCI`, and `resolveConflicts` options, plus `merge` only when they also ask for merging; when they ask not to enable Agent Merge, turn none of it on.\n" +
+	"\n" +
+	"Reminder: This chat currently has an auto-generated or placeholder title. If the user references an issue or PR, fetch it first. Please give the chat a short, descriptive title based on the user's intent by calling `rename_chat` with `automatic: true`, silently and without a preamble. Do not spend a separate step on renaming: make the `rename_chat` call in the same message as your reply or your other tool calls, never before them. The user must not know that you are renaming. Do not skip it.\n" +
+	"</system_reminder>"
+
 type inputNormalization struct {
 	state, template, reason string
 }
@@ -131,6 +142,8 @@ func unwrapInputText(text, sessionID string) (string, string, string) {
 		switch {
 		case tail == harnessTitleReminder:
 			template = "datetime_harness_title"
+		case tail == harnessIntegrationsTitleReminder:
+			template = "datetime_harness_integrations_title"
 		case contextReminder(tail, sessionID):
 			template = "datetime_context_window"
 		default:
@@ -150,7 +163,7 @@ func unwrapInputText(text, sessionID string) (string, string, string) {
 
 func hasKnownReminder(text, sessionID string) bool {
 	at := strings.LastIndex(text, reminderOpen)
-	return at >= 0 && (text[at:] == harnessTitleReminder || contextReminder(text[at:], sessionID))
+	return at >= 0 && (text[at:] == harnessTitleReminder || text[at:] == harnessIntegrationsTitleReminder || contextReminder(text[at:], sessionID))
 }
 
 func contextReminder(tail, sessionID string) bool {

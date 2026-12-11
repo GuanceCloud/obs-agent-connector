@@ -52,7 +52,10 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		return CopilotResult{}, fmt.Errorf("parse Copilot GTrace config: %w", err)
 	}
 	if options.NoConfig && (previous.Version != 2 || previous.ActivationVersion != copilotScopedActivationVersion || previous.ActivationFile == "") {
-		return CopilotResult{}, errors.New("this Copilot installation uses retired global or collector activation; run install copilot once to migrate to scoped activation while preserving upload settings")
+		return CopilotResult{}, errors.New("Copilot is not installed; run install copilot first")
+	}
+	if options.NoConfig && !exists {
+		return CopilotResult{}, errors.New("Copilot GTrace configuration is missing; run install copilot to configure its upload destination")
 	}
 	next := current
 	if !options.NoConfig {
@@ -174,8 +177,6 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	endpoint := "https://" + net.JoinHostPort(host, port) + "/agents/copilot"
 	metadata["configFile"], metadata["caFile"], metadata["endpoint"] = receiverPath, caPath, endpoint
 	setCopilotReceiverReference(next, metadata)
-	delete(next, "nativeFiles")
-	managed := agentfiles.Directory(home, "copilot")
 	activationFile := copilotActivationPath(home)
 	settings := copilotScopedSettingsFiles(options, home, goos, previous)
 	cliTarget, harnessTarget, err := prepareCopilotTargets(options, previous, settings)
@@ -280,21 +281,13 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	for _, p := range profiles {
 		paths = append(paths, p.Path)
 	}
-	paths = append(paths, previous.HooksFiles...)
-	if previous.HooksFile != "" {
-		paths = append(paths, previous.HooksFile)
-	}
 	for _, old := range previous.Profiles {
 		paths = append(paths, old.Path)
 	}
 	for _, old := range previous.Settings {
 		paths = append(paths, old.Path)
 	}
-	paths = append(paths, previous.EnvironmentFiles...)
 	paths = append(paths, previous.ActivationFile, previous.RuntimeShimFile)
-	for _, name := range []string{"activate.sh", "activate.ps1", "start-receiver.sh", "start-receiver.ps1"} {
-		paths = append(paths, filepath.Join(managed, name))
-	}
 	transaction, err := snapshotCopilotFiles(paths)
 	if err != nil {
 		return CopilotResult{}, err
@@ -311,25 +304,6 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		}
 		return CopilotResult{}, cause
 	}
-	if previous.Version == 1 {
-		release, stopErr := stopCopilot(home)
-		if stopErr != nil {
-			return CopilotResult{}, stopErr
-		}
-		release()
-		if exists {
-			original, readErr := os.ReadFile(configFile)
-			if readErr != nil {
-				return rollback(readErr)
-			}
-			if err = writeCopilotBytes(filepath.Join(managed, "legacy-gtrace.json"), original, 0600); err != nil {
-				return rollback(err)
-			}
-		}
-		if _, err = removeCopilotLegacy(home, RemoveOptions{}); err != nil {
-			return rollback(err)
-		}
-	}
 	if _, err = InstallRuntime(home, options.SourceExecutable, options.DestinationExecutable); err != nil {
 		return rollback(err)
 	}
@@ -340,14 +314,6 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	}
 	if cliTarget == nil {
 		if err = removeCopilotProfiles(previous.Profiles); err != nil {
-			return rollback(err)
-		}
-	}
-	for _, path := range previous.EnvironmentFiles {
-		if !copilotManagedEnvironmentPath(home, path) {
-			return rollback(errors.New("Copilot environment receipt contains an unmanaged path"))
-		}
-		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return rollback(err)
 		}
 	}
@@ -597,36 +563,8 @@ func prepareCopilotSharedTLS(configPath string, c *shared.Config, renewOwned boo
 }
 
 func copilotSharedEnvironment(cfg shared.Config, endpoint, ca string, enabled bool) map[string]string {
-	values := map[string]string{"COPILOT_OTEL_ENABLED": fmt.Sprint(enabled), "COPILOT_OTEL_EXPORTER_TYPE": "otlp-http", "COPILOT_OTEL_FILE_EXPORTER_PATH": "", "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint, "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json", "OTEL_EXPORTER_OTLP_CERTIFICATE": ca, "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20" + cfg.AuthToken, "NODE_EXTRA_CA_CERTS": ca}
+	values := map[string]string{"COPILOT_OTEL_ENABLED": fmt.Sprint(enabled), "COPILOT_OTEL_EXPORTER_TYPE": "otlp-http", "COPILOT_OTEL_FILE_EXPORTER_PATH": "", "OTEL_EXPORTER_OTLP_ENDPOINT": endpoint, "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json", "OTEL_EXPORTER_OTLP_CERTIFICATE": ca, "OTEL_EXPORTER_OTLP_HEADERS": "Authorization=Bearer%20" + cfg.AuthToken}
 	return values
-}
-
-// Existing standard OTel destinations belong to the customer. An explicit
-// install may replace values from this connector's previous private env file,
-// but must not silently redirect a different application's configured exporter.
-func checkCopilotSharedEnvironment(values map[string]string, previous copilotRegistration, keys ...string) error {
-	var previousEnv []byte
-	for _, path := range previous.EnvironmentFiles {
-		if strings.HasSuffix(path, ".sh") {
-			previousEnv, _ = os.ReadFile(path)
-			break
-		}
-	}
-	if len(keys) == 0 {
-		keys = append(copilotStandardOTelKeys(), "NODE_EXTRA_CA_CERTS")
-	}
-	for _, key := range keys {
-		value := os.Getenv(key)
-		if value == "" || value == values[key] {
-			continue
-		}
-		line := "export " + key + "='" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
-		if previous.Version == 2 && bytes.Contains(previousEnv, []byte(line)) {
-			continue
-		}
-		return fmt.Errorf("existing %s conflicts with Copilot shared ingress; preserve or remove that customer exporter configuration before installing Copilot", key)
-	}
-	return nil
 }
 
 func copilotStandardOTelKeys() []string {
@@ -637,42 +575,6 @@ func copilotStandardOTelKeys() []string {
 		}
 	}
 	return keys
-}
-
-func renderCopilotSharedEnvironment(values map[string]string, powershell bool) []byte {
-	keys := []string{"COPILOT_OTEL_ENABLED", "COPILOT_OTEL_EXPORTER_TYPE", "COPILOT_OTEL_FILE_EXPORTER_PATH", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_CERTIFICATE", "OTEL_EXPORTER_OTLP_HEADERS", "NODE_EXTRA_CA_CERTS"}
-	var out strings.Builder
-	out.WriteString("# Managed Copilot OTLP environment. Contains a local ingress token.\n# Standard OTEL and Node CA variables are inherited by other programs and tools.\n")
-	for _, key := range keys {
-		value := values[key]
-		if powershell {
-			fmt.Fprintf(&out, "$env:%s = '%s'\n", key, strings.ReplaceAll(value, "'", "''"))
-		} else {
-			fmt.Fprintf(&out, "export %s='%s'\n", key, strings.ReplaceAll(value, "'", "'\"'\"'"))
-		}
-	}
-	return []byte(out.String())
-}
-
-func prepareCopilotSharedProfiles(home, goos string, envFiles, paths []string, previous []copilotManagedProfile) ([]copilotManagedProfile, error) {
-	return prepareCopilotProfileBlocks(home, goos, paths, previous, func(path string, _ []byte) (string, error) {
-		if goos == "windows" || strings.EqualFold(filepath.Ext(path), ".ps1") {
-			return "# Native Copilot OTLP; inherited by programs started from this shell.\nif (Test-Path -LiteralPath '" + strings.ReplaceAll(envFiles[1], "'", "''") + "') { . '" + strings.ReplaceAll(envFiles[1], "'", "''") + "' }\n", nil
-		}
-		p := "'" + strings.ReplaceAll(envFiles[0], "'", "'\"'\"'") + "'"
-		return "# Native Copilot OTLP; inherited by programs started from this shell.\nif [ -r " + p + " ]; then . " + p + "; fi\n", nil
-	})
-}
-
-func copilotSharedSettingsValues(endpoint string, enabled, capture bool) map[string]json.RawMessage {
-	// The Harness forwarder adds /v1/traces only to URLs with an empty path.
-	// Our route prefix therefore needs the complete signal URL in this setting.
-	values := map[string]any{"chat.agentHost.otel.enabled": enabled, "chat.agentHost.otel.exporterType": "otlp-http", "chat.agentHost.otel.otlpEndpoint": strings.TrimRight(endpoint, "/") + "/v1/traces", "chat.agentHost.otel.otlpProtocol": "http/json", "chat.agentHost.otel.captureContent": capture, "chat.agentHost.otel.outfile": "", "chat.agentHost.otel.dbSpanExporter.enabled": false}
-	out := map[string]json.RawMessage{}
-	for key, value := range values {
-		out[key], _ = json.Marshal(value)
-	}
-	return out
 }
 
 type copilotFileSnapshot struct {
@@ -728,7 +630,7 @@ func (t copilotFileTransaction) restore() error {
 // consumer's demand; it never starts a Copilot-specific receiver process.
 func reconcileCopilotShared(home string, registration copilotRegistration, reconcile ...func(string, string) error) error {
 	if registration.ActivationVersion != copilotScopedActivationVersion || registration.ActivationFile == "" {
-		return errors.New("Copilot uses retired global activation; run install copilot once to migrate to scoped activation")
+		return errors.New("Copilot activation is incomplete; run install copilot")
 	}
 	config, _, err := readJSONObjectIfExists(registration.ConfigFile)
 	if err != nil {
@@ -937,22 +839,14 @@ func removeCopilotShared(home string, registration copilotRegistration, options 
 	if err := removeCopilotSharedActivation(home, registration); err != nil {
 		return RemoveResult{Adapter: "copilot", ConfigFile: registration.ConfigFile}, err
 	}
-	result, err := removeCopilotLegacy(home, options)
+	result, err := removeCopilotSettings(home, registration, options)
 	if err != nil {
 		return result, err
-	}
-	for _, path := range registration.EnvironmentFiles {
-		if !copilotManagedEnvironmentPath(home, path) {
-			return result, errors.New("Copilot environment receipt contains a path outside its managed directory")
-		}
-		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return result, err
-		}
 	}
 	return result, nil
 }
 
-// Stop failures must not leave future shells sourcing an ingress credential.
+// Stop failures must not leave future shells launching managed telemetry.
 // Keep the receipt and product settings so removal can be retried without
 // guessing ownership. Already running processes retain their own environment.
 func removeCopilotSharedActivation(home string, registration copilotRegistration) error {
@@ -962,22 +856,8 @@ func removeCopilotSharedActivation(home string, registration copilotRegistration
 			failures = append(failures, fmt.Errorf("remove Copilot shell activation: %w", err))
 		}
 	}
-	for _, path := range registration.EnvironmentFiles {
-		if !copilotManagedEnvironmentPath(home, path) {
-			failures = append(failures, errors.New("Copilot environment receipt contains a path outside its managed directory"))
-			continue
-		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			failures = append(failures, fmt.Errorf("remove Copilot private exporter environment: %w", err))
-		}
-	}
 	if err := removeCopilotScopedFiles(home, registration); err != nil {
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
-}
-
-func copilotManagedEnvironmentPath(home, path string) bool {
-	managed := agentfiles.Directory(home, "copilot")
-	return filepath.Clean(path) == filepath.Join(managed, "otel-env.sh") || filepath.Clean(path) == filepath.Join(managed, "otel-env.ps1")
 }

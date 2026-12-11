@@ -2,6 +2,7 @@ package native
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -21,6 +22,21 @@ const normalizationTestContext = "\n\n<system_reminder>\n<context_window>\nFirst
 
 // This is an exact, observed runtime template, used only as fixture data.
 const normalizationTestHarnessTitle = "\n\n<system_reminder>\nReminder: This chat currently has an auto-generated or placeholder title. If the user references an issue or PR, fetch it first. Please give the chat a short, descriptive title based on the user's intent by calling `rename_chat` with `automatic: true`, silently and without a preamble. Do not spend a separate step on renaming: make the `rename_chat` call in the same message as your reply or your other tool calls, never before them. The user must not know that you are renaming. Do not skip it.\n</system_reminder>"
+
+func normalizationTestIntegrationsTitle(t *testing.T) string {
+	t.Helper()
+	body, err := os.ReadFile("testdata/harness-integrations-title-reminder.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Reminder string `json:"reminder"`
+	}
+	if err := json.Unmarshal(body, &fixture); err != nil || fixture.Reminder == "" {
+		t.Fatalf("invalid observed Harness reminder fixture: %v", err)
+	}
+	return fixture.Reminder
+}
 
 func normalizationTestMessage(value string) any {
 	return []any{map[string]any{
@@ -68,6 +84,8 @@ func normalizationTestTurn(t *testing.T, records []Record, options Options) mode
 
 func TestCopilotRootInputKnownTemplates(t *testing.T) {
 	const body = "Synthetic user message"
+	integrationsTitle := normalizationTestIntegrationsTitle(t)
+	const userXML = "Keep <current_datetime>literal</current_datetime>\n<system_reminder>\n<customer keep=\"true\">User XML</customer>\n</system_reminder>"
 	for _, tc := range []struct {
 		name, raw, want, template string
 		input                     func(string) any
@@ -78,6 +96,11 @@ func TestCopilotRootInputKnownTemplates(t *testing.T) {
 		{"cli-context", normalizationTestDate + body + normalizationTestContext, body, "datetime_context_window", normalizationTestMessage},
 		{"cli-second-context-window", normalizationTestDate + body + strings.Replace(strings.Replace(normalizationTestContext, "Current context window id: "+normalizationTestSession+":v2:0", "Current context window id: "+normalizationTestSession+":v2:1", 1), "Context window number: 1", "Context window number: 2", 1), body, "datetime_context_window", normalizationTestMessage},
 		{"harness-title", normalizationTestDate + body + normalizationTestHarnessTitle, body, "datetime_harness_title", normalizationTestMessage},
+		{"harness-integrations-title", normalizationTestDate + body + integrationsTitle, body, "datetime_harness_integrations_title", normalizationTestMessage},
+		{"harness-integrations-user-xml", normalizationTestDate + userXML + integrationsTitle, userXML, "datetime_harness_integrations_title", normalizationTestMessage},
+		{"harness-integrations-fenced-wrapper", normalizationTestDate + "Explain this example:\n```xml\n" + normalizationTestDate + body + integrationsTitle + "\n```" + integrationsTitle, "Explain this example:\n```xml\n" + normalizationTestDate + body + integrationsTitle + "\n```", "datetime_harness_integrations_title", normalizationTestMessage},
+		{"harness-integrations-open-fenced-example", normalizationTestDate + "Keep this example:\n```xml" + integrationsTitle, "Keep this example:\n```xml" + integrationsTitle, "datetime", normalizationTestMessage},
+		{"harness-integrations-strip-one-layer", normalizationTestDate + normalizationTestDate + body + integrationsTitle + integrationsTitle, normalizationTestDate + body + integrationsTitle, "datetime_harness_integrations_title", normalizationTestMessage},
 		{"content-string", normalizationTestDate + body, body, "datetime", func(value string) any { return []any{map[string]any{"role": "user", "content": value}} }},
 		{"part-text-field", normalizationTestDate + body, body, "datetime", func(value string) any {
 			return []any{map[string]any{"role": "user", "synthetic_message_id": "keep", "parts": []any{map[string]any{"type": "text", "text": value, "synthetic_metadata": "keep"}}}}
@@ -125,6 +148,7 @@ func TestCopilotRootInputKnownTemplates(t *testing.T) {
 
 func TestCopilotRootInputUnknownOrUserAuthoredXMLIsPreserved(t *testing.T) {
 	unknownReminder := "\n\n<system_reminder>\n<unknown>customer text</unknown>\n</system_reminder>"
+	integrationsTitle := normalizationTestIntegrationsTitle(t)
 	for _, tc := range []struct {
 		name  string
 		input any
@@ -148,6 +172,13 @@ func TestCopilotRootInputUnknownOrUserAuthoredXMLIsPreserved(t *testing.T) {
 		{"invalid-context-number", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.Replace(normalizationTestContext, "Context window number: 1", "Context window number: -1", 1))},
 		{"unknown-context-field", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.Replace(normalizationTestContext, "\n</context_window>", "\nUnknown field: keep\n</context_window>", 1))},
 		{"changed-harness-reminder", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.Replace(normalizationTestHarnessTitle, "Do not skip it.", "Future runtime text.", 1))},
+		{"changed-integrations-prose", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.Replace(integrationsTitle, "live status", "future status", 1))},
+		{"changed-integrations-entry", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.Replace(integrationsTitle, "\"appliesTo\":", "\"futureField\":", 1))},
+		{"changed-integrations-title", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.Replace(integrationsTitle, "Do not skip it.", "Future runtime text.", 1))},
+		{"partial-integrations-title", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + strings.TrimSuffix(integrationsTitle, "</system_reminder>"))},
+		{"integrations-trailing-user-text", normalizationTestMessage(normalizationTestDate + "Synthetic user message" + integrationsTitle + "\nKeep this user text")},
+		{"integrations-without-date", normalizationTestMessage("User-authored reminder example" + integrationsTitle)},
+		{"ambiguous-copied-integrations-wrapper", normalizationTestMessage(normalizationTestDate + normalizationTestDate + "User-authored complete wrapper" + integrationsTitle)},
 		{"ambiguous-copied-wrapper-without-runtime-tail", normalizationTestMessage(normalizationTestDate + normalizationTestDate + "User-authored complete wrapper" + normalizationTestContext)},
 		{"non-user-role", []any{map[string]any{"role": "system", "content": normalizationTestDate + "User example"}}},
 		{"multiple-messages", []any{map[string]any{"role": "user", "content": normalizationTestDate + "First"}, map[string]any{"role": "user", "content": "Second"}}},
@@ -186,25 +217,32 @@ func TestCopilotMissingRootInputDoesNotCopyModelContext(t *testing.T) {
 }
 
 func TestCopilotRootExtractionPreservesLLMAndMetrics(t *testing.T) {
-	wrapped := normalizationTestDate + "Synthetic user message" + normalizationTestContext
-	options := Options{CaptureContent: "full", MaxChars: 20000}
-	records := normalizationTestRecords(normalizationTestMessage(wrapped))
-	turn := normalizationTestTurn(t, records, options)
-	controlRecords := normalizationTestRecords(normalizationTestMessage("Control root input"))
-	control := normalizationTestTurn(t, controlRecords, options)
-	if !reflect.DeepEqual(turn.LLMCalls, control.LLMCalls) || !reflect.DeepEqual(turn.Usage, control.Usage) {
-		t.Fatal("root extraction changed model messages, model metadata, or usage")
-	}
-	if !strings.Contains(turn.LLMCalls[0].InputPreview, "<current_datetime>") || !strings.Contains(turn.LLMCalls[0].InputPreview, "<system_reminder>") {
-		t.Fatal("root extraction removed real context from the LLM input")
-	}
-	builder := semantic.Builder{ScopeName: "input-normalization-test"}
-	spans, controlSpans := builder.Build(turn), builder.Build(control)
-	if !reflect.DeepEqual(spans[1].Attributes, controlSpans[1].Attributes) || !reflect.DeepEqual(metrics.Build(spans), metrics.Build(controlSpans)) {
-		t.Fatal("root extraction changed exported model attributes or derived metrics")
-	}
-	if spans[1].Attributes["copilot.input.normalization"] != nil {
-		t.Fatal("root-only normalization marker leaked onto an LLM span")
+	for name, tail := range map[string]string{"cli": normalizationTestContext, "harness": normalizationTestIntegrationsTitle(t)} {
+		t.Run(name, func(t *testing.T) {
+			wrapped := normalizationTestDate + "Synthetic user message" + tail
+			options := Options{CaptureContent: "full", MaxChars: 20000}
+			records := normalizationTestRecords(normalizationTestMessage(wrapped))
+			controlRecords := normalizationTestRecords(normalizationTestMessage("Control root input"))
+			for _, source := range [][]Record{records, controlRecords} {
+				source[1].Attributes["gen_ai.input.messages"] = normalizationTestMessage(wrapped)
+			}
+			turn := normalizationTestTurn(t, records, options)
+			control := normalizationTestTurn(t, controlRecords, options)
+			if !reflect.DeepEqual(turn.LLMCalls, control.LLMCalls) || !reflect.DeepEqual(turn.Usage, control.Usage) {
+				t.Fatal("root extraction changed model messages, model metadata, or usage")
+			}
+			if !reflect.DeepEqual(turn.LLMCalls[0].InputMessages, normalizationTestMessage(wrapped)) {
+				t.Fatal("root extraction changed the original LLM input")
+			}
+			builder := semantic.Builder{ScopeName: "input-normalization-test"}
+			spans, controlSpans := builder.Build(turn), builder.Build(control)
+			if !reflect.DeepEqual(spans[1].Attributes, controlSpans[1].Attributes) || !reflect.DeepEqual(metrics.Build(spans), metrics.Build(controlSpans)) {
+				t.Fatal("root extraction changed exported model attributes or derived metrics")
+			}
+			if spans[1].Attributes["copilot.input.normalization"] != nil {
+				t.Fatal("root-only normalization marker leaked onto an LLM span")
+			}
+		})
 	}
 }
 

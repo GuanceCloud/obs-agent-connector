@@ -28,7 +28,7 @@ type uploadError struct {
 
 func (e *uploadError) Error() string { return e.message }
 
-func (r *Receiver) uploadOne() (bool, error) {
+func (r *engine) uploadOne() (bool, error) {
 	now := r.now()
 	r.stateMu.Lock()
 	var current *batch
@@ -147,7 +147,7 @@ func (r *Receiver) uploadOne() (bool, error) {
 	}
 	return true, nil
 }
-func (r *Receiver) finishBatchLocked(b *batch, reason string) {
+func (r *engine) finishBatchLocked(b *batch, reason string) {
 	if _, ok := r.batches[b.ID]; !ok {
 		return
 	}
@@ -169,7 +169,7 @@ func (r *Receiver) finishBatchLocked(b *batch, reason string) {
 	r.lastError = reason
 }
 
-func (r *Receiver) send(ctx context.Context, kind, id string, payload []byte) error {
+func (r *engine) send(ctx context.Context, kind, id string, payload []byte) error {
 	cfg := r.config().Transport
 	if cfg.Timeout > 0 {
 		var cancel context.CancelFunc

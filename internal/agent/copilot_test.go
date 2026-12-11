@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 )
 
@@ -88,116 +87,6 @@ func TestCopilotDiscoverNewVSCodeWithoutCLI(t *testing.T) {
 	}
 }
 
-func TestCopilotInstalledRequiresReceiptHooksAndActivation(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	managed := filepath.Join(home, ".obs-agent-connector", "copilot")
-	if err := os.MkdirAll(managed, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	executable := filepath.Join(home, "runtime with'space")
-	if err := os.WriteFile(executable, []byte("fixture"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	hooksFile := filepath.Join(managed, "fixture-hooks.json")
-	registration, _ := json.Marshal(map[string]any{"version": 1, "executable": executable, "hooksFile": hooksFile})
-	if err := os.WriteFile(filepath.Join(managed, "registration.json"), registration, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := InstalledMarker(Get("copilot")); ok {
-		t.Fatal("receipt alone considered installed")
-	}
-	hooks := map[string]any{}
-	for _, event := range []string{"userPromptSubmitted", "agentStop", "sessionEnd"} {
-		hooks[event] = []any{map[string]any{"type": "command", "powershell": "& '" + strings.ReplaceAll(executable, "'", "''") + "' hook copilot " + event}}
-	}
-	body, _ := json.Marshal(map[string]any{"version": 1, "hooks": hooks})
-	if err := os.WriteFile(hooksFile, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	name := "activate.sh"
-	if runtime.GOOS == "windows" {
-		name = "activate.ps1"
-	}
-	if err := os.WriteFile(filepath.Join(managed, name), []byte("fixture"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if path, ok := InstalledMarker(Get("copilot")); !ok || path != hooksFile {
-		t.Fatal("valid registration not detected")
-	}
-}
-
-func TestCopilotInstalledMatchesReceiptConfigExactly(t *testing.T) {
-	for _, test := range []struct {
-		name, shell, change string
-		want                bool
-	}{
-		{"bash", "bash", "", true},
-		{"powershell", "powershell", "", true},
-		{"legacy-bash", "bash", "legacy", true},
-		{"legacy-powershell", "powershell", "legacy", true},
-		{"wrong-config", "bash", "wrong-config", false},
-		{"wrong-powershell-config", "powershell", "wrong-config", false},
-		{"suffix-command", "bash", "suffix", false},
-		{"missing-receipt-config", "bash", "missing-config", false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("USERPROFILE", home)
-			managed := filepath.Join(home, ".obs-agent-connector", "copilot")
-			if err := os.MkdirAll(managed, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			executable := filepath.Join(home, "runtime with'space")
-			configFile := filepath.Join(home, "config with'space", "gtrace.json")
-			hooksFile := filepath.Join(managed, "fixture-hooks.json")
-			for _, path := range []string{executable, filepath.Join(managed, "activate.sh"), filepath.Join(managed, "activate.ps1")} {
-				if err := os.WriteFile(path, []byte("fixture"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			receiptConfig := configFile
-			if test.change == "missing-config" {
-				receiptConfig = ""
-			}
-			registration, _ := json.Marshal(map[string]any{"version": 1, "executable": executable, "hooksFile": hooksFile, "configFile": receiptConfig})
-			if err := os.WriteFile(filepath.Join(managed, "registration.json"), registration, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			hooks := map[string]any{}
-			for _, event := range []string{"userPromptSubmitted", "agentStop", "sessionEnd"} {
-				quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-				prefix := ""
-				if test.shell == "powershell" {
-					quote = func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-					prefix = "& "
-				}
-				command := prefix + quote(executable) + " hook copilot " + event
-				if test.change != "legacy" {
-					commandConfig := configFile
-					if test.change == "wrong-config" {
-						commandConfig += ".other"
-					}
-					command += " --config " + quote(commandConfig)
-				}
-				if test.change == "suffix" {
-					command += " && echo unrelated"
-				}
-				hooks[event] = []any{map[string]any{"type": "command", test.shell: command}}
-			}
-			body, _ := json.Marshal(map[string]any{"version": 1, "hooks": hooks})
-			if err := os.WriteFile(hooksFile, body, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if _, got := InstalledMarker(Get("copilot")); got != test.want {
-				t.Fatalf("installed = %t, want %t", got, test.want)
-			}
-		})
-	}
-}
-
 func TestCopilotSharedReceiptKeepsRemovalRetryableAfterActivationCleanup(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -218,7 +107,8 @@ func TestCopilotSharedReceiptKeepsRemovalRetryableAfterActivationCleanup(t *test
 	body, _ := json.Marshal(map[string]any{
 		"version": 2, "executable": executable, "configFile": configFile,
 		"sharedReceiverConfig": sharedConfig,
-		"environmentFiles":     []string{filepath.Join(managed, "otel-env.sh"), filepath.Join(managed, "otel-env.ps1")},
+		"activationVersion":    1,
+		"activationFile":       filepath.Join(managed, "activation.json"),
 	})
 	if err := os.WriteFile(receipt, body, 0600); err != nil {
 		t.Fatal(err)

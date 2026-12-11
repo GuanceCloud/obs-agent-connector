@@ -4,33 +4,21 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
+	"errors"
 	"fmt"
-	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/config"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 	"io"
-	"math/big"
-	"net"
 	"net/http"
-	"net/http/httptest"
-	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
 
-const testToken = "local-test-token-32-characters-long"
 const testTrace = "11111111111111111111111111111111"
 
 func nativeRequest(includeChat bool) []byte {
@@ -55,31 +43,35 @@ func nativeRequest(includeChat bool) []byte {
 	return encoded(map[string]any{"resourceSpans": []any{map[string]any{"resource": map[string]any{"attributes": []any{attr("service.name", "copilot-cli")}}, "scopeSpans": []any{map[string]any{"scope": map[string]any{"name": "github.copilot", "version": "offline-test"}, "spans": spans}}}}})
 }
 
-func openTest(t *testing.T, o Options) *Receiver {
+func openTest(t *testing.T, o processorOptions) *engine {
 	t.Helper()
-	if o.StateDir == "" {
-		o.StateDir = t.TempDir()
-	}
 	o.Config.Enabled = true
-	o.Config.Receiver.Enabled = true
-	o.Config.Receiver.Token = testToken
 	o.SettleDelay = -1
-	r, e := Open(o)
-	if e != nil {
-		t.Fatal(e)
-	}
+	r := newProcessor(o, false).engine
 	t.Cleanup(func() { _ = r.Close() })
 	return r
 }
-func post(t *testing.T, r *Receiver, path string, body []byte, token string) *httptest.ResponseRecorder {
+
+// Step the same immutable in-memory engine used by Processor's worker without
+// starting a private listener or a polling process.
+func (r *engine) ProcessOnce() error {
+	r.processMu.Lock()
+	defer r.processMu.Unlock()
+	if _, err := r.prepareOne(); err != nil {
+		return err
+	}
+	_, err := r.uploadOne()
+	return err
+}
+func (r *engine) Close() error {
+	r.cancel()
+	r.client.CloseIdleConnections()
+	return nil
+}
+func processTest(t *testing.T, r *engine, body []byte) error {
 	t.Helper()
-	req := httptest.NewRequest("POST", path, bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Obs-Copilot-Token", token)
-	req.Header.Set("X-Obs-Copilot-Entrypoint", "vscode")
-	w := httptest.NewRecorder()
-	r.Handler().ServeHTTP(w, req)
-	return w
+	p := &Processor{engine: r}
+	return p.Process(context.Background(), "traces", "application/json", body)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -135,11 +127,11 @@ func TestMemoryProtobufDedupAndNoRestartRecovery(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
 	})}
-	r := openTest(t, Options{HTTPClient: client, Config: fakeConfig()})
+	r := openTest(t, processorOptions{HTTPClient: client, Config: fakeConfig()})
 	body := nativeRequest(true)
 	for i := 0; i < 2; i++ {
-		if w := post(t, r, "/v1/traces", body, testToken); w.Code != 200 {
-			t.Fatal(w.Code, w.Body.String())
+		if err := processTest(t, r, body); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if e := r.ProcessOnce(); e != nil {
@@ -159,18 +151,8 @@ func TestMemoryProtobufDedupAndNoRestartRecovery(t *testing.T) {
 	if len(r.batches) != 0 || len(r.traces) != 0 || r.stats.Duplicates.Load() != 3 {
 		t.Fatal("completed memory state not released")
 	}
-	entries, e := os.ReadDir(r.o.StateDir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	for _, entry := range entries {
-		if entry.Name() != "receiver.lock" {
-			t.Fatal("business data written to disk", entry.Name())
-		}
-	}
-	state := r.o.StateDir
 	_ = r.Close()
-	r = openTest(t, Options{StateDir: state, HTTPClient: client, Config: fakeConfig()})
+	r = openTest(t, processorOptions{HTTPClient: client, Config: fakeConfig()})
 	if len(r.seen) != 0 || r.used != 0 {
 		t.Fatal("unexpected restart recovery")
 	}
@@ -194,9 +176,9 @@ func TestSignalRetriesAreFiniteAndSuccessIsNotReplayed(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 	})}
-	r := openTest(t, Options{HTTPClient: client, Config: fakeConfig(), Now: func() time.Time { return now }})
-	if w := post(t, r, "/v1/traces", nativeRequest(true), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	r := openTest(t, processorOptions{HTTPClient: client, Config: fakeConfig(), Now: func() time.Time { return now }})
+	if err := processTest(t, r, nativeRequest(true)); err != nil {
+		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
 		if e := r.ProcessOnce(); e != nil {
@@ -215,9 +197,9 @@ func TestBatchDeadlineDropsWithoutAnExtraAttempt(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	calls := 0
 	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) { calls++; return nil, fmt.Errorf("offline") })}
-	r := openTest(t, Options{HTTPClient: client, Config: fakeConfig(), Now: func() time.Time { return now }})
-	if w := post(t, r, "/v1/traces", nativeRequest(true), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	r := openTest(t, processorOptions{HTTPClient: client, Config: fakeConfig(), Now: func() time.Time { return now }})
+	if err := processTest(t, r, nativeRequest(true)); err != nil {
+		t.Fatal(err)
 	}
 	if _, e := r.prepareOne(); e != nil {
 		t.Fatal(e)
@@ -231,20 +213,17 @@ func TestBatchDeadlineDropsWithoutAnExtraAttempt(t *testing.T) {
 	}
 }
 func TestCapacityIncompleteTTLAndBoundedDedup(t *testing.T) {
-	r := openTest(t, Options{MemoryMaxBytes: 100})
-	if w := post(t, r, "/v1/traces", nativeRequest(true), testToken); w.Code != 503 {
-		t.Fatal(w.Code)
+	r := openTest(t, processorOptions{MemoryMaxBytes: 100})
+	if err := processTest(t, r, nativeRequest(true)); !errors.Is(err, ErrCapacity) {
+		t.Fatal("capacity refusal did not return the bounded-admission error", err)
 	}
 	if r.used != 0 || len(r.seen) != 0 {
 		t.Fatal("refused memory request took ownership")
 	}
-	if w := post(t, r, "/v1/traces", nativeRequest(true), "wrong"); w.Code != 401 {
-		t.Fatal(w.Code)
-	}
 	now := time.Unix(1800000000, 0)
-	r = openTest(t, Options{IncompleteTTL: time.Second, DedupTTL: time.Second, Now: func() time.Time { return now }})
-	if w := post(t, r, "/v1/traces", nativeRequest(false), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	r = openTest(t, processorOptions{IncompleteTTL: time.Second, DedupTTL: time.Second, Now: func() time.Time { return now }})
+	if err := processTest(t, r, nativeRequest(false)); err != nil {
+		t.Fatal(err)
 	}
 	if _, e := r.prepareOne(); e != nil {
 		t.Fatal(e)
@@ -274,9 +253,9 @@ func TestPartialSuccessIsNotReplayed(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": []string{"application/json"}}}, nil
 	})}
-	r := openTest(t, Options{HTTPClient: client, Config: fakeConfig()})
-	if w := post(t, r, "/v1/traces", nativeRequest(true), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	r := openTest(t, processorOptions{HTTPClient: client, Config: fakeConfig()})
+	if err := processTest(t, r, nativeRequest(true)); err != nil {
+		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
 		if e := r.ProcessOnce(); e != nil {
@@ -299,7 +278,7 @@ func TestPartialSuccessIsNotReplayed(t *testing.T) {
 }
 func TestNewTurnSurvivesOldSessionAnchorTTL(t *testing.T) {
 	now := time.Unix(1800000000, 0)
-	r := openTest(t, Options{IncompleteTTL: time.Minute, Now: func() time.Time { return now }})
+	r := openTest(t, processorOptions{IncompleteTTL: time.Minute, Now: func() time.Time { return now }})
 	var request map[string]any
 	_ = json.Unmarshal(nativeRequest(true), &request)
 	rs := request["resourceSpans"].([]any)[0].(map[string]any)
@@ -308,8 +287,8 @@ func TestNewTurnSurvivesOldSessionAnchorTTL(t *testing.T) {
 	root := spans[0].(map[string]any)
 	anchor := map[string]any{"traceId": testTrace, "spanId": "aaaaaaaaaaaaaaaa", "name": "vscode.agent_host.session", "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000000000001"}
 	scope["spans"] = []any{anchor}
-	if w := post(t, r, "/v1/traces", encoded(request), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	if err := processTest(t, r, encoded(request)); err != nil {
+		t.Fatal(err)
 	}
 	if _, e := r.prepareOne(); e != nil {
 		t.Fatal(e)
@@ -317,8 +296,8 @@ func TestNewTurnSurvivesOldSessionAnchorTTL(t *testing.T) {
 	now = now.Add(2 * time.Minute)
 	root["parentSpanId"] = "aaaaaaaaaaaaaaaa"
 	scope["spans"] = spans
-	if w := post(t, r, "/v1/traces", encoded(request), testToken); w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
+	if err := processTest(t, r, encoded(request)); err != nil {
+		t.Fatal(err)
 	}
 	if _, e := r.prepareOne(); e != nil {
 		t.Fatal(e)
@@ -327,187 +306,10 @@ func TestNewTurnSurvivesOldSessionAnchorTTL(t *testing.T) {
 		t.Fatal("old session anchor expired a fresh complete turn")
 	}
 }
-func TestConfigDisableAndDeletionFailClosed(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "config.json")
-	write := func(enabled bool) {
-		t.Helper()
-		body, _ := json.Marshal(map[string]any{"enabled": enabled, "captureContent": "none", "receiver": map[string]any{"token": testToken, "enabled": true}})
-		if e := os.WriteFile(file, body, 0600); e != nil {
-			t.Fatal(e)
-		}
-		at := time.Now().Add(time.Second)
-		_ = os.Chtimes(file, at, at)
-	}
-	write(true)
-	cfg := config.Resolve(config.ResolveOptions{ConfigFile: file})
-	r := openTest(t, Options{Config: cfg, ConfigFile: file})
-	write(false)
-	if w := post(t, r, "/v1/traces", nativeRequest(true), testToken); w.Code != 503 {
-		t.Fatal("disabled receiver accepted data", w.Code)
-	}
-	_ = os.Remove(file)
-	if r.config().Enabled {
-		t.Fatal("deleted config enabled daemon")
-	}
-}
-
-func TestTLSColdStartAndManagedStop(t *testing.T) {
-	dir := t.TempDir()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	template := x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Copilot local test"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, IsCA: true, BasicConstraintsValid: true}
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := filepath.Join(dir, "cert.pem")
-	keyFile := filepath.Join(dir, "key.pem")
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyDER, _ := x509.MarshalPKCS8PrivateKey(key)
-	if err := os.WriteFile(cert, certPEM, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	r := openTest(t, Options{CertFile: cert, KeyFile: keyFile, Address: "127.0.0.1:0"})
-	done := make(chan error, 1)
-	go func() { err := r.Run(context.Background()); _ = r.Close(); done <- err }()
-	var address string
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		body, _ := os.ReadFile(filepath.Join(r.o.StateDir, "receiver-ready.json"))
-		var ready struct {
-			Endpoint string `json:"endpoint"`
-		}
-		if json.Unmarshal(body, &ready) == nil && ready.Endpoint != "" {
-			address = ready.Endpoint
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if address == "" {
-		t.Fatal("receiver did not become ready")
-	}
-	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM(certPEM)
-	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
-	req, _ := http.NewRequest("POST", address+"/v1/metrics", strings.NewReader(`{"resourceMetrics":[]}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Obs-Copilot-Token", testToken)
-	response, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.Copy(io.Discard, response.Body)
-	_ = response.Body.Close()
-	if response.StatusCode != 200 {
-		t.Fatal(response.StatusCode)
-	}
-	release, err := Stop(r.o.StateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("managed stop did not finish")
-	}
-	if _, err := os.Stat(filepath.Join(r.o.StateDir, "receiver-ready.json")); !os.IsNotExist(err) {
-		t.Fatal("stale ready marker remained")
-	}
-	if _, err := Open(r.o); err == nil {
-		t.Fatal("stopped receiver unexpectedly restarted")
-	}
-}
-
-func TestReceiverHelperProcess(t *testing.T) {
-	if os.Getenv("COPILOT_TEST_RECEIVER_PROCESS") != "1" {
-		return
-	}
-	for i, arg := range os.Args {
-		if arg == "--" {
-			os.Exit(RunCLI(os.Args[i+3:]))
-		}
-	}
-	os.Exit(2)
-}
-func TestEnsureRunningStartsOnceAndHonorsStop(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the subprocess helper uses a POSIX test wrapper")
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
-	_ = listener.Close()
-	dir := t.TempDir()
-	state := filepath.Join(dir, "state")
-	file := filepath.Join(dir, "gtrace.json")
-	cfg := map[string]any{"enabled": true, "stateDir": state, "receiver": map[string]any{"enabled": true, "listen": address, "endpoint": "http://" + address, "token": testToken}}
-	if err := os.WriteFile(file, encoded(cfg), 0600); err != nil {
-		t.Fatal(err)
-	}
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wrapper := filepath.Join(dir, "receiver-helper.sh")
-	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=TestReceiverHelperProcess -- \"$@\"\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("COPILOT_TEST_RECEIVER_PROCESS", "1")
-	if err := EnsureRunning(file, wrapper); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		release, err := Stop(state)
-		if err == nil {
-			release()
-		}
-	})
-	ready := filepath.Join(state, "receiver-ready.json")
-	before, err := os.ReadFile(ready)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureRunning(file, wrapper); err != nil {
-		t.Fatal(err)
-	}
-	after, err := os.ReadFile(ready)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(before, after) {
-		t.Fatal("duplicate receiver was started")
-	}
-	release, err := Stop(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	release()
-	if err := EnsureRunning(file, wrapper); err == nil {
-		t.Fatal("prompt startup ignored explicit stop")
-	}
-	if err := AllowStart(state); err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureRunning(file, wrapper); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestNewInvocationBelowClosedParentIsNotLate(t *testing.T) {
-	r := openTest(t, Options{})
-	if w := post(t, r, "/v1/traces", nativeRequest(true), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	r := openTest(t, processorOptions{})
+	if err := processTest(t, r, nativeRequest(true)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := r.prepareOne(); err != nil {
 		t.Fatal(err)
@@ -521,8 +323,8 @@ func TestNewInvocationBelowClosedParentIsNotLate(t *testing.T) {
 	}
 	spans := request["resourceSpans"].([]any)[0].(map[string]any)["scopeSpans"].([]any)[0].(map[string]any)["spans"].([]any)
 	spans[0].(map[string]any)["parentSpanId"] = "bbbbbbbbbbbbbbbb"
-	if w := post(t, r, "/v1/traces", encoded(request), testToken); w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
+	if err := processTest(t, r, encoded(request)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := r.prepareOne(); err != nil {
 		t.Fatal(err)
@@ -535,8 +337,8 @@ func TestNewInvocationBelowClosedParentIsNotLate(t *testing.T) {
 	tool["spanId"] = "3434343434343434"
 	tool["parentSpanId"] = "bbbbbbbbbbbbbbbb"
 	request["resourceSpans"].([]any)[0].(map[string]any)["scopeSpans"].([]any)[0].(map[string]any)["spans"] = []any{tool}
-	if w := post(t, r, "/v1/traces", encoded(request), testToken); w.Code != 200 {
-		t.Fatal(w.Code)
+	if err := processTest(t, r, encoded(request)); err != nil {
+		t.Fatal(err)
 	}
 	if r.stats.LateSpans.Load() != 1 || r.stats.DroppedSpans.Load() != 1 {
 		t.Fatal("late child not counted")

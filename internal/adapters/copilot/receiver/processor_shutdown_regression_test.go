@@ -33,7 +33,7 @@ func shutdownProcessor(t *testing.T, now func() time.Time) (*Processor, *shutdow
 	})}
 	cfg := fakeConfig()
 	cfg.Enabled = true
-	p := newProcessor(Options{Config: cfg, HTTPClient: client, SettleDelay: time.Hour, Now: now}, false)
+	p := newProcessor(processorOptions{Config: cfg, HTTPClient: client, SettleDelay: time.Hour, Now: now}, false)
 	t.Cleanup(p.engine.cancel)
 	return p, counts
 }

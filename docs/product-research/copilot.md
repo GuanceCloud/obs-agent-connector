@@ -24,36 +24,31 @@ A marked bash/zsh or standard PowerShell profile block defines a launch function
 
 The selected CLI path is recorded at installation. `COPILOT_BINARY` can explicitly select a renamed CLI when running installation. Startup compares the executable's SHA256 with the recorded digest before injecting settings. A changed executable starts with its original inherited environment and a warning; run `update copilot` to refresh the generated activation metadata. The digest detects changes to the selected file; it is not a vendor-signature or package-provenance verification.
 
-For the new Harness, fully quit and restart VS Code, then select Copilot. Installation sets only the Copilot-specific `chat.agentHost.copilot.runtimePath` to a connector-owned runtime shim. That shim starts the separately recorded native SDK `copilot-runtime`; it does not start the terminal CLI in its place. Parameters, standard input/output, and exit status are forwarded to the native runtime. The shim is a copy of the same Go connector binary, not a second telemetry service.
+For the new Harness, fully quit and restart VS Code, then select Copilot. Installation sets the Copilot-specific `chat.agentHost.copilot.runtimePath` to a connector-owned runtime shim and applies the title default described below. That shim starts the separately recorded native SDK `copilot-runtime`; it does not start the terminal CLI in its place. Parameters, standard input/output, and exit status are forwarded to the native runtime. The shim is a copy of the same Go connector binary, not a second telemetry service.
 
 The Shell, editor process and other Harness providers receive no connector exporter environment. This path does not depend on launching VS Code from a specially configured terminal. Desktop GUI acceptance is still a separate validation boundary.
 
 Automatic Harness discovery selects one matching standard VS Code installation/profile and its bundled platform runtime. It does not point Insiders to an unrelated stable runtime. A preconfigured native runtime is retained as the wrapped target. Nondefault user-data directories, portable layouts, unavailable platform runtimes and incompatible SDK versions require explicit compatible configuration; missing runtime discovery is reported instead of claiming a complete Harness installation. Existing user or enterprise telemetry policy can override native exports and is not bypassed.
 
-## Optional VS Code title strategy
+On Windows, automatic activation requires the native Copilot `.exe`. Explicit `.cmd` or `.bat` targets are rejected; an automatically discovered batch wrapper is skipped so an available native Harness can still be configured. Use `COPILOT_BINARY` to select the native CLI executable when needed. VS Code's `code.cmd` is supported for the fixed version-discovery probe, not as the Copilot runtime.
 
-VS Code 1.150 exposes the experimental application setting `chat.agentHost.experimental.titleGeneration`. Stable's built-in default is `utility`; release defaults and experiments can affect the effective default. The connector preserves the customer's choice: installation, updates and removal do not set, own or restore this preference.
+## VS Code title strategy
 
-With `utility`, VS Code can create temporary SDK Sessions for initial title generation and later title refinement. Each title request can have real LLM spans and Token usage. Native exports do not always provide an explicit association from these helpers to the owning user Session or turn. The connector does not infer that relationship from timing or matching title text.
+When first configuring the selected VS Code Harness settings, a full installation adds the following default only if the property is absent:
 
-Users who prefer the main Agent to name its own chat can opt into `activeAgent`:
+```json
+{
+  "chat.agentHost.experimental.titleGeneration": "activeAgent"
+}
+```
 
-1. Open the VS Code Command Palette and run **Preferences: Open User Settings (JSON)**. For a standard macOS installation, this is `~/Library/Application Support/Code/User/settings.json`.
-2. Merge the following property into the existing user settings object, preserving all other entries:
+An existing explicit value is preserved. After this choice is recorded, later full installations also preserve user changes or deletion of the property; they do not force `activeAgent` again. Ordinary `update copilot` uses `--no-config` and leaves VS Code preferences unchanged. To apply this default to an older installation, run `install copilot` again with the property unset, or set `activeAgent` manually. This is an experimental application-level preference exposed by VS Code 1.150, so it can also affect automatic naming in other new Agent Host Harness Sessions. It does not configure Copilot CLI.
 
-   ```json
-   {
-     "chat.agentHost.experimental.titleGeneration": "activeAgent"
-   }
-   ```
+The default keeps naming work in the main Agent Session through `rename_chat`. With VS Code's `utility` strategy, initial title generation and later refinement can instead create separate temporary SDK Sessions, Traces and LLM spans with real Token usage, even for a single user message. Native exports do not always link these helpers explicitly to the owning user Session or turn, so the connector does not merge them by timing or title text.
 
-3. Start a new Copilot Harness Session. Existing Sessions and their chats retain their saved title strategy; historical telemetry is unchanged.
+Only new Sessions use the changed strategy. Existing Sessions retain their saved strategy and historical telemetry is unchanged. The visible chat title initially uses a local seed from the first message; the main Agent can then update it through `rename_chat`, which may appear in tool activity when exposed by the UI. If the model does not call the naming tool, the seed title can remain. The main Agent may need an additional tool call or model step, affecting Token usage and response time; `activeAgent` does not guarantee lower cost, fewer model calls or zero title-generation overhead.
 
-The visible chat title initially uses a local seed from the first message, then the main Agent can update it through `rename_chat`. A rename operation may appear in tool activity when exposed by the UI. The chat layout and model-selection controls remain the same. If the model does not call the naming tool, the seed title can remain.
-
-This is an application-level preference, so automatic naming in other new Agent Host Harness Sessions can also change. It does not configure Copilot CLI. The main Agent may need an additional tool call or model step, affecting Token usage and response time; this setting does not guarantee lower cost, fewer model calls or zero title-generation overhead.
-
-To restore utility naming, explicitly set:
+To keep utility naming, set `utility` before the first full installation that applies this default. To restore it later, set the same value at any time:
 
 ```json
 {
@@ -61,7 +56,9 @@ To restore utility naming, explicitly set:
 }
 ```
 
-Start another new Session after restoring it. Sessions created under `activeAgent` keep that strategy. Removing the property returns to VS Code's effective default, which can vary with release or experiment; explicitly choosing `utility` selects the intended strategy.
+Use **Preferences: Open User Settings (JSON)** in the VS Code Command Palette and preserve the other settings. For standard macOS VS Code, the file is `~/Library/Application Support/Code/User/settings.json`. Start a new Session afterward. Separate title Sessions, Traces and their Token usage can reappear with `utility`; they are actual naming requests, not duplicated chat collection. Removing the property returns to VS Code's effective default, which can vary by release or experiment; Stable 1.150's built-in default is `utility`.
+
+Removal deletes a connector-added title default if it is still unchanged. Preexisting preferences and subsequent user edits are retained.
 
 A local protocol simulation with official Host 1.150, the current native runtime and a mock model executed a real `rename_chat` operation. That single-turn case produced one SDK Session and one invocation with two LLM spans and a rename tool span, retaining each call's Token values. This establishes the local flow, not a guarantee of identical GUI behavior, model choices or cost with hosted models. No collection Hook or session-history reader is required for this option.
 
@@ -96,7 +93,7 @@ The installer merges personal `telemetry.captureContent` into Copilot CLI settin
 
 Completed native model spans provide the content actually exported by Copilot. Model inputs can include runtime timestamps and reminders and retain that native content under the configured privacy policy. Missing complete conversation history, cancelled partial output, child-model input or independent assistant-event identity is not reconstructed or fabricated. Native diagnostic metrics/logs are not counted again as business operations; the four GTrace metrics derive once from normalized spans.
 
-Only the root `invoke_agent` input receives limited template extraction, before privacy filtering and truncation. A single structured user text can lose one validated date prefix, optionally followed by either the exact context-window trailer (with matching session identity and consistent counters) or the observed Harness title-reminder literal. The connector does not remove arbitrary XML, recursively strip nested wrappers or trim user whitespace. Fenced code/XML is treated as user content. Unknown, changed, incomplete or ambiguous layouts retain their original input under the normal capture policy.
+Only the root `invoke_agent` input receives limited template extraction, before privacy filtering and truncation. A single structured user text can lose one validated date prefix, optionally followed by the exact context-window trailer (with matching session identity and consistent counters), the observed Harness title-reminder literal, or the observed combined Integrations/title-reminder literal. The combined reminder must match its complete verified text, including its integration entry; changed entries or prose remain unrecognized. The connector does not remove arbitrary XML, recursively strip nested wrappers or trim user whitespace. Fenced code/XML is treated as user content. Unknown, changed, incomplete or ambiguous layouts retain their original input under the normal capture policy.
 
 Root attributes `copilot.input.normalization` (`extracted`, `preserved` or `missing`), `copilot.input.template` and `copilot.input.reason` describe the outcome without duplicating content. Root input messages, preview, length and GTrace observation input derive from the same result. A missing native root input stays missing rather than copying model context into it. Model spans, native Token values and the four derived Metrics are unchanged by this extraction. These are finite, version-observed templates, not a guarantee of recovering arbitrary original user text.
 
@@ -110,7 +107,7 @@ Copilot's `gtrace.json` uses `receiver` for its reference to the public shared s
 | `receiver.caFile` | Absolute path to the client trust file |
 | `receiver.endpoint` | Local HTTPS ingress URL ending in `/agents/copilot` |
 
-Installation and configuration-preserving updates migrate the former `sharedReceiver` name to `receiver` and remove retired private-listener fields such as `enabled`, `listen`, `token`, `certFile` and `keyFile`. A canonical `receiver` reference takes precedence when both names exist. Upload endpoints, headers, paths, identity, privacy options and unrelated fields remain unchanged unless installation explicitly overrides them. This reference does not start a Copilot-specific receiver; listener settings and ingress credentials remain owned by the shared service. Failed migrations restore the previous configuration. Already migrated configuration is not rewritten by an otherwise unchanged update.
+The `receiver` reference contains only `configFile`, `caFile` and `endpoint`. Listener settings and ingress credentials belong to the shared service. Upload endpoints, headers, paths, identity, privacy options and unrelated fields remain unchanged unless installation explicitly overrides them. Installation uses atomic writes and restores the previous configuration if setup fails.
 
 ```bash
 obs-agent-connector status copilot
@@ -120,13 +117,13 @@ obs-agent-connector enable copilot
 obs-agent-connector remove copilot
 ```
 
-`update` preserves GTrace and user settings with `--no-config`, while refreshing generated launcher files and target fingerprints. Retired file/private-receiver modes and the former Shell-wide activation require one explicit `install copilot` migration. Migration removes only still-owned activation and restores former connector-owned editor-wide OTel settings before applying the Copilot-specific runtime path. Native history is not replayed.
+`update` preserves GTrace and user settings with `--no-config`, while refreshing generated launcher files and target fingerprints. Collection uses scoped native OTLP export to the shared receiver.
 
 Port, ingress authentication, capture or enabled-state changes update the private activation document. New CLI/runtime processes read the new values; already running processes retain their old environment. Disabling removes active receiver demand immediately. Other consumers and explicit manual receiver demand keep the shared service running.
 
 Removal uses the ownership receipt. It removes unchanged managed Shell blocks, private activation credentials and runtime shims, restores still-owned product settings and unregisters only Copilot's shared consumer. Customer edits, original executables, other integrations and Copilot session history remain. Normal removal also deletes connector-managed Copilot files.
 
-Close old terminals after migration/removal because an external uninstall process cannot unload a function or erase exports already present in its parent Shell. Restart VS Code after its runtime path changes. A missing/corrupt activation document falls back to the explicitly recorded original executable without injecting connector settings; it does not search arbitrary applications on PATH. The CLI function carries its fallback path; the Harness requires an intact ownership receipt. If both Harness records are missing or invalid, reinstall the integration to restore its target.
+Close old terminals after removal because an external uninstall process cannot unload a function already present in its parent Shell. Restart VS Code after its runtime path changes. A missing/corrupt activation document falls back to the explicitly recorded original executable without injecting connector settings; it does not search arbitrary applications on PATH. The CLI function carries its fallback path; the Harness requires an intact ownership receipt. If both Harness records are missing or invalid, reinstall the integration to restore its target.
 
 If service reconciliation or shim deletion fails, removal reports failure, cleans owned future activation and credentials where possible, and retains metadata for a retry. A running Windows shim may require closing VS Code before retrying; removal does not terminate the editor or other providers. Connector-wide uninstall preserves its CLI when Copilot cleanup fails so the operation can be retried.
 
@@ -140,7 +137,7 @@ The preceding local macOS ARM64 receiver/adapter baseline measured idle CPU 0.00
 
 Executable identity checks add startup work: three local cached SHA256 readings of the 221,765,632-byte CLI took approximately 118-146 ms each. Cold storage and other machines can differ. These checks occur on launch and explicit lifecycle operations, never as idle polling.
 
-Regression tests use temporary homes, fake service callbacks and synthetic programs. They cover parent/Shell environment preservation, configured Claude/CodeBuddy/Kiro/QwenWork destinations and credentials, customer OTel and Node trust, arguments and exit status, executable replacement, disabled activation, ownership, migration, configuration-preserving updates, removal and retry.
+Regression tests use temporary homes, fake service callbacks and synthetic programs. They cover parent/Shell environment preservation, configured Claude/CodeBuddy/Kiro/QwenWork destinations and credentials, customer OTel and Node trust, arguments and exit status, executable replacement, disabled activation, ownership, configuration-preserving updates, removal and retry.
 
 Local runtime validation uses Copilot CLI 1.0.120 and the official cached Agent Host 1.150/SDK 2.0.10 with mock models. The provider-specific native runtime can emit authenticated HTTPS traces while both Host and runtime remain alive, without Host OTel or Node CA variables. Raw-source and full receiver-to-GTrace results are checked separately. No account or paid inference is required.
 

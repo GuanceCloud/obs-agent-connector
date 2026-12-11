@@ -16,6 +16,7 @@ import (
 
 const copilotScopedActivationVersion = 1
 const copilotHarnessRuntimeKey = "chat.agentHost.copilot.runtimePath"
+const copilotHarnessTitleKey = "chat.agentHost.experimental.titleGeneration"
 
 func copilotActivationPath(home string) string {
 	return filepath.Join(agentfiles.Directory(home, "copilot"), "activation.json")
@@ -43,6 +44,7 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 	}
 
 	cli := strings.TrimSpace(o.CLICommand)
+	explicitCLI := cli != "" || old.CLI != nil || strings.TrimSpace(os.Getenv("COPILOT_BINARY")) != ""
 	if (o.NoConfig || cli == "") && old.CLI != nil {
 		cli = old.CLI.Path
 	}
@@ -76,11 +78,39 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 	if err != nil {
 		return nil, nil, fmt.Errorf("record Copilot CLI executable: %w", err)
 	}
+	windowsBatch := func(target *activation.Target) bool {
+		if o.GOOS != "windows" || target == nil {
+			return false
+		}
+		batch := func(path string) bool {
+			extension := strings.ToLower(filepath.Ext(path))
+			return extension == ".cmd" || extension == ".bat"
+		}
+		if batch(target.Path) {
+			return true
+		}
+		resolved, err := filepath.EvalSymlinks(target.Path)
+		return err == nil && batch(resolved)
+	}
+	if windowsBatch(c) {
+		if explicitCLI {
+			return nil, nil, errors.New("Copilot CLI on Windows requires a native executable (.exe); .cmd and .bat launchers are not supported")
+		}
+		// PATH can contain an npm batch wrapper. Do not register a launcher
+		// that CreateProcess cannot execute; an available Harness still works.
+		c = nil
+	}
 	h, err := capture(harness)
 	if err != nil {
 		return nil, nil, fmt.Errorf("record Copilot Harness runtime: %w", err)
 	}
+	if windowsBatch(h) {
+		return nil, nil, errors.New("Copilot Harness on Windows requires its native runtime executable (.exe); .cmd and .bat launchers are not supported")
+	}
 	if c == nil && h == nil {
+		if o.GOOS == "windows" {
+			return nil, nil, errors.New("no native Copilot CLI or Harness executable was found; specify a Windows .exe rather than a .cmd or .bat launcher")
+		}
 		return nil, nil, errors.New("no Copilot CLI or native Harness runtime was found; specify its executable path")
 	}
 	return c, h, nil
@@ -189,9 +219,19 @@ func prepareCopilotScopedProfiles(home, goos, connector, activationFile, cliComm
 }
 
 func prepareCopilotScopedSettings(path string, body []byte, exists bool, previous copilotRegistration, shim string) (copilotManagedSettings, []byte, error) {
+	_, current, _, _, err := copilotJSONC(body)
+	if err != nil {
+		return copilotManagedSettings{}, nil, err
+	}
 	baseline := body
+	titleHandled, keepTitle := false, false
 	for _, old := range previous.Settings {
 		if old.Path == path {
+			titleHandled = old.TitleStrategyHandled
+			if owned, ok := old.Keys[copilotHarnessTitleKey]; ok {
+				titleHandled = true
+				keepTitle = copilotOwnsSetting(current[copilotHarnessTitleKey], owned)
+			}
 			var remove bool
 			var err error
 			baseline, remove, err = restoreCopilotSettings(body, old)
@@ -201,10 +241,6 @@ func prepareCopilotScopedSettings(path string, body []byte, exists bool, previou
 			exists = !remove
 			// A later edit to our provider-specific setting belongs to the customer.
 			if previous.ActivationVersion == copilotScopedActivationVersion {
-				_, current, _, _, err := copilotJSONC(body)
-				if err != nil {
-					return copilotManagedSettings{}, nil, err
-				}
 				if owned, ok := old.Keys[copilotHarnessRuntimeKey]; ok && !copilotOwnsSetting(current[copilotHarnessRuntimeKey], owned) {
 					shim = ""
 				}
@@ -215,8 +251,17 @@ func prepareCopilotScopedSettings(path string, body []byte, exists bool, previou
 	values := map[string]json.RawMessage{}
 	if shim != "" {
 		values[copilotHarnessRuntimeKey], _ = json.Marshal(shim)
+		_, explicitTitle := current[copilotHarnessTitleKey]
+		if keepTitle || (!titleHandled && !explicitTitle) {
+			values[copilotHarnessTitleKey] = json.RawMessage(`"activeAgent"`)
+		}
+		// Remember the choice even after a user edit or deletion, so another
+		// install does not force the default back into their settings.
+		titleHandled = true
 	}
-	return prepareCopilotSettings(path, baseline, exists, copilotRegistration{}, values)
+	entry, next, err := prepareCopilotSettings(path, baseline, exists, copilotRegistration{}, values)
+	entry.TitleStrategyHandled = titleHandled
+	return entry, next, err
 }
 
 func writeCopilotScopedActivation(path string, cfg activation.Config) error {
@@ -329,11 +374,6 @@ func validateCopilotActivationReceipt(home string, reg copilotRegistration) erro
 	}
 	if reg.RuntimeShimFile != "" && filepath.Clean(reg.RuntimeShimFile) != copilotRuntimeShimPath(home, "windows") && filepath.Clean(reg.RuntimeShimFile) != copilotRuntimeShimPath(home, "linux") {
 		return errors.New("Copilot runtime shim receipt points outside its managed directory")
-	}
-	for _, path := range reg.EnvironmentFiles {
-		if !copilotManagedEnvironmentPath(home, path) {
-			return errors.New("Copilot environment receipt points outside its managed directory")
-		}
 	}
 	return nil
 }

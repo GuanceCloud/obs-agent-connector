@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 )
 
@@ -28,7 +27,8 @@ var copilotProfileDefinition = regexp.MustCompile(`(?im)(?:^|[;\n])\s*(?:functio
 
 func defaultCopilotProfiles(home, goos string) []string {
 	if goos == "windows" {
-		return []string{filepath.Join(home, "Documents", "PowerShell", "profile.ps1"), filepath.Join(home, "Documents", "WindowsPowerShell", "profile.ps1")}
+		documents := copilotWindowsDocuments(home)
+		return []string{filepath.Join(documents, "PowerShell", "profile.ps1"), filepath.Join(documents, "WindowsPowerShell", "profile.ps1")}
 	}
 	shell := filepath.Base(os.Getenv("SHELL"))
 	if shell == "." || shell == "" {
@@ -61,53 +61,14 @@ func defaultCopilotProfiles(home, goos string) []string {
 	}
 }
 
-func prepareCopilotProfiles(home, goos, executable, configFile string, paths []string, previous []copilotManagedProfile) ([]copilotManagedProfile, error) {
-	return prepareCopilotProfileBlocks(home, goos, paths, previous, func(path string, baseline []byte) (string, error) {
-		if copilotProfileDefinition.Match(baseline) {
-			return "", fmt.Errorf("an existing copilot function or alias in %s conflicts with the managed launcher; it was not changed", path)
-		}
-		quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\"'\"'") + "'" }
-		definition := "if typeset -f copilot >/dev/null 2>&1 || alias copilot >/dev/null 2>&1; then\n" +
-			"  : # Preserve a definition already loaded by another profile.\nelse\n" +
-			"  copilot() { " + quote(executable) + " hook copilot launch --config " + quote(configFile) + " -- \"$@\"; }\nfi\n"
-		if goos == "windows" || strings.EqualFold(filepath.Ext(path), ".ps1") {
-			quote = func(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
-			definition = "if (Get-Command copilot -CommandType Function,Alias -ErrorAction SilentlyContinue) {\n" +
-				"  # Preserve a definition already loaded by another profile.\n} else {\n" +
-				"  function global:copilot { & " + quote(executable) + " hook copilot launch --config " + quote(configFile) + " -- @args }\n}\n"
-		}
-		return "# Environment changes apply only to the Copilot child process.\n" + definition, nil
-	})
-}
-
-// prepareCopilotEnvironmentProfiles exports only Copilot's file-export settings
-// and, when explicitly supplied, its disabled switch.
-// It leaves the user's Copilot command, functions and aliases unchanged.
-func prepareCopilotEnvironmentProfiles(home, goos string, values map[string]string, paths []string, previous []copilotManagedProfile) ([]copilotManagedProfile, error) {
-	keys := make([]string, 0, len(values))
-	for key, value := range values {
-		if key != "COPILOT_OTEL_EXPORTER_TYPE" && key != "COPILOT_OTEL_FILE_EXPORTER_PATH" && key != "COPILOT_OTEL_ENABLED" {
-			return nil, fmt.Errorf("unsupported Copilot shell environment variable: %s", key)
-		}
-		if strings.ContainsAny(value, "\x00\r\n") {
-			return nil, fmt.Errorf("Copilot shell environment variable %s must not contain NUL or line breaks", key)
-		}
-		keys = append(keys, key)
+// The OS account profile, rather than HOME/USERPROFILE, identifies whether a
+// Known Folder belongs to this installation. Explicit isolated homes must never
+// redirect their profile writes into the real user's Documents directory.
+func copilotDocumentsForProfile(home, profile, documents string) string {
+	if filepath.IsAbs(profile) && filepath.IsAbs(documents) && strings.EqualFold(filepath.Clean(home), filepath.Clean(profile)) {
+		return documents
 	}
-	sort.Strings(keys)
-	return prepareCopilotProfileBlocks(home, goos, paths, previous, func(path string, _ []byte) (string, error) {
-		var definition strings.Builder
-		definition.WriteString("# Native Copilot telemetry for processes started from this shell.\n")
-		powershell := goos == "windows" || strings.EqualFold(filepath.Ext(path), ".ps1")
-		for _, key := range keys {
-			if powershell {
-				fmt.Fprintf(&definition, "$env:%s = '%s'\n", key, strings.ReplaceAll(values[key], "'", "''"))
-			} else {
-				fmt.Fprintf(&definition, "export %s='%s'\n", key, strings.ReplaceAll(values[key], "'", "'\"'\"'"))
-			}
-		}
-		return definition.String(), nil
-	})
+	return filepath.Join(home, "Documents")
 }
 
 func prepareCopilotProfileBlocks(home, goos string, paths []string, previous []copilotManagedProfile, render func(string, []byte) (string, error)) ([]copilotManagedProfile, error) {

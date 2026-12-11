@@ -3,7 +3,6 @@ package config
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,23 +22,6 @@ type Config struct {
 	ResourceAttributes map[string]any
 	CaptureContent     string
 	MaxChars           int
-	Debug              bool
-	LogFile            string
-	StateDir           string
-	NativeFiles        []string
-	Receiver           ReceiverConfig
-}
-
-// ReceiverConfig describes the retired Copilot-specific local endpoint.
-// A shared receiver reference never enables this legacy collection path.
-type ReceiverConfig struct {
-	Enabled  bool
-	Listen   string
-	Endpoint string
-	CAFile   string
-	CertFile string
-	KeyFile  string
-	Token    string
 }
 
 type ResolveOptions struct {
@@ -103,10 +85,6 @@ func Resolve(options ResolveOptions) Config {
 	if capture != "none" && capture != "full" {
 		capture = "preview"
 	}
-	stateDir := expandPath(firstString(merged, "stateDir", "state_dir"), home)
-	if stateDir == "" {
-		stateDir = filepath.Join(agentfiles.Directory(home, "copilot"), "state")
-	}
 	return Config{
 		Enabled: enabled,
 		Transport: transport.Config{
@@ -119,33 +97,6 @@ func Resolve(options ResolveOptions) Config {
 		ResourceAttributes: primitiveMap(merged["resourceAttributes"]),
 		CaptureContent:     capture,
 		MaxChars:           bounded(integer(merged["maxChars"], integer(merged["max_chars"], DefaultMaxChars)), 1, 100_000, DefaultMaxChars),
-		Debug:              boolValue(merged["debug"]),
-		LogFile:            agentfiles.HookLogPath(home, "copilot"),
-		StateDir:           stateDir,
-		NativeFiles:        nativeFiles(merged["nativeFiles"], home),
-		Receiver:           resolveReceiver(merged["receiver"], home),
-	}
-}
-
-func resolveReceiver(value any, home string) ReceiverConfig {
-	values, ok := value.(map[string]any)
-	if !ok {
-		return ReceiverConfig{}
-	}
-	if _, reference := values["configFile"]; reference {
-		return ReceiverConfig{}
-	}
-	enabled, hasEnabled := boolean(values["enabled"])
-	if !hasEnabled {
-		enabled = true
-	}
-	return ReceiverConfig{
-		Enabled: enabled, Listen: firstString(values, "listen"),
-		Endpoint: strings.TrimRight(firstString(values, "endpoint"), "/"),
-		CAFile:   expandPath(firstString(values, "caFile"), home),
-		CertFile: expandPath(firstString(values, "certFile"), home),
-		KeyFile:  expandPath(firstString(values, "keyFile"), home),
-		Token:    firstString(values, "token"),
 	}
 }
 
@@ -162,8 +113,6 @@ func environmentConfig(env map[string]string) map[string]any {
 		"captureContent":     firstEnv(env, "OBS_COPILOT_CAPTURE_CONTENT", "GTRACE_CAPTURE_CONTENT"),
 		"maxChars":           firstEnv(env, "OBS_COPILOT_MAX_CHARS", "GTRACE_MAX_CHARS"),
 		"timeoutMs":          firstEnv(env, "OBS_COPILOT_TIMEOUT_MS", "GTRACE_TIMEOUT_MS"),
-		"debug":              firstEnv(env, "OBS_COPILOT_DEBUG", "GTRACE_DEBUG"),
-		"stateDir":           firstEnv(env, "OBS_COPILOT_STATE_DIR"),
 	})
 }
 
@@ -311,11 +260,6 @@ func boolean(value any) (bool, bool) {
 	return false, false
 }
 
-func boolValue(value any) bool {
-	result, _ := boolean(value)
-	return result
-}
-
 func normalizedPath(value, fallback string) string {
 	if value = strings.Trim(strings.TrimSpace(value), "/"); value != "" {
 		return value
@@ -328,30 +272,4 @@ func bounded(value, minimum, maximum, fallback int) int {
 		return fallback
 	}
 	return value
-}
-
-func expandPath(value, home string) string {
-	if strings.HasPrefix(value, "~/") {
-		return filepath.Join(home, strings.TrimPrefix(value, "~/"))
-	}
-	return value
-}
-
-// CLI and VS Code share one native export path, including when VS Code inherits
-// the shell's Copilot variables. Additional legacy paths remain readable.
-// No legacy Local exporter settings or project settings are consulted.
-func nativeFiles(value any, home string) []string {
-	var files []string
-	if values, ok := value.([]any); ok {
-		for _, item := range values {
-			if path, ok := item.(string); ok && strings.TrimSpace(path) != "" {
-				files = append(files, expandPath(path, home))
-			}
-		}
-	}
-	if len(files) == 0 {
-		root := filepath.Join(agentfiles.Directory(home, "copilot"), "native")
-		files = []string{filepath.Join(root, "copilot.jsonl")}
-	}
-	return files
 }

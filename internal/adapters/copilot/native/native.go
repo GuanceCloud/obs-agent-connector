@@ -1,9 +1,8 @@
-// Package native decodes Copilot's native file exporter and normalizes completed
-// invocations. It does not infer a completed invocation from a stop Hook alone.
+// Package native normalizes completed Copilot OTLP invocations. Only native
+// span and lifecycle evidence can complete or cancel a turn.
 package native
 
 import (
-	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -42,100 +41,6 @@ type Options struct {
 	ResourceAttributes map[string]any
 	CaptureContent     string
 	MaxChars           int
-	// TerminalHints contains explicit agentStop reasons keyed by traceID/spanID.
-	// A prompt Hook traceparent may identify the session anchor instead.
-	TerminalHints map[string]string
-}
-
-// DecodeLine returns nil for native metrics, SDK diagnostics and unrelated host
-// records. Host session anchors use integer milliseconds; native spans use
-// [seconds, nanoseconds]. Neither timestamps nor names identify an invocation.
-func DecodeLine(line []byte) (*Record, error) {
-	var raw struct {
-		Type       string          `json:"type"`
-		TraceID    string          `json:"traceId"`
-		SpanID     string          `json:"spanId"`
-		ParentID   string          `json:"parentSpanId"`
-		Name       string          `json:"name"`
-		Start      json.RawMessage `json:"startTime"`
-		End        json.RawMessage `json:"endTime"`
-		Attributes map[string]any  `json:"attributes"`
-		Status     struct {
-			Code    json.RawMessage `json:"code"`
-			Message string          `json:"message"`
-		} `json:"status"`
-		Resource struct {
-			Attributes map[string]any `json:"attributes"`
-		} `json:"resource"`
-		Scope struct {
-			Name       string         `json:"name"`
-			Version    string         `json:"version"`
-			Attributes map[string]any `json:"attributes"`
-		} `json:"instrumentationScope"`
-		Events []struct {
-			Name       string          `json:"name"`
-			Time       json.RawMessage `json:"time"`
-			Attributes map[string]any  `json:"attributes"`
-		} `json:"events"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.UseNumber()
-	if err := decoder.Decode(&raw); err != nil {
-		return nil, fmt.Errorf("decode Copilot native record: %w", err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, fmt.Errorf("decode Copilot native record: trailing JSON data")
-	}
-	anchor := raw.Type == "" && raw.Name == "vscode.agent_host.session"
-	op := stringValue(raw.Attributes["gen_ai.operation.name"])
-	if !anchor && (raw.Type != "span" || !supportedOperation(op)) {
-		return nil, nil
-	}
-	if !anchor && raw.Scope.Name != "" && raw.Scope.Name != "github.copilot" {
-		return nil, nil
-	}
-	traceID, spanID := validID(raw.TraceID, 16), validID(raw.SpanID, 8)
-	if traceID == "" || spanID == "" {
-		return nil, fmt.Errorf("invalid Copilot span identity")
-	}
-	parentID := validID(raw.ParentID, 8)
-	if raw.ParentID != "" && (parentID == "" || parentID == spanID) {
-		return nil, fmt.Errorf("invalid Copilot parent span identity")
-	}
-	start, err := timestamp(raw.Start, anchor)
-	if err != nil {
-		return nil, err
-	}
-	end, err := timestamp(raw.End, anchor)
-	if err != nil {
-		return nil, err
-	}
-	if start <= 0 || end < start {
-		return nil, fmt.Errorf("invalid Copilot span time window")
-	}
-	code := "STATUS_CODE_UNSET"
-	switch strings.Trim(string(raw.Status.Code), `"`) {
-	case "1", "OK", "STATUS_CODE_OK":
-		code = "STATUS_CODE_OK"
-	case "2", "ERROR", "STATUS_CODE_ERROR":
-		code = "STATUS_CODE_ERROR"
-	}
-	var events []Event
-	for _, event := range raw.Events {
-		switch event.Name {
-		case "github.copilot.session.abort", "gen_ai.client.operation.exception", "github.copilot.skill.invoked", "github.copilot.user.message":
-			at, _ := timestamp(event.Time, anchor)
-			events = append(events, Event{Name: event.Name, TimeUnixNano: at, Attributes: event.Attributes})
-		}
-	}
-	return &Record{
-		TraceID: traceID, SpanID: spanID, ParentSpanID: parentID, Name: raw.Name,
-		StartUnixNano: start, EndUnixNano: end, Attributes: raw.Attributes,
-		Resource: raw.Resource.Attributes, Status: model.SpanStatus{Code: code, Message: raw.Status.Message},
-		Scope:  model.Scope{Name: raw.Scope.Name, Version: raw.Scope.Version, Attributes: raw.Scope.Attributes},
-		Events: events,
-	}, nil
 }
 
 // BuildTurns uses the nearest invocation ancestor, never the whole trace or the
@@ -240,10 +145,9 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		}
 	}
 	turn.ErrorType, turn.Reason = operationError(root, options)
-	hint := strings.ToLower(strings.TrimSpace(options.TerminalHints[key(root)]))
-	if cancelled(hint) || cancelled(stringValue(a["copilot.stop_reason"])) || hasReason(a, cancelled) || hasAbort(root) {
+	if hasReason(a, cancelled) || hasAbort(root) {
 		turn.FinalStatus = model.FinalStatusCancelled
-		turn.Reason = first(hint, stringValue(a["copilot.stop_reason"]), "cancelled")
+		turn.Reason = "cancelled"
 		turn.ErrorType = ""
 	}
 	var input inputNormalization
@@ -523,26 +427,6 @@ func explicitJSON(value any) bool {
 	return false
 }
 
-func timestamp(raw json.RawMessage, milliseconds bool) (int64, error) {
-	var parts []json.Number
-	if !milliseconds {
-		if err := json.Unmarshal(raw, &parts); err != nil || len(parts) != 2 {
-			return 0, fmt.Errorf("invalid Copilot native timestamp")
-		}
-		seconds, firstErr := parts[0].Int64()
-		nanos, secondErr := parts[1].Int64()
-		if firstErr != nil || secondErr != nil || seconds <= 0 || seconds > (math.MaxInt64-999999999)/1_000_000_000 || nanos < 0 || nanos >= 1e9 {
-			return 0, fmt.Errorf("invalid Copilot native timestamp")
-		}
-		return seconds*1e9 + nanos, nil
-	}
-	value, err := strconv.ParseInt(string(raw), 10, 64)
-	if err != nil || value <= 0 || value > math.MaxInt64/1_000_000 {
-		return 0, fmt.Errorf("invalid Copilot host timestamp")
-	}
-	return value * 1e6, nil
-}
-
 func invocationAncestor(record Record, all map[string]Record) string {
 	seen := map[string]bool{key(record): true}
 	parentID := record.ParentSpanID
@@ -792,10 +676,6 @@ func operation(record Record) string {
 }
 
 func key(record Record) string { return record.TraceID + "/" + record.SpanID }
-
-func supportedOperation(value string) bool {
-	return value == "invoke_agent" || value == "chat" || value == "execute_tool" || value == "plan"
-}
 
 func sortRecords(records []Record) {
 	sort.Slice(records, func(i, j int) bool {

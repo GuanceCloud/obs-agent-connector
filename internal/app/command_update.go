@@ -97,9 +97,6 @@ func updatePlugins(args []string) error {
 		targets = append(targets, fmt.Sprintf("%s (%s)", p.Name, url))
 	}
 	configStatus := "will not be modified"
-	if selected[0].Name == "copilot" {
-		configStatus = "upload settings preserved; obsolete receiver metadata migrated when needed"
-	}
 	rows := [][2]string{
 		{"Targets", strings.Join(targets, ", ")},
 		{"Config", configStatus},
@@ -116,7 +113,7 @@ func updatePlugins(args []string) error {
 			p = agent.Resolve(p)
 			if p.IsBuiltin() {
 				if p.Name == "copilot" {
-					fmt.Println("reconcile copilot native OTLP activation and migrate obsolete receiver metadata")
+					fmt.Println("reconcile copilot native OTLP activation; preserve configuration")
 					continue
 				}
 				fmt.Printf("reconcile %s hook with the current obs-agent-connector runtime\n", p.Name)

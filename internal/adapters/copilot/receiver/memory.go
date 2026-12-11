@@ -78,7 +78,7 @@ type batch struct {
 
 func recordID(r native.Record) string { return r.TraceID + "/" + r.SpanID }
 func encoded(v any) []byte            { b, _ := json.Marshal(v); return b }
-func (r *Receiver) collectExpiredLocked(now time.Time) {
+func (r *engine) collectExpiredLocked(now time.Time) {
 	for r.expiry.Len() > 0 && !r.expiry[0].At.After(now) {
 		item := heap.Pop(&r.expiry).(expiryItem)
 		if s, ok := r.seen[item.ID]; ok && !s.Expires.IsZero() && !s.Expires.After(now) {
@@ -87,7 +87,7 @@ func (r *Receiver) collectExpiredLocked(now time.Time) {
 		}
 	}
 }
-func (r *Receiver) retireLocked(id, owner string, now time.Time) {
+func (r *engine) retireLocked(id, owner string, now time.Time) {
 	s, ok := r.seen[id]
 	if !ok {
 		return
@@ -100,7 +100,7 @@ func (r *Receiver) retireLocked(id, owner string, now time.Time) {
 	}
 	r.seen[id] = s
 }
-func (r *Receiver) closedOwnerLocked(rec native.Record) string {
+func (r *engine) closedOwnerLocked(rec native.Record) string {
 	id := recordID(rec)
 	for depth := 0; depth < 128; depth++ {
 		s, ok := r.seen[id]
@@ -120,7 +120,7 @@ func (r *Receiver) closedOwnerLocked(rec native.Record) string {
 	}
 	return ""
 }
-func (r *Receiver) ingest(records []native.Record) (int, int, error) {
+func (r *engine) ingest(records []native.Record) (int, int, error) {
 	now := r.now()
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -220,7 +220,7 @@ func invocationOwner(rec native.Record, all map[string]memoryRecord) string {
 	}
 	return ""
 }
-func (r *Receiver) dropTraceLocked(id, reason string, now time.Time) {
+func (r *engine) dropTraceLocked(id, reason string, now time.Time) {
 	t := r.traces[id]
 	if t == nil {
 		return
@@ -234,7 +234,7 @@ func (r *Receiver) dropTraceLocked(id, reason string, now time.Time) {
 	delete(r.traces, id)
 	r.lastError = reason
 }
-func (r *Receiver) prepareOne() (bool, error) {
+func (r *engine) prepareOne() (bool, error) {
 	now := r.now()
 	r.stateMu.Lock()
 	r.collectExpiredLocked(now)
@@ -266,10 +266,7 @@ func (r *Receiver) prepareOne() (bool, error) {
 		return false, nil
 	}
 	cfg := r.config()
-	maxChars := cfg.MaxChars
-	if r.embedded {
-		maxChars = privacy.RawContent
-	}
+	maxChars := privacy.RawContent
 	turns, err := native.BuildTurns(records, native.Options{ResourceAttributes: cfg.ResourceAttributes, CaptureContent: cfg.CaptureContent, MaxChars: maxChars})
 	if err != nil {
 		r.stateMu.Lock()
@@ -289,13 +286,10 @@ func (r *Receiver) prepareOne() (bool, error) {
 	}
 	turn := turns[0]
 	rootID := turn.TraceID + "/" + turn.RootSpanID
-	var found privacy.TurnFindings
-	if r.embedded {
-		r.decorateEmbeddedTurn(&turn)
-		collector := privacy.NewCollector("copilot", cfg.CaptureContent, cfg.MaxChars)
-		protectExtraContent(&turn, collector)
-		found = collector.FilterTurn(&turn)
-	}
+	r.decorateEmbeddedTurn(&turn)
+	collector := privacy.NewCollector("copilot", cfg.CaptureContent, cfg.MaxChars)
+	protectExtraContent(&turn, collector)
+	found := collector.FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "obs-agent-connector/copilot", ScopeVersion: buildinfo.Version}).Build(turn)
 	stabilizeSpans(spans)
 	found.Attach(spans)

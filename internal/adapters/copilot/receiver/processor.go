@@ -28,7 +28,7 @@ var ErrProcessorClosed = errors.New("Copilot processor is closed or disabled")
 // Configuration is loaded at construction; lifecycle reconciliation replaces a
 // processor when configuration changes. No files are polled while idle.
 type Processor struct {
-	engine                               *Receiver
+	engine                               *engine
 	closing                              atomic.Bool
 	done                                 chan struct{}
 	ignoredMetrics, ignoredLogs, wakeups atomic.Uint64
@@ -76,7 +76,7 @@ func NewProcessor(configFile string) (*Processor, error) {
 	if !processorUploadURLsValid(cfg) {
 		return nil, errors.New("Copilot processor requires valid HTTP or HTTPS trace and metrics upload endpoints without URL credentials")
 	}
-	return newProcessor(Options{Config: cfg}, true), nil
+	return newProcessor(processorOptions{Config: cfg}, true), nil
 }
 
 func processorUploadURLsValid(cfg config.Config) bool {
@@ -108,7 +108,7 @@ func processorUploadURLsValid(cfg config.Config) bool {
 	return valid(traceURL) && valid(metricsURL)
 }
 
-func newProcessor(o Options, start bool) *Processor {
+func newProcessor(o processorOptions, start bool) *Processor {
 	if o.MemoryMaxBytes <= 0 {
 		o.MemoryMaxBytes = 16 << 20
 	}
@@ -148,10 +148,8 @@ func newProcessor(o Options, start bool) *Processor {
 	if o.Config.CaptureContent == "" {
 		o.Config.CaptureContent = "preview"
 	}
-	// The embedded engine is immutable and must never stat a legacy config file.
-	o.ConfigFile = ""
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &Receiver{o: o, cfg: o.Config, embedded: true, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), traces: map[string]*traceBuffer{}, seen: map[string]identity{}, batches: map[string]*batch{}}
+	r := &engine{o: o, cfg: o.Config, ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), traces: map[string]*traceBuffer{}, seen: map[string]identity{}, batches: map[string]*batch{}}
 	r.client = o.HTTPClient
 	if r.client == nil {
 		ownedTransport := &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 2, MaxIdleConnsPerHost: 2, MaxConnsPerHost: 2, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second, ForceAttemptHTTP2: true}
@@ -392,7 +390,7 @@ func nativeString(v any) string { s, _ := v.(string); return s }
 
 // The native exporter can reuse a trace across user turns. Preserve native
 // causal ancestry, but give each top-level invocation its own stable GTrace ID.
-func (r *Receiver) decorateEmbeddedTurn(turn *model.Turn) {
+func (r *engine) decorateEmbeddedTurn(turn *model.Turn) {
 	source := turn.TraceID
 	rootKey := source + "/" + turn.RootSpanID
 	r.stateMu.Lock()
