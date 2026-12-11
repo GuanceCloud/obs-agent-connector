@@ -561,7 +561,13 @@ Notes:
 
 ## GitHub Copilot Notes
 
-Use `copilot` for GitHub Copilot CLI and the new VS Code Copilot Harness. The old Local harness is excluded. Installation writes two Copilot file-export environment variables to supported Shell profiles and merges personal `telemetry.captureContent`. It leaves the original command unchanged. Hooks start a collector that exits when idle; no receiver or manual activation command is required. Open a new terminal window or tab for the CLI; restarting Copilot in the same terminal does not load the new configuration. Fully quit and reopen VS Code for the Harness. Configuration-preserving updates retain the previous collection mode. See [Copilot setup and validation](product-research/copilot.md) for exact steps and supported profile paths.
+Use `copilot` for GitHub Copilot CLI and the new VS Code Copilot Harness. The old Local harness is excluded. Installation adds a marked CLI launch function to supported Shell profiles and configures the Copilot-specific Harness runtime path when a compatible native runtime is found. These launchers enable native HTTPS OTLP only in the selected Copilot child process; loading a profile does not export OTel to the parent Shell or editor. Tools, MCP servers and child Agents can still inherit the Copilot environment.
+
+The shared receiver starts automatically on demand and adapts the native telemetry to GTrace. No collection Hook, native JSONL reader or durable telemetry queue is installed. Installation also merges personal `telemetry.captureContent` and applies the native content capture mode when launching the runtime.
+
+Open a new terminal window or tab for the CLI; restarting Copilot in the same terminal does not load the launch function. Fully quit and reopen VS Code for the Harness runtime-path change. Updates preserve GTrace and user settings while refreshing generated launchers and target fingerprints. Retired collectors and Shell-wide activation require one explicit `install copilot` migration. Removal restores still-owned settings and unregisters only Copilot; close old terminals to unload their function and previously exported variables.
+
+See [Copilot setup and validation](product-research/copilot.md) for target selection, recovery, resource limits and pending platform/GUI acceptance, and [Shared OTLP receiver](receiver.md) for listener configuration and service lifecycle.
 
 ## Qoder Notes
 

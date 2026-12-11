@@ -36,7 +36,7 @@ This document is a compact reference for:
 | `claude` | Uses the built-in adapter and writes managed runtime config under `~/.obs-agent-connector/claude/`. |
 | `claude-desktop` | Run `install claude-desktop` to register machine Hooks with administrator authorization. [Setup and lifecycle](plugins.md#claude-desktop) |
 | `codebuddy` | Uses the built-in adapter. The connector manages Hook entries in `~/.codebuddy/settings.json`. |
-| `copilot` | One target for CLI and the new VS Code Copilot Harness. Open a new terminal for CLI native file export and restart VS Code as described in [Copilot setup](product-research/copilot.md). |
+| `copilot` | One target for CLI and the new VS Code Copilot Harness. Copilot-only launchers enable native HTTPS OTLP to the shared receiver. Open a new terminal for the CLI and fully restart VS Code; see [Copilot setup](product-research/copilot.md). |
 | `cursor` | Uses the built-in adapter, detects the local Cursor CLI family, and prefers `cursor-agent` when available. |
 | `dcode` | Uses Hooks v2 in `~/.deepagents/hooks.json` and transcript JSONL under `~/.deepagents/transcripts/`. Start a new session or run `/reload` after installation. A failed `SessionEnd(reason=other)` produces an error root Trace without fabricated LLM or usage data. |
 | `grok` | Uses `~/.grok/hooks/obs-agent-connector.json` and exact-session `updates.jsonl` replay. Restart Grok or run `/hooks`, select the Hooks tab, and press `l` to reload. Runtime files live under `~/.obs-agent-connector/grok/`. |
