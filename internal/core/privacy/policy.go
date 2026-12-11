@@ -77,10 +77,18 @@ func credentialTextRule(id string, pattern *regexp.Regexp, replacement string) r
 
 // Policy controls capture and redaction. The zero value uses the built-in rules.
 type Policy struct {
-	closed      bool
-	categories  map[Category]*bool
-	rules       []rule
-	fingerprint string
+	closed              bool
+	categories          map[Category]*bool
+	rules               []rule
+	fingerprint         string
+	requiredCredentials bool
+}
+
+// WithRequiredCredentials enforces credential masking before content clipping,
+// including when configured rules retain the matching content.
+func (p Policy) WithRequiredCredentials() Policy {
+	p.requiredCredentials = true
+	return p
 }
 
 func validCategory(category Category) bool {
@@ -185,6 +193,7 @@ func (p Policy) applyContent(mode string, category Category, fieldPath string, v
 	if options.alias != "" && validFieldPath(options.alias) {
 		walker.alias = strings.Split(options.alias, ".")
 	}
+	walker.requiredCredentials = p.requiredCredentials && legacy
 	walker.filterAttachments = options.filterAttachments && category == ToolResults
 	walker.attachmentsAllowed = p.Allows(mode, Attachments)
 	if text, ok := value.(string); ok && (category == ToolArguments || walker.filterAttachments) {
@@ -258,17 +267,18 @@ func FormatPreview(value any, maxChars int) string {
 }
 
 type policyWalker struct {
-	rules              []rule
-	category           Category
-	rootLength         int
-	findings           *findingSet
-	bounded            bool
-	bridge             bool
-	positions          arrayPositionMode
-	alias              []string
-	aliasOnly          bool
-	filterAttachments  bool
-	attachmentsAllowed bool
+	rules               []rule
+	category            Category
+	rootLength          int
+	findings            *findingSet
+	bounded             bool
+	bridge              bool
+	positions           arrayPositionMode
+	alias               []string
+	aliasOnly           bool
+	filterAttachments   bool
+	attachmentsAllowed  bool
+	requiredCredentials bool
 }
 
 // detect reports whether any explicitly configured rule matches the raw value.
@@ -402,6 +412,9 @@ func (w policyWalker) render(value any, key string, path []string, depth int, le
 		break
 	}
 
+	if w.requiredCredentials && secretKey.MatchString(key) {
+		return rendered{value: clip(masked, maxChars)}
+	}
 	if w.bounded && depth >= maxDepth {
 		if legacyKey {
 			return rendered{value: masked}
@@ -410,6 +423,12 @@ func (w policyWalker) render(value any, key string, path []string, depth int, le
 	}
 	if text, scalar := scalarText(value); scalar {
 		if keep {
+			if w.requiredCredentials {
+				text = redactRequiredCredentials(text)
+				if current, ok := value.(string); ok && current != text {
+					return rendered{value: clip(text, maxChars)}
+				}
+			}
 			return rendered{value: clipStringValue(value, maxChars)}
 		}
 		result := w.renderText(text, key, path, legacy, true, maxChars)
@@ -454,6 +473,9 @@ func (w policyWalker) renderMap(current map[string]any, path []string, depth int
 	for _, key := range keys[:limit] {
 		child := w.render(current[key], key, append(path, key), depth+1, legacy, maxChars)
 		if !child.dropped {
+			if w.requiredCredentials {
+				key = redactRequiredCredentials(key)
+			}
 			out[key] = child.value
 		}
 	}

@@ -1,0 +1,2 @@
+{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-01-01T12:00:00Z","content":"What is two plus two?"}
+{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-01-01T12:00:00.2Z","model":"gemini-4-neon-high","content":"Two plus two is four.","input_tokens":120,"cache_read_tokens":80,"output_tokens":13}

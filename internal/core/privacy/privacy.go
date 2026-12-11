@@ -14,13 +14,18 @@ const (
 )
 
 var (
-	secretKey           = regexp.MustCompile(`(?i)(authorization|cookie|password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential)`)
-	authorizationLine   = regexp.MustCompile(`(?im)\b(authorization|cookie)\s*:\s*[^\r\n]+`)
-	assignedSecret      = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|api[-_ ]?key|access[-_ ]?key)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)`)
-	bearer              = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
-	keyValue            = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,})\b`)
-	privateKeyBlock     = regexp.MustCompile(`(?is)-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----.*?-----END[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----`)
-	privateKeyRemainder = regexp.MustCompile(`(?is)-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----.*`)
+	secretKey            = regexp.MustCompile(`(?i)(authorization|cookie|password|passwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|credential)`)
+	authorizationLine    = regexp.MustCompile(`(?im)\b(authorization|cookie)\s*:\s*[^\r\n]+`)
+	assignedSecret       = regexp.MustCompile(`(?i)\b(password|passwd|secret|token|api[-_ ]?key|access[-_ ]?key)\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)`)
+	bearer               = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
+	keyValue             = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,})\b`)
+	credentialHeader     = regexp.MustCompile(`(?im)\b((?:proxy-)?authorization|cookie)["']?[\s\p{Zs}]*[:=][\s\p{Zs}]*[^\r\n]+`)
+	credentialAssignment = regexp.MustCompile(`(?i)\b((?:[a-z0-9]+[-_])*(?:password|passwd|secret|token|api[-_ ]?key|access[-_ ]?key))["']?[\s\p{Zs}]*[:=][\s\p{Zs}]*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\p{Zs},;]+)`)
+	credentialBearer     = regexp.MustCompile(`(?i)\bBearer[\s\p{Zs}]+[A-Za-z0-9._~+/=-]+`)
+	secretFlag           = regexp.MustCompile(`(?i)(--(?:x[-_]?token|(?:access|refresh)[-_]?token|password|passwd|secret|token|(?:api|access)[-_]?key))[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)`)
+	credentialToken      = regexp.MustCompile(`(?i)\b(sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9._~-]{12,})\b`)
+	privateKeyBlock      = regexp.MustCompile(`(?is)-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----.*?-----END[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----`)
+	privateKeyRemainder  = regexp.MustCompile(`(?is)-----BEGIN[ \t]+(?:[A-Z0-9]+[ \t]+)*PRIVATE[ \t]+KEY-----.*`)
 )
 
 func Sanitize(value any, maxChars int) any {
@@ -107,6 +112,16 @@ func redactText(value string) string {
 	value = assignedSecret.ReplaceAllString(value, "$1=[REDACTED]")
 	value = bearer.ReplaceAllString(value, "Bearer [REDACTED]")
 	return keyValue.ReplaceAllString(value, "[REDACTED]")
+}
+
+// redactRequiredCredentials masks credentials regardless of policy overrides.
+func redactRequiredCredentials(value string) string {
+	value = credentialBearer.ReplaceAllString(value, "Bearer [REDACTED]")
+	value = credentialHeader.ReplaceAllString(value, "$1: [REDACTED]")
+	value = credentialAssignment.ReplaceAllString(value, "$1=[REDACTED]")
+	value = secretFlag.ReplaceAllString(value, "$1 [REDACTED]")
+	value = credentialToken.ReplaceAllString(value, masked)
+	return redactText(value)
 }
 
 func clip(value string, maxChars int) string {

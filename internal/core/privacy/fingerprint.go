@@ -12,6 +12,11 @@ var closedFingerprint = (Policy{closed: true}).computeFingerprint()
 // Fingerprint identifies the effective policy for local snapshot replay.
 // It includes ordered rules and resolved category switches.
 func (p Policy) Fingerprint() string {
+	if p.requiredCredentials {
+		p.requiredCredentials = false
+		sum := sha256.Sum256([]byte("required-credentials-v1:" + p.Fingerprint()))
+		return hex.EncodeToString(sum[:])
+	}
 	switch {
 	case p.closed:
 		return closedFingerprint
