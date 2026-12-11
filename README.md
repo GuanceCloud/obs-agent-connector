@@ -52,7 +52,7 @@ For a specific version or GitHub download source, see the [distribution guide](d
 | `claude-desktop` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Machine Hooks for local Code and Cowork. Linux and Windows native validation is pending for the RC. |
 | `codebuddy` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop / SessionEnd Hook plus native `index.json` replay; Linux x64 is product-validated |
 | `codex` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop Hook adapter plus built-in Codex trust/config handling |
-| `copilot` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | CLI and new VS Code Copilot Harness; development adapter; isolated lifecycle and local simulation tests; current real-product acceptance pending |
+| `copilot` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | GitHub Copilot CLI and the new VS Code Copilot Harness; native OpenTelemetry integration; legacy Local excluded |
 | `cursor` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Detects `~/.cursor`, prefers `cursor-agent`, and manages user-level Cursor Hooks |
 | `dcode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Hooks v2 plus transcript replay; `Stop` completes normal turns and failed sessions fall back to `SessionEnd(reason=other)` |
 | `grok` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Grok Build CLI 1.0.5+; TUI/headless Hooks plus terminal `updates.jsonl` replay |
