@@ -358,6 +358,15 @@ func waitForTurn(store localStore, job queuedEvent, collector privacy.Collector,
 			return model.Turn{}, false, err
 		}
 		events, _ := store.events(job.SessionID, job.TranscriptPath)
+		if job.Event.Event == stop {
+			// The journal is bounded and can fail independently of queueing.
+			// Replay may still find a later Stop for this turn in the queue.
+			for _, prior := range store.pendingJobs() {
+				if prior.SessionID == job.SessionID && prior.TranscriptPath == job.TranscriptPath && prior.Event.Event == stop {
+					events = append(events, prior.Event)
+				}
+			}
+		}
 		window, ok, err := selectWindow(steps, job, events)
 		if err != nil || !ok {
 			return model.Turn{}, false, err

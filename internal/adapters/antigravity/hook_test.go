@@ -233,7 +233,8 @@ func TestHookRoutingAndInputValidation(t *testing.T) {
 			t.Fatalf("event %d = %s", i, events[i].Event)
 		}
 	}
-	if events[0].Prompt == "" || events[0].Model != "gemini-4-neon-high" || events[2].Step != 2 || !events[4].FullyIdle {
+	if events[0].Prompt == "" || events[0].Model != "gemini-4-neon-high" || events[2].Step != 2 ||
+		events[4].FullyIdle == nil || !*events[4].FullyIdle {
 		t.Fatal("protojson metadata did not reach the journal")
 	}
 	for _, invalid := range []string{
@@ -254,6 +255,31 @@ func TestHookRoutingAndInputValidation(t *testing.T) {
 	for _, entry := range events {
 		if entry.At == 0 {
 			t.Fatal("missing event time")
+		}
+	}
+}
+
+func TestIdleEvidenceSurvivesJournalAndQueue(t *testing.T) {
+	h := newHarness(t, "", nil)
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	for i, idle := range []any{nil, false, true} {
+		fields := map[string]any{"terminationReason": "NO_TOOL_CALL"}
+		if idle != nil {
+			fields["fullyIdle"] = idle
+		}
+		id := h.hook(t, path, stop, 500+i, fields)
+		job, err := h.store.job(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := h.store.events(fixtureSession, path)
+		if err != nil || len(events) != i+1 {
+			t.Fatalf("expected %d journal records, got %d: %v", i+1, len(events), err)
+		}
+		for _, got := range []*bool{job.Event.FullyIdle, events[i].FullyIdle} {
+			if idle == nil && got != nil || idle != nil && (got == nil || *got != idle) {
+				t.Fatalf("persisted idle value differs from input %v", idle)
+			}
 		}
 	}
 }

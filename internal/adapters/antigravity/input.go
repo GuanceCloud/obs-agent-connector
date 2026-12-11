@@ -47,7 +47,7 @@ type hookInput struct {
 	StepIndex             int       `json:"stepIdx"`
 	Error                 string    `json:"error"`
 	TerminationReason     string    `json:"terminationReason"`
-	FullyIdle             bool      `json:"fullyIdle"`
+	FullyIdle             *bool     `json:"fullyIdle"`
 	ContinuationActive    bool      `json:"continuationActive"`
 	ExecutionNum          int       `json:"executionNum"`
 }
@@ -75,7 +75,7 @@ type journalEvent struct {
 	ToolConflict      bool                   `json:"tool_identity_unusable,omitempty"`
 	HasError          bool                   `json:"has_error,omitempty"`
 	Termination       string                 `json:"termination,omitempty"`
-	FullyIdle         bool                   `json:"fully_idle,omitempty"`
+	FullyIdle         *bool                  `json:"fully_idle,omitempty"`
 	Continuation      bool                   `json:"continuation,omitempty"`
 	Execution         int                    `json:"execution,omitempty"`
 	Content           privacy.JournalContent `json:"content,omitempty"`

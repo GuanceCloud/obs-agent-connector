@@ -326,9 +326,13 @@ func TestTerminalStatuses(t *testing.T) {
 			h := newHarness(t, r.URL, nil)
 			path := filepath.Join(t.TempDir(), "transcript.jsonl")
 			writeSteps(t, path, baseUser("Run a fixture task."), basePlanner(1, test.planner, map[string]any{"content": "Final synthetic output."}))
-			id := h.hook(t, path, stop, 1000, map[string]any{
+			fields := map[string]any{
 				"terminationReason": test.reason, "error": "failure X-Token: fixture-terminal-error-secret",
-			})
+			}
+			if test.errorType != "" {
+				fields["fullyIdle"] = false
+			}
+			id := h.hook(t, path, stop, 1000, fields)
 			if err := processJob(h.store, h.config, id, RunOptions{SkipWait: true}); err != nil {
 				t.Fatal(err)
 			}

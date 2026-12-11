@@ -131,27 +131,59 @@ func removeAntigravity(home string, options RemoveOptions) (RemoveResult, error)
 	if err != nil {
 		return result, err
 	}
+	dir := filepath.Dir(result.ConfigFile)
+	var stateErr error
+	if options.PurgeState || options.PurgeManaged {
+		stateErr = purgeAntigravityState(home, dir)
+		result.StatePurged = stateErr == nil
+		if stateErr != nil && options.PurgeConfig {
+			// Explicit remove needs the installed registration to retry.
+			return result, stateErr
+		}
+	}
 	if _, found := hooks[antigravity.ManagedHookName]; found {
 		delete(hooks, antigravity.ManagedHookName)
 		if err := writeAntigravityHooks(result.HookFile, hooks); err != nil {
-			return result, err
+			return result, errors.Join(stateErr, err)
 		}
 		result.HookRemoved = true
 	}
-	if options.PurgeConfig {
+	if stateErr != nil {
+		return result, stateErr
+	}
+	if options.PurgeConfig || options.PurgeManaged {
 		if err := removeFileIfExists(result.ConfigFile); err != nil {
 			return result, err
 		}
 		result.ConfigRemoved = true
 	}
-	if options.PurgeState {
-		if err := os.RemoveAll(filepath.Join(agentfiles.Directory(home, "antigravity"), "state")); err != nil {
+	if options.PurgeManaged {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return result, err
 		}
-		if err := removeFileIfExists(agentfiles.HookLogPath(home, "antigravity")); err != nil {
-			return result, err
+		if len(entries) == 0 {
+			if err := removeFileIfExists(dir); err != nil {
+				return result, err
+			}
 		}
-		result.StatePurged = true
+		result.ManagedFilesRemoved = true
 	}
 	return result, nil
+}
+
+func purgeAntigravityState(home, dir string) error {
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+		return fmt.Errorf("purge Antigravity state: %s is not a directory", dir)
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect Antigravity managed directory: %w", err)
+	}
+	stateErr := antigravity.PurgeState(antigravity.ConfigOptions{Home: home})
+	if stateErr != nil {
+		stateErr = fmt.Errorf("purge Antigravity state: %w", stateErr)
+	}
+	if err := removeFileIfExists(agentfiles.HookLogPath(home, "antigravity")); err != nil {
+		return errors.Join(stateErr, fmt.Errorf("remove Antigravity hook log: %w", err))
+	}
+	return stateErr
 }

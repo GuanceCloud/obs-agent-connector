@@ -274,18 +274,28 @@ func TestUninstallKeepConfigPreservesManagedConfigAndRemovesHookLog(t *testing.T
 
 func TestAntigravityUninstallAndPurge(t *testing.T) {
 	const userHook = `{"Stop":[{"command":"fixture status"}]}`
-	const adapterConfig = `{"enabled":false}`
 	const globalConfig = `{}`
 	const binary = "fixture connector"
+	const snake = "state_dir"
+	const camel = "stateDir"
+	uninstall := []string{"uninstall", "--yes"}
+	keepConfig := []string{"uninstall", "--yes", "--keep-config"}
+	remove := []string{"remove", "antigravity", "--yes", "--purge-config"}
 	for _, test := range []struct {
-		name                             string
+		name, alias, location            string
 		args                             []string
 		state, keepConfig, keepConnector bool
 	}{
-		{name: "uninstall", args: []string{"uninstall", "--yes"}, state: true},
-		{name: "uninstall keep config", args: []string{"uninstall", "--yes", "--keep-config"}, state: true, keepConfig: true},
-		{name: "remove purge", args: []string{"remove", "antigravity", "--yes", "--purge-config"}, state: true, keepConnector: true},
-		{name: "remove purge without state", args: []string{"remove", "antigravity", "--yes", "--purge-config"}, keepConnector: true},
+		{name: "uninstall", args: uninstall, state: true},
+		{name: "uninstall keep config", args: keepConfig, state: true, keepConfig: true},
+		{name: "remove purge", args: remove, state: true, keepConnector: true},
+		{name: "remove purge without state", args: remove, keepConnector: true},
+		{name: "uninstall snake relative", args: uninstall, alias: snake, location: "relative", state: true},
+		{name: "uninstall camel absolute", args: uninstall, alias: camel, location: "absolute", state: true},
+		{name: "uninstall keep config snake home", args: keepConfig, alias: snake, location: "home", state: true, keepConfig: true},
+		{name: "uninstall keep config camel relative", args: keepConfig, alias: camel, location: "relative", state: true, keepConfig: true},
+		{name: "remove purge snake absolute", args: remove, alias: snake, location: "absolute", state: true, keepConnector: true},
+		{name: "remove purge camel home", args: remove, alias: camel, location: "home", state: true, keepConnector: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -296,16 +306,72 @@ func TestAntigravityUninstallAndPurge(t *testing.T) {
 			dir := agentfiles.Directory(home, "antigravity")
 			configPath := agentfiles.ConfigPath(home, "antigravity")
 			logPath := agentfiles.HookLogPath(home, "antigravity")
-			stateDir := filepath.Join(dir, "state")
+			defaultState := filepath.Join(dir, "state")
 			hookPath := antigravity.HooksPath(home)
 			files := map[string]string{
-				executable: binary, globalPath: globalConfig, configPath: adapterConfig,
+				executable: binary, globalPath: globalConfig,
 				logPath: `{"message":"hook invoked"}` + "\n", hookPath: `{"orca-status":` + userHook + `}`,
 			}
+			kept := make(map[string]string)
+			config := map[string]any{"enabled": false}
+			absent := []string{logPath, defaultState}
+			hash := strings.Repeat("a", 64)
+			stateFiles := []string{
+				"ingest.lock", "locks/aa.lock", "journal/" + hash + ".jsonl",
+				"queue/event-" + hash[:32] + ".json", "metrics/" + hash + ".pb",
+				"uploads/" + hash + "/claim.json", "uploads/" + hash + "/traces.json",
+				"uploads/" + hash + "/metrics.json", "uploads/" + hash + "/completed.json.tmp",
+			}
+			interruptedWrites := []string{"journal/.tmp-192361", "queue/.tmp-47472", "metrics/.tmp-68191"}
 			if test.state {
-				for _, name := range []string{"journal/conversation.jsonl", "queue/event.json", "uploads/turn/traces.json", "locks/aa.lock"} {
-					files[filepath.Join(stateDir, filepath.FromSlash(name))] = "fixture state"
+				for _, name := range stateFiles {
+					files[filepath.Join(defaultState, filepath.FromSlash(name))] = ""
 				}
+				for _, name := range interruptedWrites {
+					files[filepath.Join(defaultState, filepath.FromSlash(name))] = "partial fixture"
+				}
+			}
+			if test.alias != "" {
+				custom := filepath.Join(home, "shared-state")
+				switch test.location {
+				case "relative":
+					custom = filepath.Join(dir, "shared-state")
+					config[test.alias] = "shared-state"
+				case "absolute":
+					config[test.alias] = custom
+				case "home":
+					config[test.alias] = "~/shared-state"
+				}
+				if test.alias == snake {
+					ignored := filepath.Join(home, "ignored-state")
+					config[camel] = ignored
+					kept[filepath.Join(ignored, "ingest.lock")] = ""
+				} else {
+					config[snake] = " "
+				}
+				for _, name := range stateFiles {
+					path := filepath.Join(custom, filepath.FromSlash(name))
+					files[path] = ""
+					absent = append(absent, path)
+				}
+				for _, name := range []string{
+					"notes.txt", "queue/other-job.json", "metrics/other.pb",
+					"uploads/" + hash + "/notes.txt", "uploads/other-service/completed.json",
+				} {
+					kept[filepath.Join(custom, filepath.FromSlash(name))] = "unrelated fixture"
+				}
+				for _, name := range interruptedWrites {
+					kept[filepath.Join(custom, filepath.FromSlash(name))] = "unidentified temporary fixture"
+				}
+				absent = append(absent, filepath.Join(custom, "locks"))
+			}
+			body, err := json.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[configPath] = string(body)
+			for path, body := range kept {
+				files[path] = body
 			}
 			for path, body := range files {
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -334,21 +400,29 @@ func TestAntigravityUninstallAndPurge(t *testing.T) {
 				t.Fatalf("removal changed the unrelated hook: %v", err)
 			}
 
-			absent := []string{logPath, stateDir}
-			kept := make(map[string]string)
 			if test.keepConfig {
-				kept[configPath] = adapterConfig
+				kept[configPath] = files[configPath]
 				entries, err := os.ReadDir(dir)
-				if err != nil || len(entries) != 1 || entries[0].Name() != agentfiles.ConfigFileName {
-					t.Fatalf("expected only the retained config in the Antigravity directory: %v", err)
+				wantEntries := 1
+				if test.location == "relative" {
+					wantEntries++
+				}
+				if err != nil || len(entries) != wantEntries {
+					t.Fatalf("unexpected files in the Antigravity directory: %v", err)
 				}
 			} else {
-				absent = append(absent, configPath, dir)
+				absent = append(absent, configPath)
+				if test.location != "relative" {
+					absent = append(absent, dir)
+				}
 			}
 			if test.keepConfig || test.keepConnector {
 				kept[globalPath] = globalConfig
 			} else {
-				absent = append(absent, globalPath, root)
+				absent = append(absent, globalPath)
+				if test.location != "relative" {
+					absent = append(absent, root)
+				}
 			}
 			if test.keepConnector {
 				kept[executable] = binary
@@ -361,8 +435,59 @@ func TestAntigravityUninstallAndPurge(t *testing.T) {
 					t.Errorf("expected %s to be absent after removal: %v", path, err)
 				}
 			}
+			if test.keepConfig {
+				output := captureStdout(t, func() {
+					if err := Run(test.args); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if strings.Contains(output, "failed to remove built-in antigravity") {
+					t.Fatal("repeated uninstall reported an Antigravity cleanup failure")
+				}
+				assertUninstallFiles(t, kept)
+			}
 		})
 	}
+}
+
+func TestAntigravityReportsStatePurgeFailure(t *testing.T) {
+	home := t.TempDir()
+	executable := filepath.Join(home, "obs-agent-connector")
+	isolateUninstall(t, home, executable)
+	state := filepath.Join(home, "not-a-directory")
+	if err := os.WriteFile(state, []byte("unrelated fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := agentfiles.ConfigPath(home, "antigravity")
+	body := `{"enabled":false,"state_dir":"~/not-a-directory"}`
+	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := telemetryinstall.InstallAntigravity(telemetryinstall.CodexOptions{Home: home, SourceExecutable: executable, NoConfig: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run([]string{"remove", "antigravity", "--yes", "--purge-config"}); err == nil || !strings.Contains(err.Error(), "purge Antigravity state") {
+		t.Fatalf("remove did not surface the state cleanup error: %v", err)
+	}
+	hookPath := antigravity.HooksPath(home)
+	if hooks, err := antigravity.ReadHookSettings(hookPath); err != nil || hooks[antigravity.ManagedHookName] == nil {
+		t.Fatalf("remove did not retain the registration for retry: %v", err)
+	}
+	output := captureStdout(t, func() {
+		if err := Run([]string{"uninstall", "--yes", "--keep-config"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(output, "failed to remove built-in antigravity") || !strings.Contains(output, "purge Antigravity state") {
+		t.Fatal("uninstall did not report the state cleanup error")
+	}
+	if hooks, err := antigravity.ReadHookSettings(hookPath); err != nil || hooks[antigravity.ManagedHookName] != nil {
+		t.Fatalf("uninstall left the managed hook registered: %v", err)
+	}
+	assertUninstallFiles(t, map[string]string{config: body, state: "unrelated fixture"})
 }
 
 func TestUninstallClaudeDesktopWithMachineHooks(t *testing.T) {

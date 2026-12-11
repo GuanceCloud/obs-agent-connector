@@ -45,7 +45,7 @@ func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, e
 	var err error
 	switch adapter {
 	case "antigravity":
-		result, err = removeAntigravity(home, options)
+		return removeAntigravity(home, options)
 	case "qwenwork-cn":
 		result, err = removeQwenWork(home, options)
 	case "pi":

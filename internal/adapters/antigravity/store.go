@@ -22,6 +22,7 @@ const (
 	maxStateFiles   = 128
 	storeTTL        = 48 * time.Hour
 	ingestWait      = 150 * time.Millisecond
+	stateTempPrefix = ".tmp-"
 )
 
 var (
@@ -36,6 +37,7 @@ type queuedEvent struct {
 	TranscriptPath string       `json:"transcript_path"`
 	Event          journalEvent `json:"event"`
 	TurnID         string       `json:"turn_id,omitempty"`
+	LastAttempt    int64        `json:"last_attempt,omitempty"`
 }
 
 type localStore struct {
@@ -144,12 +146,20 @@ func (s localStore) events(sessionID, transcript string) ([]journalEvent, error)
 }
 
 func (s localStore) jobPath(id string) (string, error) {
-	const prefix, suffix = "event-", ".json"
-	if len(id) != len(prefix)+32+len(suffix) || !strings.HasPrefix(id, prefix) ||
-		!strings.HasSuffix(id, suffix) || !isHex(id[len(prefix):len(id)-len(suffix)]) {
+	if !isJobFile(id) {
 		return "", errQueue
 	}
 	return filepath.Join(s.root, "queue", id), nil
+}
+
+func isJobFile(name string) bool {
+	stem, ok := strings.CutPrefix(name, "event-")
+	return ok && hexFileName(stem, ".json", 32)
+}
+
+func hexFileName(name, suffix string, length int) bool {
+	stem, ok := strings.CutSuffix(name, suffix)
+	return ok && len(stem) == length && isHex(stem)
 }
 
 func isHex(value string) bool {
@@ -175,7 +185,7 @@ func (s localStore) job(id string) (queuedEvent, error) {
 	return entry, nil
 }
 
-func (s localStore) bindJob(id string, entry queuedEvent) error {
+func (s localStore) saveJob(id string, entry queuedEvent) error {
 	path, err := s.jobPath(id)
 	if err != nil {
 		return err
@@ -185,10 +195,13 @@ func (s localStore) bindJob(id string, entry queuedEvent) error {
 		return err
 	}
 	defer unlock()
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		return err
 	}
-	return atomicWrite(path, marshalJob(entry))
+	// Keep the original enqueue time for retention, even when binding a turn
+	// or moving an attempted job back in the retry order.
+	return atomicWriteAt(path, marshalJob(entry), info.ModTime())
 }
 
 func marshalJob(entry queuedEvent) []byte {
@@ -200,24 +213,37 @@ func marshalJob(entry queuedEvent) []byte {
 	return body
 }
 
-func (s localStore) removeJob(id string) {
-	if path, err := s.jobPath(id); err == nil {
-		_ = os.Remove(path)
+func (s localStore) removeJob(id string) error {
+	path, err := s.jobPath(id)
+	if err != nil {
+		return err
 	}
+	return removeFile(path)
 }
 
-func (s localStore) pendingJobs() []string {
+type pendingJob struct {
+	id string
+	queuedEvent
+	retryOrder int64
+}
+
+// pendingJobs returns valid retained entries in their original enqueue order.
+func (s localStore) pendingJobs() []pendingJob {
 	files, err := orderedFiles(filepath.Join(s.root, "queue"), ".json")
 	if err != nil {
 		return nil
 	}
-	ids := make([]string, 0, len(files))
+	jobs := make([]pendingJob, 0, len(files))
 	for _, file := range files {
-		if _, err := s.jobPath(file.name); err == nil && time.Since(file.modified) <= storeTTL {
-			ids = append(ids, file.name)
+		if !isJobFile(file.name) || time.Since(file.modified) > storeTTL {
+			continue
+		}
+		job, err := s.job(file.name)
+		if err == nil {
+			jobs = append(jobs, pendingJob{file.name, job, max(file.modified.UnixNano(), job.LastAttempt)})
 		}
 	}
-	return ids
+	return jobs
 }
 
 func (s localStore) prune() error {
@@ -283,7 +309,7 @@ func orderedFiles(dir, suffix string) ([]retainedFile, error) {
 	}
 	files := make([]retainedFile, 0, len(entries))
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), suffix) && !strings.HasPrefix(entry.Name(), ".tmp-") {
+		if !strings.HasSuffix(entry.Name(), suffix) && !strings.HasPrefix(entry.Name(), stateTempPrefix) {
 			continue
 		}
 		info, err := entry.Info()
@@ -316,7 +342,7 @@ func pruneFiles(dir, suffix, keep string, limit int) error {
 		if file.name == keep {
 			continue
 		}
-		if strings.HasPrefix(file.name, ".tmp-") || time.Since(file.modified) > storeTTL {
+		if strings.HasPrefix(file.name, stateTempPrefix) || time.Since(file.modified) > storeTTL {
 			if err := removeFile(filepath.Join(dir, file.name)); err != nil {
 				return err
 			}
@@ -341,7 +367,11 @@ func removeFile(path string) error {
 }
 
 func atomicWrite(path string, body []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
+	return atomicWriteAt(path, body, time.Time{})
+}
+
+func atomicWriteAt(path string, body []byte, modified time.Time) error {
+	file, err := os.CreateTemp(filepath.Dir(path), stateTempPrefix)
 	if err != nil {
 		return err
 	}
@@ -349,6 +379,11 @@ func atomicWrite(path string, body []byte) error {
 	_, writeErr := file.Write(body)
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
+	}
+	if !modified.IsZero() {
+		if err := os.Chtimes(file.Name(), modified, modified); err != nil {
+			return err
+		}
 	}
 	return os.Rename(file.Name(), path)
 }

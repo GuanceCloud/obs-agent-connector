@@ -18,10 +18,12 @@ type turnEvidence struct {
 	events    []journalEvent
 	terminal  journalEvent
 	continued bool
+	nonIdle   bool
 }
 
 func evidenceFor(job queuedEvent, window turnWindow, events []journalEvent) turnEvidence {
 	evidence := turnEvidence{terminal: job.Event}
+	idleObservation := job.Event
 	prompt := promptDigest(window.prompt())
 	for _, e := range events {
 		if !window.containsTime(e.At) || (job.Event.Event == preInvocation && e.At >= job.Event.At) {
@@ -29,11 +31,16 @@ func evidenceFor(job queuedEvent, window turnWindow, events []journalEvent) turn
 		}
 		evidence.events = append(evidence.events, e)
 		if job.Event.Event == stop && e.Event == stop &&
-			(e.Prompt == "" || window.user.TruncatedContent || e.Prompt == prompt) &&
-			newerStop(e, evidence.terminal) {
-			evidence.terminal = e
+			(e.Prompt == "" || window.user.TruncatedContent || e.Prompt == prompt) {
+			if newerStop(e, evidence.terminal) {
+				evidence.terminal = e
+			}
+			if e.FullyIdle != nil && (idleObservation.FullyIdle == nil || newerStop(e, idleObservation)) {
+				idleObservation = e
+			}
 		}
 	}
+	evidence.nonIdle = idleObservation.FullyIdle != nil && !*idleObservation.FullyIdle
 	if job.Event.Event == stop {
 		for _, e := range evidence.events {
 			if e.Event == preInvocation && e.At > evidence.terminal.At && window.containsInvocation(e) {
@@ -49,9 +56,7 @@ func newerStop(candidate, current journalEvent) bool {
 	if candidate.Execution != current.Execution {
 		return candidate.Execution > current.Execution
 	}
-	if candidate.Continuation != current.Continuation {
-		return candidate.Continuation
-	}
+	// A subsequent Stop can report that work finished within the same execution.
 	return candidate.At > current.At
 }
 
@@ -94,7 +99,7 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 		return model.Turn{}, false, errPending
 	}
 	final, errorType, reason, capturedReason := terminalStatus(last, planners, evidence.terminal, collector)
-	if final == model.FinalStatusUnset {
+	if final == model.FinalStatusUnset || (errorType == "" && evidence.nonIdle) {
 		return model.Turn{}, false, errPending
 	}
 

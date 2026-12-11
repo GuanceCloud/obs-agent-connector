@@ -3,13 +3,16 @@ package install
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 )
 
 func TestAntigravityHookSchemaAndQuoting(t *testing.T) {
@@ -138,5 +141,68 @@ func TestAntigravityInstallRefusesInvalidHooks(t *testing.T) {
 	}
 	if body, err := os.ReadFile(path); err != nil || string(body) != invalid {
 		t.Fatal("invalid existing hooks were overwritten")
+	}
+}
+
+func TestAntigravityStatePurgeDoesNotTraverseSymlinks(t *testing.T) {
+	queueFile := "event-" + strings.Repeat("a", 32) + ".json"
+	for _, test := range []struct {
+		name, artifact, outside string
+		dir, defaultState       bool
+	}{
+		{name: "state root", artifact: ".", outside: filepath.Join("queue", queueFile), dir: true},
+		{name: "queue directory", artifact: "queue", outside: queueFile, dir: true},
+		{name: "upload checkpoint directory", artifact: filepath.Join("uploads", strings.Repeat("a", 64)), outside: "traces.json", dir: true},
+		{name: "queue file", artifact: filepath.Join("queue", queueFile), outside: "unrelated.json"},
+		{name: "default interrupted write", artifact: filepath.Join("journal", ".tmp-192361"), outside: "unrelated.json", defaultState: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, outside := t.TempDir(), t.TempDir()
+			config := agentfiles.ConfigPath(home, "antigravity")
+			stateDir := filepath.Join(home, "configured-state")
+			if test.defaultState {
+				stateDir = filepath.Join(filepath.Dir(config), "state")
+			}
+			original := filepath.Join(outside, test.outside)
+			if err := os.MkdirAll(filepath.Dir(original), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(original, []byte("unrelated fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			linkPath := filepath.Join(stateDir, test.artifact)
+			if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := original
+			if test.dir {
+				target = outside
+			}
+			if err := os.Symlink(target, linkPath); err != nil {
+				if runtime.GOOS == "windows" {
+					t.Skipf("symlink creation unavailable: %v", err)
+				}
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeJSONAtomic(config, map[string]string{"stateDir": stateDir}); err != nil {
+				t.Fatal(err)
+			}
+			result, err := RemoveAdapter("antigravity", home, RemoveOptions{PurgeState: true, PurgeManaged: true})
+			if test.dir && (err == nil || result.StatePurged) || !test.dir && (err != nil || !result.StatePurged) {
+				t.Fatalf("incorrect cleanup result for a symlink: %#v, %v", result, err)
+			}
+			if got, err := os.ReadFile(original); err != nil || string(got) != "unrelated fixture" {
+				t.Fatalf("cleanup reached the symlink target: %v", err)
+			}
+			if _, err := os.Readlink(linkPath); err != nil {
+				t.Fatalf("cleanup altered the symlink: %v", err)
+			}
+			if _, err := os.Stat(config); test.dir && err != nil || !test.dir && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected config outcome after cleanup: %v", err)
+			}
+		})
 	}
 }

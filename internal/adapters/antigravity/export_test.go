@@ -439,3 +439,132 @@ func TestMetricsOnlyRetrySurvivesMissingTranscript(t *testing.T) {
 		{"turn uploaded", map[string]any{"session_id_hash": sessionHash, "turn_id_hash": turnHash}},
 	}, fixtureSession, "turn:0", path, "fixture-receiver-private-body")
 }
+
+func TestNonIdleStopDefersCompleteBatch(t *testing.T) {
+	for _, removeJournal := range []bool{false, true} {
+		name := "journal and queue"
+		if removeJournal {
+			name = "retained queue only"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newReceiver(t)
+			h := newHarness(t, r.URL, nil)
+			path := filepath.Join(t.TempDir(), "transcript.jsonl")
+			user := baseUser("Wait for the fixture work.")
+			first := basePlanner(1, "DONE", map[string]any{"content": "Intermediate reply.", "input_tokens": 3, "output_tokens": 5})
+			writeSteps(t, path, user, first)
+			early := h.hook(t, path, stop, 500, map[string]any{
+				"terminationReason": "NO_TOOL_CALL", "fullyIdle": false, "executionNum": 1, "continuationActive": true,
+			})
+			if removeJournal {
+				if err := os.Remove(h.store.journalPath(fixtureSession)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			options := RunOptions{PollEvery: 2 * time.Millisecond, MaxWait: 100 * time.Millisecond}
+			if err := runWorker(h.config, early, options); !errors.Is(err, errPending) {
+				t.Fatalf("expected a stable non-idle turn to remain pending: %v", err)
+			}
+			manager := state.Manager{Root: filepath.Join(h.config.StateDir, "uploads")}
+			if done, err := manager.Completed(fixtureSession, "turn:0"); err != nil || done || len(r.snapshot()) != 0 {
+				t.Fatalf("non-idle Stop exported or marked completion: done=%v, error=%v", done, err)
+			}
+
+			h.hook(t, path, preInvocation, 600, map[string]any{"invocationNum": 1, "initialNumSteps": 2})
+			writeSteps(t, path, user, first, basePlanner(2, "DONE", map[string]any{
+				"content": "Finished background work.", "input_tokens": 17, "output_tokens": 11,
+				"created_at": fixtureTime.Add(700 * time.Millisecond).Format(time.RFC3339Nano),
+			}))
+			idle := h.hook(t, path, stop, 900, map[string]any{
+				"terminationReason": "NO_TOOL_CALL", "fullyIdle": true, "executionNum": 1,
+			})
+			replay := idle
+			if removeJournal {
+				if err := os.Remove(h.store.journalPath(fixtureSession)); err != nil {
+					t.Fatal(err)
+				}
+				// Replay the original job while the later idle evidence is only in the queue.
+				replay = early
+			}
+			if err := runWorker(h.config, replay, options); err != nil {
+				t.Fatal(err)
+			}
+			if err := runWorker(h.config, h.stop(t, path, 1000, "NO_TOOL_CALL"), options); err != nil {
+				t.Fatal(err)
+			}
+			wire := r.snapshot()
+			if len(wire) != 2 {
+				t.Fatalf("expected exactly one complete trace and metrics batch, got %d requests", len(wire))
+			}
+			spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+			root := spanNamed(t, spans, "invoke_agent")
+			if stringAttr(root.Attributes, "output_preview") != "Finished background work." {
+				t.Fatal("trace did not include the later planner result")
+			}
+			var llms, input, output int64
+			for _, span := range spans {
+				if span.Name == "llm" {
+					llms++
+					input += intAttr(span.Attributes, "gen_ai.usage.input_tokens")
+					output += intAttr(span.Attributes, "gen_ai.usage.output_tokens")
+				}
+			}
+			if llms != 2 || input != 20 || output != 16 {
+				t.Fatalf("expected two LLM spans with full usage, got %d spans and usage %d/%d", llms, input, output)
+			}
+			var tokenPoints int
+			tokens := map[string]float64{}
+			for _, metric := range metricRequest(t, wire[1]).ResourceMetrics[0].ScopeMetrics[0].Metrics {
+				if metric.Name == "gen_ai.client.token.usage" && metric.Histogram != nil {
+					for _, point := range metric.Histogram.DataPoints {
+						tokenPoints++
+						tokens[stringAttr(point.Attributes, "gen_ai.token.type")] += point.Sum
+					}
+				}
+			}
+			if tokenPoints != 4 || tokens["input"] != 20 || tokens["output"] != 16 {
+				t.Fatalf("expected token metrics for both calls, got %d points and totals %v", tokenPoints, tokens)
+			}
+			if done, err := manager.Completed(fixtureSession, "turn:0"); err != nil || !done {
+				t.Fatalf("idle turn did not complete: %v", err)
+			}
+		})
+	}
+}
+
+func TestStopReplayPreservesExecutionOrder(t *testing.T) {
+	r := newReceiver(t)
+	h := newHarness(t, r.URL, nil)
+	path := useFixture(t, "single-turn", "antigravity")
+	options := RunOptions{SkipWait: true}
+	h.hook(t, path, stop, 1000, map[string]any{
+		"terminationReason": "NO_TOOL_CALL", "fullyIdle": false, "executionNum": 2, "continuationActive": true,
+	})
+	staleIdle := h.hook(t, path, stop, 1100, map[string]any{
+		"terminationReason": "NO_TOOL_CALL", "fullyIdle": true, "executionNum": 1,
+	})
+	if err := runWorker(h.config, staleIdle, options); !errors.Is(err, errPending) || len(r.snapshot()) != 0 {
+		t.Fatalf("older execution's idle Stop prematurely completed the turn: %v", err)
+	}
+
+	h.hook(t, path, stop, 1200, map[string]any{
+		"terminationReason": "NO_TOOL_CALL", "fullyIdle": true, "executionNum": 2,
+	})
+	staleError := h.hook(t, path, stop, 1300, map[string]any{
+		"terminationReason": "ERROR", "fullyIdle": false, "executionNum": 1,
+	})
+	if err := runWorker(h.config, staleError, options); err != nil {
+		t.Fatal(err)
+	}
+	wire := r.snapshot()
+	if len(wire) != 2 {
+		t.Fatalf("expected one trace and one metrics batch from the idle execution, got %d requests", len(wire))
+	}
+	spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+	root := spanNamed(t, spans, "invoke_agent")
+	if stringAttr(root.Attributes, "status") != "ok" ||
+		root.EndTimeUnixNano != uint64(fixtureTime.Add(1200*time.Millisecond).UnixNano()) {
+		t.Fatal("the delayed error replaced the newer execution's idle Stop")
+	}
+	assertSingleTurnMetrics(t, metricRequest(t, wire[1]).ResourceMetrics[0].ScopeMetrics[0].Metrics, root, spanNamed(t, spans, "llm"))
+}

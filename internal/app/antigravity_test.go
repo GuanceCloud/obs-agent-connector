@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
@@ -141,10 +140,11 @@ func TestAntigravityLifecycle(t *testing.T) {
 	}
 	runInstall()
 	state := filepath.Join(filepath.Dir(config), "state")
-	if err := os.MkdirAll(state, 0o700); err != nil {
+	journal := filepath.Join(state, "journal")
+	if err := os.MkdirAll(journal, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(state, "marker"), []byte(time.Now().String()), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(journal, strings.Repeat("a", 64)+".jsonl"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := remove([]string{"antigravity", "--yes", "--purge-config"}); err != nil {

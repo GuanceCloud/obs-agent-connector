@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 
@@ -197,7 +198,7 @@ func runWorker(cfg Config, id string, options RunOptions) error {
 	// Snapshot retained work before processing the requested event so a failed
 	// export is retried by a later worker, rather than repeatedly in this one.
 	pending := s.pendingJobs()
-	entry, err := s.job(id)
+	_, err := s.job(id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -205,21 +206,19 @@ func runWorker(cfg Config, id string, options RunOptions) error {
 	if err == nil {
 		result = processJob(s, cfg, id, options)
 	}
-	// Retry at most two retained entries, including queues left by a crash.
+	// Retry the least recently attempted jobs. Independent turns can progress
+	// within a conversation, and each attempt still holds the conversation lock.
+	sort.SliceStable(pending, func(i, j int) bool { return pending[i].retryOrder < pending[j].retryOrder })
 	retried := 0
-	for _, pendingID := range pending {
-		if pendingID == id {
+	for _, prior := range pending {
+		if prior.id == id {
 			continue
 		}
-		prior, err := s.job(pendingID)
-		if err != nil {
-			continue
+		attempted, err := attemptJob(s, cfg, prior.id, 0, options)
+		result = errors.Join(result, err)
+		if attempted {
+			retried++
 		}
-		if prior.SessionID == entry.SessionID && result != nil {
-			continue
-		}
-		result = errors.Join(result, processJob(s, cfg, pendingID, options))
-		retried++
 		if retried == 2 {
 			break
 		}

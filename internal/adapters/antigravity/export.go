@@ -23,43 +23,61 @@ import (
 var errUpload = errors.New("Antigravity OTLP upload failed")
 var errMetricSnapshot = errors.New("Antigravity metrics snapshot is unavailable")
 
+const workWait = 2 * time.Second
+
 func processJob(store localStore, cfg Config, id string, options RunOptions) error {
+	_, err := attemptJob(store, cfg, id, workWait, options)
+	return err
+}
+
+func attemptJob(store localStore, cfg Config, id string, wait time.Duration, options RunOptions) (attempted bool, result error) {
 	job, err := store.job(id)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Serialize workers for a conversation through replay and the core claim.
 	// This also prevents two processes from reclaiming the same stale lock.
-	unlock, err := store.workLock(digest(job.SessionID), 2*time.Second)
+	unlock, err := store.workLock(digest(job.SessionID), wait)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	job, err = store.job(id)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
+	defer func() {
+		if result != nil {
+			job.LastAttempt = time.Now().UnixNano()
+			if err := store.saveJob(id, job); err != nil && !errors.Is(err, os.ErrNotExist) {
+				result = errors.Join(result, err)
+			}
+		}
+	}()
+	return true, exportJob(store, cfg, id, &job, options)
+}
 
+func exportJob(store localStore, cfg Config, id string, job *queuedEvent, options RunOptions) error {
 	collector := cfg.collector(cfg.MaxChars)
 	var turn model.Turn
 	if job.TurnID == "" {
 		var ok bool
-		turn, ok, err = waitForTurn(store, job, collector, options)
+		var err error
+		turn, ok, err = waitForTurn(store, *job, collector, options)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			store.removeJob(id)
-			return nil
+			return store.removeJob(id)
 		}
 		job.TurnID = turn.TurnID
-		if err := store.bindJob(id, job); err != nil {
+		if err := store.saveJob(id, *job); err != nil {
 			return err
 		}
 	}
@@ -69,9 +87,7 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 	manager := state.Manager{Root: filepath.Join(cfg.StateDir, "uploads"), StaleAfter: time.Nanosecond}
 	claim, err := manager.Claim(job.SessionID, job.TurnID, key)
 	if errors.Is(err, state.ErrAlreadyCompleted) {
-		store.removeJob(id)
-		_ = removeFile(store.metricPath(key))
-		return nil
+		return errors.Join(store.removeJob(id), removeFile(store.metricPath(key)))
 	}
 	if err != nil {
 		return err
@@ -106,7 +122,7 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 	if !traceDone {
 		if turn.TurnID == "" {
 			var ok bool
-			turn, ok, err = waitForTurn(store, job, collector, options)
+			turn, ok, err = waitForTurn(store, *job, collector, options)
 			if err != nil {
 				return err
 			}
@@ -168,9 +184,7 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 	}
 	complete = true
 	appendLog(cfg, "turn uploaded", turnFields)
-	store.removeJob(id)
-	_ = removeFile(store.metricPath(key))
-	return nil
+	return errors.Join(store.removeJob(id), removeFile(store.metricPath(key)))
 }
 
 func upload(cfg Config, client transport.Client, claim *state.Claim, identifiers map[string]any, signal string, payload []byte, count int) error {
