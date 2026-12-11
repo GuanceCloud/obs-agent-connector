@@ -1,6 +1,7 @@
 package receiver
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -295,6 +296,155 @@ func TestServiceReconcileIsIdempotentAndFailedReadinessPauses(t *testing.T) {
 	}
 	if owner == nil || !owner.Paused {
 		t.Fatal("failed start lost resumable ownership")
+	}
+}
+
+func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			s, r := testUserService(t, platform)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			p, err := s.paths()
+			if err != nil {
+				t.Fatal(err)
+			}
+			original, err := s.checkOwner(p)
+			if err != nil || original == nil || original.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256([]byte("test binary"))) {
+				t.Fatalf("initial executable digest was not recorded: %#v, %v", original, err)
+			}
+			replace := func(body []byte) {
+				t.Helper()
+				temporary := s.Executable + ".replacement"
+				if err := os.WriteFile(temporary, body, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := replaceFile(temporary, s.Executable); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := len(r.calls)
+			replace([]byte("test binary"))
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.calls) != before {
+				t.Fatal("same executable content restarted the service")
+			}
+			changed := []byte("updated binary at the same path")
+			replace(changed)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.calls) == before || !r.registered {
+				t.Fatal("changed executable did not reload the service")
+			}
+			current, err := s.checkOwner(p)
+			if err != nil || current == nil || current.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256(changed)) || current.DefinitionHash != original.DefinitionHash {
+				t.Fatalf("changed executable digest was not recorded with the unchanged definition: %#v, %v", current, err)
+			}
+			before = len(r.calls)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.calls) != before {
+				t.Fatal("updated service restarted again without another binary change")
+			}
+			if err := s.Stop(); err != nil {
+				t.Fatal(err)
+			}
+			changed = []byte("replacement while paused")
+			replace(changed)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			current, err = s.checkOwner(p)
+			if err != nil || current == nil || current.Paused || !r.registered || current.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256(changed)) {
+				t.Fatalf("paused upgrade did not resume with the new executable digest: %#v, %v", current, err)
+			}
+		})
+	}
+}
+
+func TestServiceReconcileRefreshesLegacyExecutableRecordOnce(t *testing.T) {
+	s, r := testUserService(t, "darwin")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := s.checkOwner(p)
+	if err != nil || owner == nil {
+		t.Fatalf("read service owner: %#v, %v", owner, err)
+	}
+	owner.ExecutableHash = ""
+	body, err := json.Marshal(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeServiceFile(p.owner, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.calls)
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) == before || !r.registered {
+		t.Fatal("legacy executable record did not reload the service")
+	}
+	owner, err = s.checkOwner(p)
+	if err != nil || owner == nil || owner.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256([]byte("test binary"))) {
+		t.Fatalf("legacy executable digest was not migrated: %#v, %v", owner, err)
+	}
+	before = len(r.calls)
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != before {
+		t.Fatal("migrated executable record restarted the service again")
+	}
+}
+
+func TestServiceExecutableHashFailurePreservesRunningService(t *testing.T) {
+	s, r := testUserService(t, "darwin")
+	if err := s.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeOwner, err := os.ReadFile(p.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeDefinition, err := os.ReadFile(p.definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(s.Executable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s.Executable, 0700); err != nil {
+		t.Fatal(err)
+	}
+	before := len(r.calls)
+	if err := s.Reconcile(); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("invalid executable was accepted: %v", err)
+	}
+	if len(r.calls) != before || !r.registered {
+		t.Fatal("executable hash failure changed the running service")
+	}
+	afterOwner, err := os.ReadFile(p.owner)
+	if err != nil || string(afterOwner) != string(beforeOwner) {
+		t.Fatal("executable hash failure changed the owner record")
+	}
+	afterDefinition, err := os.ReadFile(p.definition)
+	if err != nil || string(afterDefinition) != string(beforeDefinition) {
+		t.Fatal("executable hash failure changed the service definition")
 	}
 }
 

@@ -49,6 +49,7 @@ type serviceDefinition struct {
 	Owner          string `json:"owner"`
 	ConfigPath     string `json:"config_path"`
 	Executable     string `json:"executable"`
+	ExecutableHash string `json:"executable_sha256,omitempty"`
 	Platform       string `json:"platform"`
 	DefinitionHash string `json:"definition_sha256"`
 	DefinitionPath string `json:"definition_path"`
@@ -84,7 +85,8 @@ func (s Service) Reconcile() error {
 	if err = cfg.ValidateFiles(); err != nil {
 		return err
 	}
-	if _, err = os.Stat(p.executable); err != nil {
+	executableHash, err := serviceExecutableHash(p.executable)
+	if err != nil {
 		return fmt.Errorf("receiver executable: %w", err)
 	}
 	owner, err := s.checkOwner(p)
@@ -100,7 +102,7 @@ func (s Service) Reconcile() error {
 	}
 	if owner != nil && !owner.Paused {
 		hash := sha256.Sum256(definition)
-		if owner.DefinitionHash == hex.EncodeToString(hash[:]) && s.probeReady(cfg, 300*time.Millisecond) == nil {
+		if owner.DefinitionHash == hex.EncodeToString(hash[:]) && owner.ExecutableHash == executableHash && s.probeReady(cfg, 300*time.Millisecond) == nil {
 			return nil
 		}
 		if err = s.unload(p); err != nil {
@@ -111,7 +113,7 @@ func (s Service) Reconcile() error {
 		return err
 	}
 	hash := sha256.Sum256(definition)
-	record := serviceDefinition{Owner: serviceOwner, ConfigPath: p.config, Executable: p.executable, Platform: p.platform, DefinitionHash: hex.EncodeToString(hash[:]), DefinitionPath: p.definition}
+	record := serviceDefinition{Owner: serviceOwner, ConfigPath: p.config, Executable: p.executable, ExecutableHash: executableHash, Platform: p.platform, DefinitionHash: hex.EncodeToString(hash[:]), DefinitionPath: p.definition}
 	body, _ := json.MarshalIndent(record, "", "  ")
 	if err = writeServiceFile(p.owner, append(body, '\n'), 0600); err != nil {
 		return err
@@ -123,6 +125,33 @@ func (s Service) Reconcile() error {
 		return s.failedStart(p, record, err)
 	}
 	return nil
+}
+
+// Hash only during service reconciliation, never on the telemetry request path.
+// Reject non-regular files before opening so an invalid executable cannot block
+// reconciliation on a pipe or replace a healthy service without a known digest.
+func serviceExecutableHash(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("receiver executable is not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, f)
+	closeErr := f.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // Stop unregisters the managed service and stops it, preserving configuration.

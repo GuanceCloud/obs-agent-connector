@@ -213,6 +213,10 @@ a service.
 
 Connector installation and self-update stop the managed receiver before replacing
 the binary, then restore it from its preserved configuration when enabled.
+Service reconciliation also compares the executable's content fingerprint with
+the installed record. A changed binary at the same path restarts the service;
+an older record without a fingerprint is refreshed once. An unchanged, healthy
+service keeps running without a restart.
 Connector uninstall stops and unregisters the receiver before deleting the
 binary. `uninstall --keep-config` keeps configuration, not a running service or
 its startup registration. Removing an Agent unregisters only that integration's
