@@ -30,6 +30,41 @@ The Shell, editor process and other Harness providers receive no connector expor
 
 Automatic Harness discovery selects one matching standard VS Code installation/profile and its bundled platform runtime. It does not point Insiders to an unrelated stable runtime. A preconfigured native runtime is retained as the wrapped target. Nondefault user-data directories, portable layouts, unavailable platform runtimes and incompatible SDK versions require explicit compatible configuration; missing runtime discovery is reported instead of claiming a complete Harness installation. Existing user or enterprise telemetry policy can override native exports and is not bypassed.
 
+## Optional VS Code title strategy
+
+VS Code 1.150 exposes the experimental application setting `chat.agentHost.experimental.titleGeneration`. Stable's built-in default is `utility`; release defaults and experiments can affect the effective default. The connector preserves the customer's choice: installation, updates and removal do not set, own or restore this preference.
+
+With `utility`, VS Code can create temporary SDK Sessions for initial title generation and later title refinement. Each title request can have real LLM spans and Token usage. Native exports do not always provide an explicit association from these helpers to the owning user Session or turn. The connector does not infer that relationship from timing or matching title text.
+
+Users who prefer the main Agent to name its own chat can opt into `activeAgent`:
+
+1. Open the VS Code Command Palette and run **Preferences: Open User Settings (JSON)**. For a standard macOS installation, this is `~/Library/Application Support/Code/User/settings.json`.
+2. Merge the following property into the existing user settings object, preserving all other entries:
+
+   ```json
+   {
+     "chat.agentHost.experimental.titleGeneration": "activeAgent"
+   }
+   ```
+
+3. Start a new Copilot Harness Session. Existing Sessions and their chats retain their saved title strategy; historical telemetry is unchanged.
+
+The visible chat title initially uses a local seed from the first message, then the main Agent can update it through `rename_chat`. A rename operation may appear in tool activity when exposed by the UI. The chat layout and model-selection controls remain the same. If the model does not call the naming tool, the seed title can remain.
+
+This is an application-level preference, so automatic naming in other new Agent Host Harness Sessions can also change. It does not configure Copilot CLI. The main Agent may need an additional tool call or model step, affecting Token usage and response time; this setting does not guarantee lower cost, fewer model calls or zero title-generation overhead.
+
+To restore utility naming, explicitly set:
+
+```json
+{
+  "chat.agentHost.experimental.titleGeneration": "utility"
+}
+```
+
+Start another new Session after restoring it. Sessions created under `activeAgent` keep that strategy. Removing the property returns to VS Code's effective default, which can vary with release or experiment; explicitly choosing `utility` selects the intended strategy.
+
+A local protocol simulation with official Host 1.150, the current native runtime and a mock model executed a real `rename_chat` operation. That single-turn case produced one SDK Session and one invocation with two LLM spans and a rename tool span, retaining each call's Token values. This establishes the local flow, not a guarantee of identical GUI behavior, model choices or cost with hosted models. No collection Hook or session-history reader is required for this option.
+
 ## Data flow
 
 ```text
@@ -126,3 +161,4 @@ References:
 - [Copilot OpenTelemetry reference](https://docs.github.com/en/copilot/reference/enterprise-administrators/opentelemetry-reference)
 - [Copilot CLI configuration](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
 - [VS Code Agent monitoring](https://code.visualstudio.com/docs/agents/guides/monitoring-agents)
+- [VS Code automatic title strategies](https://github.com/microsoft/vscode/blob/main/src/vs/platform/agentHost/AGENTS.md#automatic-titles)

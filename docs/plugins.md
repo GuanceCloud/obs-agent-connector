@@ -189,6 +189,8 @@ Copilot's `gtrace.json` references the shared service through `receiver.configFi
 
 The adapter normalizes terminal invocations and derives four metrics once from their spans. Known runtime input wrappers are extracted only from `invoke_agent`; model inputs and Token values remain native. Unknown root input layouts are preserved and marked, with no collection Hook or global XML removal. Diagnostic native metrics/logs are not duplicate Agent operations. Normal removal restores owned profile/product entries and unregisters only Copilot; failures retain retry metadata, and no original Copilot executable is removed.
 
+VS Code users can optionally select `chat.agentHost.experimental.titleGeneration: "activeAgent"` so the main Agent names its chat through `rename_chat` instead of independent utility title Sessions. The connector does not change or manage this application-level experimental preference by default. It affects new Harness Sessions, including other providers, and can still add model/tool work and Token usage. See [optional title strategy, UI behavior and restoration](product-research/copilot.md#optional-vs-code-title-strategy).
+
 This is an unpublished development adapter. See [Copilot activation, recovery and validation](product-research/copilot.md) for target identity checks, customer-policy boundaries, local simulations and pending platform/GUI acceptance.
 
 ## WorkBuddy Migration
