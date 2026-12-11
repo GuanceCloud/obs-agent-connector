@@ -2,9 +2,9 @@
 
 ## Scope
 
-The single `copilot` target covers GitHub Copilot CLI and the new VS Code Copilot Harness. The old Local harness, Microsoft consumer Copilot, the Claude/Codex harnesses, remote extension hosts and cloud jobs are outside this automatic setup.
+The single `copilot` target covers GitHub Copilot CLI and the new VS Code Copilot Harness using Agent Host. The old Local harness, Microsoft consumer Copilot, other Harness providers, remote extension hosts and cloud jobs are outside this automatic setup.
 
-This is an unpublished development integration. Native Copilot OpenTelemetry is the sole business-data source. Installation does not register collection Hooks, read session history, consume native JSONL files, or replace the `copilot` command.
+This is an unpublished development integration. Native Copilot OpenTelemetry is the sole business-data source. No collection Hook, session-history reader, native JSONL reader or private receiver is installed.
 
 ## Install and activate
 
@@ -12,68 +12,56 @@ This is an unpublished development integration. Native Copilot OpenTelemetry is 
 obs-agent-connector install copilot
 ```
 
-Use connector defaults or provide `--endpoint` and `--x-token` for the GTrace upload destination. These are cloud upload settings; they are separate from the shared receiver's local ingress address and bearer token. Installation does not install Copilot, sign in, choose a model, or call a model.
+Use connector defaults or provide `--endpoint` and `--x-token` for the GTrace upload destination. These cloud settings are separate from the shared receiver's local HTTPS address and ingress token. Installation does not install Copilot, sign in, choose a model or invoke a model.
 
-For the CLI, **open a new terminal window or tab**, then run the original command:
+For the CLI, close old terminals and open a new terminal, then use the normal command:
 
 ```bash
 copilot
 ```
 
-Exiting and restarting Copilot in the same terminal does not load a changed shell environment. No function, alias, executable replacement or additional launch command is installed. Existing aliases and functions remain unchanged.
+A marked bash/zsh or standard PowerShell profile block defines a launch function. Loading the profile does not export OTel variables or load the private activation document into the Shell. The function calls the connector's internal launcher, which constructs the selected child process environment. It is a launch wrapper; direct executable paths, renamed commands, custom launchers and shells that skip profiles can bypass it. Existing customer functions, aliases, symlinked profiles and edited managed blocks are not overwritten. An absolute `ZDOTDIR` is respected.
 
-For the new Harness, fully quit VS Code, launch it from that new terminal, and select **Copilot** in the Harness picker. The editor must inherit the native OTLP certificate and authentication environment. Opening an already running VS Code window is insufficient. Launching VS Code from a desktop icon is not covered by this shell-only activation path.
+The selected CLI path is recorded at installation. `COPILOT_BINARY` can explicitly select a renamed CLI when running installation. Startup compares the executable's SHA256 with the recorded digest before injecting settings. A changed executable starts with its original inherited environment and a warning; run `update copilot` to refresh the generated activation metadata. The digest detects changes to the selected file; it is not a vendor-signature or package-provenance verification.
 
-## What installation configures
+For the new Harness, fully quit and restart VS Code, then select Copilot. Installation sets only the Copilot-specific `chat.agentHost.copilot.runtimePath` to a connector-owned runtime shim. That shim starts the separately recorded native SDK `copilot-runtime`; it does not start the terminal CLI in its place. Parameters, standard input/output, and exit status are forwarded to the native runtime. The shim is a copy of the same Go connector binary, not a second telemetry service.
 
-The installer starts one shared receiver through the user's service manager. Copilot uses the same process and listener as other receiver consumers:
+The Shell, editor process and other Harness providers receive no connector exporter environment. This path does not depend on launching VS Code from a specially configured terminal. Desktop GUI acceptance is still a separate validation boundary.
+
+Automatic Harness discovery selects one matching standard VS Code installation/profile and its bundled platform runtime. It does not point Insiders to an unrelated stable runtime. A preconfigured native runtime is retained as the wrapped target. Nondefault user-data directories, portable layouts, unavailable platform runtimes and incompatible SDK versions require explicit compatible configuration; missing runtime discovery is reported instead of claiming a complete Harness installation. Existing user or enterprise telemetry policy can override native exports and is not bypassed.
+
+## Data flow
 
 ```text
-Copilot CLI / VS Code Copilot Harness
+CLI launch function / Copilot-specific Harness runtime shim
+  -> selected Copilot child with native exporter environment
   -> native OTLP/HTTP JSON over HTTPS
   -> shared receiver /agents/copilot/v1/traces
   -> Copilot semantic adapter
   -> GTrace Trace and derived Metrics
 ```
 
-The default listener is `127.0.0.1:14318`. An existing configured port is preserved. The Copilot route also accepts the corresponding OTLP Metrics and Logs paths; acceptance does not imply that every native diagnostic record becomes a GTrace business span. The adapter decides which native records have supported business meaning.
+The shared listener defaults to `127.0.0.1:14318`; a configured address and port are preserved. The one shared user service starts automatically when an integration or manual receiver configuration needs it. Hook-only integrations do not start it.
 
-For a previously unused receiver, installation creates a private CA, a loopback server certificate and a random ingress bearer token. Copilot's native runtime requires HTTPS in this integration. If an active receiver already serves HTTP clients, installation stops with a migration error instead of silently changing their protocol. Existing HTTPS requires a currently valid certificate covering the local endpoint and ingress authentication. A custom server certificate also requires an explicit client CA in the Copilot config's `sharedReceiver.caFile`; the installer verifies that CA chain instead of assuming the server leaf is a CA. A remote-only listener cannot be automatically configured as this local Copilot integration.
+For a previously unused receiver, installation creates a private CA, loopback server certificate and random ingress bearer token. An active plaintext receiver is not silently converted: existing clients must be migrated to HTTPS first. Existing custom TLS needs an explicit client CA and a valid chain covering the local endpoint. A remote-only listener cannot be automatically used by this local integration.
 
-The generated CA lasts ten years and the server leaf lasts one year. After an owned leaf expires, explicitly run `install copilot` to renew only the leaf and its key using the same verified CA. Ordinary synchronization and configuration-preserving updates do not renew certificates. There is no background renewal timer or automatic CA replacement. An invalid or mismatched CA/key, insufficient remaining CA lifetime, or expired custom TLS requires explicit customer maintenance.
+The generated CA lasts ten years and the leaf lasts one year. An explicit `install copilot` can renew an expired, verified connector-owned leaf/key while retaining the CA. Ordinary synchronization and configuration-preserving updates do not renew certificates. Custom TLS, invalid CA material and insufficient CA lifetime require explicit maintenance; there is no background renewal timer or automatic root replacement.
 
-A marked block in supported shell profiles sources a connector-owned environment file. The block contains the file path, not the bearer token. On Unix-like systems, the managed environment files have mode `0600`; this mode does not establish equivalent Windows ACL protection. The environment includes:
+## Environment and privacy boundaries
 
-| Variable | Purpose |
-| --- | --- |
-| `COPILOT_OTEL_ENABLED` | Enable native export; set to `false` when the target is disabled |
-| `COPILOT_OTEL_EXPORTER_TYPE` | Select `otlp-http` |
-| `COPILOT_OTEL_FILE_EXPORTER_PATH` | Clear the retired file-export selection |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Shared HTTPS base URL ending in `/agents/copilot` |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/json` |
-| `OTEL_EXPORTER_OTLP_CERTIFICATE` | Local receiver trust certificate |
-| `OTEL_EXPORTER_OTLP_HEADERS` | Local ingress authorization; not the GTrace upload token |
-| `NODE_EXTRA_CA_CERTS` | Additional CA trust for the Node-based Harness forwarder |
+The private `activation.json` contains the selected targets, their digests and the native exporter values. Unix files are mode `0600`; this does not establish equivalent Windows ACL protection.
 
-The standard `OTEL_*` variables are inherited by other OTel applications, tools, MCP servers and child processes started from the same shell. They are not isolated to Copilot. `NODE_EXTRA_CA_CERTS` also changes the additional trusted CAs of other Node programs inheriting this environment; it is needed because the inspected Harness forwards with Node HTTP/fetch and does not use the native OTLP certificate variable. An existing different Node CA path is rejected rather than silently replaced; a matching path is preserved. Existing conflicting standard exporter variables detected in the installer process also cause an explicit error. A startup file or policy loaded later can still override the installed values. The installer does not edit administrator-managed policy files or set operating-system-wide environment variables.
+The launched Copilot process receives `COPILOT_OTEL_ENABLED`, `COPILOT_OTEL_EXPORTER_TYPE=otlp-http`, the local `OTEL_EXPORTER_OTLP_ENDPOINT`, protocol, certificate and ingress headers, plus an explicit content capture mode. Inherited signal-specific exporter overrides are removed only in that child so they cannot redirect its export. File export is cleared. No `NODE_EXTRA_CA_CERTS` is injected; customer Node trust remains unchanged. The GTrace upload token is not passed to the Copilot process.
 
-Automatic shell setup covers bash, zsh and standard Windows PowerShell profiles. An absolute `ZDOTDIR` is respected. Symlinked profiles and edited managed blocks are not overwritten. Other shells, custom startup paths, shells that skip profiles, desktop launchers and remote environments require separate activation.
+The parent Shell and independently launched applications keep their original variables, including any customer OTel configuration. This protects those processes from the former Shell-wide endpoint override.
 
-The installer merges the native content switch into personal `~/.copilot/settings.json`, or the corresponding directory under `COPILOT_HOME`:
+**Tools, MCP servers and child Agents started by Copilot can still inherit the Copilot environment.** This integration does not promise isolation inside that process tree. It also does not change another Agent's configuration precedence or filter its environment to conceal inheritance.
 
-```json
-{
-  "telemetry": {
-    "captureContent": true
-  }
-}
-```
+The installer merges personal `telemetry.captureContent` into Copilot CLI settings and applies the corresponding native content enum when launching the runtime. Connector `none` maps to `NO_CONTENT`; preview/full enable native span content, then the connector applies its own capture, truncation and redaction policy. Fine-grained product controls and managed policy can limit available content.
 
-This enables native prompt, response and tool-content capture; it does not select the exporter. The connector's `captureContent=none` selects `false`. Existing fine-grained capture settings, `headersProvider` and unrelated settings are preserved. Product policies, fine-grained settings and inherited environment can override content capture. The connector's preview/full/none policy and redaction also apply before GTrace upload.
+Completed native model spans provide the content actually exported by Copilot. A prompt can include a runtime timestamp or reminder. Missing complete conversation history, cancelled partial output, child-model input or independent assistant-event identity is not reconstructed or fabricated. Native diagnostic metrics/logs are not counted again as business operations; the four GTrace metrics derive once from normalized spans.
 
-Existing standard VS Code stable/Insiders user settings receive only the supported activation keys: `chat.agentHost.otel.enabled`, `exporterType`, `otlpEndpoint`, `otlpProtocol`, `captureContent`, `outfile` and `dbSpanExporter.enabled`. The Harness endpoint is the complete signal URL ending in `/agents/copilot/v1/traces`; its forwarder does not append a signal path to an endpoint that already has a path. The CLI environment keeps the OTLP base URL ending in `/agents/copilot`. Native file/database exporters are disabled for this path. The installer does not write `chat.agentHost.otel.headers`: the inspected Harness registered that key without forwarding it to the native runtime. Authentication and CA trust therefore use the inherited environment. Nondefault user-data directories, portable installations and named profiles are not automatically discovered.
-
-## Lifecycle and data boundaries
+## Upgrade, configuration and removal
 
 ```bash
 obs-agent-connector status copilot
@@ -83,50 +71,44 @@ obs-agent-connector enable copilot
 obs-agent-connector remove copilot
 ```
 
-The consumer registration is written after local installation files succeed. Startup failures restore Copilot's product files and demand without replacing concurrent consumer registrations. A disabled common config and small generated TLS files can remain after a failed first installation; TLS material already used by another consumer is preserved. A configuration change reconciles shared service demand and reloads the Copilot processor. Disabling Copilot retains a disabled registration; removal deletes its demand. Other enabled consumers and explicit generic receiver demand keep the shared service running.
+`update` preserves GTrace and user settings with `--no-config`, while refreshing generated launcher files and target fingerprints. Retired file/private-receiver modes and the former Shell-wide activation require one explicit `install copilot` migration. Migration removes only still-owned activation and restores former connector-owned editor-wide OTel settings before applying the Copilot-specific runtime path. Native history is not replayed.
 
-`update` preserves existing GTrace settings, shell activation and product settings with `--no-config`. A retired development file/private-receiver installation requires one explicit `install copilot` to migrate. The old configuration is backed up, only connector-owned legacy activation is removed, and native history is not replayed. Upload credentials and unrelated customer settings are preserved.
+Port, ingress authentication, capture or enabled-state changes update the private activation document. New CLI/runtime processes read the new values; already running processes retain their old environment. Disabling removes active receiver demand immediately. Other consumers and explicit manual receiver demand keep the shared service running.
 
-Changes to the shared port, token or TLS configuration refresh still-owned Copilot ingress settings. Existing processes retain their old environment: open a new terminal and fully restart VS Code from it after changing these values. The connector cannot change the environment of an already running application.
+Removal uses the ownership receipt. It removes unchanged managed Shell blocks, private activation credentials and runtime shims, restores still-owned product settings and unregisters only Copilot's shared consumer. Customer edits, original executables, other integrations and Copilot session history remain. Normal removal also deletes connector-managed Copilot files.
 
-Removal restores only unchanged connector-owned product/profile entries, removes managed integration files and reconciles shared service demand. It does not remove the common receiver configuration, another consumer or Copilot's own history. Edited product/profile entries and unrelated user preferences are preserved. The private environment files are generated artifacts: synchronization replaces their contents and removal deletes them, including the local ingress credential.
+Close old terminals after migration/removal because an external uninstall process cannot unload a function or erase exports already present in its parent Shell. Restart VS Code after its runtime path changes. A missing/corrupt activation document falls back to the explicitly recorded original executable without injecting connector settings; it does not search arbitrary applications on PATH. The CLI function carries its fallback path; the Harness requires an intact ownership receipt. If both Harness records are missing or invalid, reinstall the integration to restore its target.
 
-If the service manager cannot stop or reload the receiver during removal, the command still removes owned shell activation and private environment credentials where possible, retains the ownership receipt and GTrace config for a removal retry, and reports failure. Already running shells and applications retain their environment until closed.
+If service reconciliation or shim deletion fails, removal reports failure, cleans owned future activation and credentials where possible, and retains metadata for a retry. A running Windows shim may require closing VS Code before retrying; removal does not terminate the editor or other providers. Connector-wide uninstall preserves its CLI when Copilot cleanup fails so the operation can be retried.
 
-The shared receiver uses a bounded memory queue and finite retries; there is no durable telemetry queue or replay across restarts. Capacity pressure, exhausted retries, process termination and a lost acknowledgement can lose or duplicate telemetry. A successful local OTLP response proves local acceptance, not backend ingestion. The receiver does not write native telemetry payload files, so this collection path requires no active JSONL truncation or archival cleanup. See [Shared receiver](../receiver.md) for common limits and lifecycle behavior.
+## Limits and validation
 
-Native content is reported as received, subject to upload capture/redaction. For example, a Copilot-injected timestamp or reminder can appear alongside the user's prompt. Missing model, usage, Skill or Subagent evidence is not fabricated. Complete conversation history is not assumed from a native model span's content. An independent assistant event is not invented when the source does not provide one.
+The shared ingress and Copilot adapter use bounded memory and finite retries. There is no durable telemetry queue, native payload file or cross-restart replay. Overload, exhausted retries, a crash, forced shutdown or a lost acknowledgement can lose or duplicate telemetry. An HTTP success means local admission, not backend ingestion.
+
+The adapter defaults to 16 MiB of accounted buffers, 8 MiB per native trace, 10,000 retained identities, three upload attempts and a 30-second batch lifetime. Accounted buffers are not total RSS. Idle work blocks on channels rather than polling files. See [Shared receiver](../receiver.md) and [receiver resource measurements](../receiver-performance.md).
+
+The preceding local macOS ARM64 receiver/adapter baseline measured idle CPU 0.002% of one core with 13.61 MiB RSS, and 3.831% with peak 24.89 MiB RSS at two 100,396-byte native requests per second. Telemetry disk writes were zero after installation. These are synthetic observations, not fixed resource or zero-impact guarantees.
+
+Executable identity checks add startup work: three local cached SHA256 readings of the 221,765,632-byte CLI took approximately 118-146 ms each. Cold storage and other machines can differ. These checks occur on launch and explicit lifecycle operations, never as idle polling.
+
+Regression tests use temporary homes, fake service callbacks and synthetic programs. They cover parent/Shell environment preservation, configured Claude/CodeBuddy/Kiro/QwenWork destinations and credentials, customer OTel and Node trust, arguments and exit status, executable replacement, disabled activation, ownership, migration, configuration-preserving updates, removal and retry.
+
+Local runtime validation uses Copilot CLI 1.0.120 and the official cached Agent Host 1.150/SDK 2.0.10 with mock models. The provider-specific native runtime can emit authenticated HTTPS traces while both Host and runtime remain alive, without Host OTel or Node CA variables. Raw-source and full receiver-to-GTrace results are checked separately. No account or paid inference is required.
+
+Full desktop GUI acceptance, native Linux/Windows service-manager execution, Windows ACL behavior and live cloud ingestion are not established by these local tests or cross-compilation.
 
 | Managed item | Location |
 | --- | --- |
-| GTrace upload settings and ingress reference | `~/.obs-agent-connector/copilot/gtrace.json` |
-| Settings/profile ownership receipt | `~/.obs-agent-connector/copilot/registration.json` |
-| Native exporter environment | `~/.obs-agent-connector/copilot/otel-env.sh` and `otel-env.ps1` |
-| Shared listener, token and consumers | `~/.obs-agent-connector/receiver/config.json`, or the selected receiver config |
-| Default shared TLS material | `tls/` beside the shared receiver config |
-| Native CLI content switch | `~/.copilot/settings.json`, or configured `COPILOT_HOME` |
-
-## Validation status
-
-Local installer tests use temporary homes, synthetic files, a shell that sources only a fixture profile, and fake service callbacks. They cover fresh installation, settings ownership, configured ports, independent consumers, failed startup, configuration-preserving update, legacy migration and removal without running a model or registering a real user service.
-
-A local end-to-end run used Copilot CLI 1.0.120 and the cached official VS Code Agent Host 1.150 runtime (SDK 2.0.10), a fresh temporary home, a fake service manager and loopback mock models. The Host environment was derived from the installed user settings; the desktop GUI launcher was not exercised. Native HTTPS authentication and CA trust reached the shared process and produced GTrace Protobuf uploads. Decoding verified 7 agent spans, 10 model spans, view/skill/task tools, one bound Skill span and the Subagent parent link. The Harness normal, Skill, Subagent, cancellation and HTTP 400 cases all completed their expected runtime outcome; cancellation and error classifications were preserved. Synthetic successful calls totaled 136 input and 24 output tokens across both entry points. This validates transport and mapping, not billing accuracy.
-
-The same isolated installation passed configuration-preserving update, disable, shared-port reconfiguration, enable and removal. The owned editor preferences were restored and all test processes were stopped. No account or paid inference was used, and no real user service was registered.
-
-Whole-process resource observations include the shared ingress and Copilot adapter. CPU is the fraction of one core, sampled on one macOS ARM64 machine using process counters after installation:
-
-| Scenario | CPU | Sampled RSS | Telemetry disk bytes written |
-| --- | ---: | ---: | ---: |
-| Idle for 8 seconds | 0.002% | 13.61 MiB | 0 |
-| 2 native requests/s, 100,396 bytes and 79 native spans/request | 3.831% | peak 24.89 MiB | 0 |
-
-All 16 replayed requests returned HTTP 200 and produced 16 Trace plus 16 derived Metrics uploads. This is synthetic fixture replay without model calls. Request payload accounting is bounded separately from total process RSS; runtime objects, TLS and decoding add overhead. These measurements are a development baseline, not fixed memory or zero-impact guarantees. The adapter defaults to 16 MiB of accounted buffer memory, 8 MiB per native trace, at most 10,000 retained identities, three upload attempts and a 30-second batch lifetime. Its worker blocks while idle. Capacity pressure and failed retries may drop telemetry instead of growing disk or memory indefinitely.
-
-These tests do not establish desktop-icon activation, native Windows ACLs, Linux/Windows service-manager execution, complete GUI acceptance or backend ingestion. Product-runtime evidence and local processor tests must be reported separately from installer tests and cross-compilation. No model quota is required for this validation.
+| GTrace upload settings | `~/.obs-agent-connector/copilot/gtrace.json` |
+| Ownership and fallback target record | `~/.obs-agent-connector/copilot/registration.json` |
+| Private process activation | `~/.obs-agent-connector/copilot/activation.json` |
+| Native runtime shim, when configured | `~/.obs-agent-connector/copilot/copilot-runtime[.exe]` |
+| Shared listener and consumers | `~/.obs-agent-connector/receiver/config.json`, or selected config |
+| Native CLI content preference | `~/.copilot/settings.json`, or `COPILOT_HOME` |
+| Harness-specific entry | Selected VS Code user settings, `chat.agentHost.copilot.runtimePath` |
 
 References:
 
-- [GitHub Copilot OpenTelemetry reference](https://docs.github.com/en/copilot/reference/enterprise-administrators/opentelemetry-reference)
-- [GitHub Copilot CLI configuration directory](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
+- [Copilot OpenTelemetry reference](https://docs.github.com/en/copilot/reference/enterprise-administrators/opentelemetry-reference)
+- [Copilot CLI configuration](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference)
 - [VS Code Agent monitoring](https://code.visualstudio.com/docs/agents/guides/monitoring-agents)

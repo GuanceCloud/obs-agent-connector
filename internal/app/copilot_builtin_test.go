@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/agent"
+	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
 func TestCopilotBuiltinDispatchAndUpdatePreserveConfiguration(t *testing.T) {
@@ -52,7 +53,7 @@ func TestCopilotBuiltinDispatchAndUpdatePreserveConfiguration(t *testing.T) {
 		t.Fatal("installation removed an unrelated user Hook")
 	}
 	installedSettings := readCopilotAppTestFile(t, settings)
-	if !bytes.Contains(installedSettings, []byte("Preserve editor preferences")) || !bytes.Contains(installedSettings, []byte(`"github.copilot.chat.otel.enabled": true`)) || !bytes.Contains(installedSettings, []byte(`"chat.agentHost.otel.captureContent": false`)) {
+	if !bytes.Contains(installedSettings, []byte("Preserve editor preferences")) || !bytes.Contains(installedSettings, []byte(`"github.copilot.chat.otel.enabled": true`)) || !bytes.Contains(installedSettings, []byte(`"chat.agentHost.copilot.runtimePath"`)) || bytes.Contains(installedSettings, []byte(`"chat.agentHost.otel.captureContent"`)) {
 		t.Fatalf("installation changed JSONC/Local settings or missed new Harness settings: %s", installedSettings)
 	}
 	if marker, ok := agent.InstalledMarker(agent.Get("copilot")); !ok || marker != filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json") {
@@ -94,7 +95,7 @@ func TestCopilotConfigToggleAndRemoveRespectManagedOwnership(t *testing.T) {
 	configFile := filepath.Join(home, ".obs-agent-connector", "copilot", "gtrace.json")
 	config := readJSONFile(t, configFile)
 	values := readJSONFile(t, settings)
-	if config["enabled"] != false || config["captureContent"] != "none" || values["chat.agentHost.otel.enabled"] != false || values["chat.agentHost.otel.captureContent"] != false {
+	if config["enabled"] != false || config["captureContent"] != "none" || values["chat.agentHost.otel.enabled"] != false || values["chat.agentHost.otel.captureContent"] != nil {
 		t.Fatalf("toggle/config edit did not synchronize managed native settings: config=%#v settings=%#v", config, values)
 	}
 	// A later user edit relinquishes ownership of this setting. Neither config
@@ -111,7 +112,7 @@ func TestCopilotConfigToggleAndRemoveRespectManagedOwnership(t *testing.T) {
 		}
 	})
 	values = readJSONFile(t, settings)
-	if values["chat.agentHost.otel.enabled"] != true || values["chat.agentHost.otel.captureContent"] != true || values["chat.agentHost.otel.outfile"] != customOutput || values["editor.fontSize"] != float64(19) {
+	if values["chat.agentHost.otel.enabled"] != false || values["chat.agentHost.otel.captureContent"] != nil || values["chat.agentHost.otel.outfile"] != customOutput || values["editor.fontSize"] != float64(19) {
 		t.Fatalf("managed synchronization overwrote a subsequent user edit: %#v", values)
 	}
 	if strings.Contains(output, "synthetic-app-secret") {
@@ -194,6 +195,7 @@ func copilotAppTestEnvironment(t *testing.T) (home, settings, executable string)
 	writeCopilotAppTestFile(t, executable, []byte("synthetic connector executable; never executed\n"))
 	previous := currentExecutable
 	previousStart := startCopilotReceiver
+	previousInstall := installCopilotAdapter
 	startCopilotReceiver = func(configFile, binary string) error {
 		if configFile != filepath.Join(home, ".obs-agent-connector", "receiver", "config.json") || binary != executable {
 			t.Fatalf("receiver startup escaped the isolated installation: %s %s", configFile, binary)
@@ -201,7 +203,11 @@ func copilotAppTestEnvironment(t *testing.T) (home, settings, executable string)
 		return nil
 	}
 	currentExecutable = func() (string, error) { return executable, nil }
-	t.Cleanup(func() { currentExecutable = previous; startCopilotReceiver = previousStart })
+	t.Cleanup(func() {
+		currentExecutable = previous
+		startCopilotReceiver = previousStart
+		installCopilotAdapter = previousInstall
+	})
 	base := filepath.Join(home, ".config")
 	switch runtime.GOOS {
 	case "darwin":
@@ -210,6 +216,19 @@ func copilotAppTestEnvironment(t *testing.T) (home, settings, executable string)
 		base = filepath.Join(home, "AppData", "Roaming")
 	}
 	settings = filepath.Join(base, "Code", "User", "settings.json")
+	cliTarget := filepath.Join(home, "selected-cli")
+	harnessTarget := filepath.Join(home, "selected-harness")
+	for _, target := range []string{cliTarget, harnessTarget} {
+		writeCopilotAppTestFile(t, target, []byte("synthetic native target; never executed\n"))
+		if err := os.Chmod(target, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installCopilotAdapter = func(options telemetryinstall.CopilotOptions) (telemetryinstall.CopilotResult, error) {
+		options.CLICommand, options.HarnessCommand = cliTarget, harnessTarget
+		options.VSCodeSettingsFiles = []string{settings}
+		return telemetryinstall.InstallCopilot(options)
+	}
 	return home, settings, executable
 }
 
@@ -261,5 +280,35 @@ func TestCopilotFullUninstallDoesNotRecreateSharedConfig(t *testing.T) {
 	}
 	if !bytes.Equal(readCopilotAppTestFile(t, settings), original) {
 		t.Fatal("full uninstall did not restore the owned Harness settings")
+	}
+}
+
+func TestUninstallCopilotCleanupFailureKeepsCLIForRetry(t *testing.T) {
+	home, settings, executable := copilotAppTestEnvironment(t)
+	isolateUninstall(t, home, executable)
+	writeCopilotAppTestFile(t, settings, []byte(`{"editor.fontSize":19}`))
+	captureStdout(t, func() {
+		if err := installBuiltinAdapter(agent.Get("copilot"), installInput{Endpoint: "https://collector.invalid", XToken: "synthetic-uninstall"}, false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	shim := filepath.Join(home, ".obs-agent-connector", "copilot", "copilot-runtime")
+	if runtime.GOOS == "windows" {
+		shim += ".exe"
+	}
+	if err := os.Remove(shim); err != nil {
+		t.Fatal(err)
+	}
+	writeCopilotAppTestFile(t, filepath.Join(shim, "locked-file"), []byte("fixture simulates an unavailable shim"))
+	var uninstallErr error
+	captureStdout(t, func() { uninstallErr = uninstallConnector([]string{"--yes"}) })
+	if uninstallErr == nil || !strings.Contains(uninstallErr.Error(), "remove built-in copilot") {
+		t.Fatal("cleanup failure did not preserve retry boundary")
+	}
+	if _, err := os.Stat(executable); err != nil {
+		t.Fatal("connector binary was deleted before Copilot cleanup completed")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")); err != nil {
+		t.Fatal("removal lost ownership receipt needed for retry")
 	}
 }

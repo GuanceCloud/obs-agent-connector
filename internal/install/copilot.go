@@ -22,6 +22,8 @@ type CopilotOptions struct {
 	VSCodeSettingsFiles []string
 	GOOS                string
 	CLIProfileFiles     []string
+	CLICommand          string
+	HarnessCommand      string
 	// StartReceiver is retained only for legacy development migration fixtures.
 	StartReceiver            func(configFile, executable string) error
 	SharedReceiverConfigFile string
@@ -39,6 +41,8 @@ type CopilotResult struct {
 	ReceiverStarted     bool
 	FileExporter        bool
 	CLIProfileFiles     []string
+	CLICommand          string
+	HarnessCommand      string
 	VSCodeSettingsFiles []string
 	Configured          bool
 }
@@ -69,6 +73,11 @@ type copilotRegistration struct {
 	CLISettings          *copilotManagedSettings  `json:"cliSettings,omitempty"`
 	SharedReceiverConfig string                   `json:"sharedReceiverConfig,omitempty"`
 	EnvironmentFiles     []string                 `json:"environmentFiles,omitempty"`
+	ActivationVersion    int                      `json:"activationVersion,omitempty"`
+	ActivationFile       string                   `json:"activationFile,omitempty"`
+	RuntimeShimFile      string                   `json:"runtimeShimFile,omitempty"`
+	CLICommand           string                   `json:"cliCommand,omitempty"`
+	HarnessCommand       string                   `json:"harnessCommand,omitempty"`
 }
 
 func copilotRegistrationPath(home string) string {

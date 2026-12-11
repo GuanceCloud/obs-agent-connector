@@ -131,7 +131,7 @@ func uninstallConnector(args []string) error {
 			PurgeState:   true,
 			PurgeManaged: !*keepConfig,
 		}); err != nil {
-			if adapter == "claude" || adapter == desktop.Name {
+			if adapter == "claude" || adapter == desktop.Name || adapter == "copilot" {
 				return fmt.Errorf("remove built-in %s: %w", adapter, err)
 			}
 			printSingleDetail("Warning", fmt.Sprintf("failed to remove built-in %s; continuing uninstall: %v", adapter, err))

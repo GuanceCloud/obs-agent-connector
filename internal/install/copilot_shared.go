@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/activation"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 	shared "github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 )
@@ -36,17 +37,22 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	if goos == "" {
 		goos = runtime.GOOS
 	}
+	options.Home, options.GOOS = home, goos
 	previous, err := readCopilotRegistration(home)
 	if err != nil {
 		return CopilotResult{}, err
 	}
+	if err = validateCopilotActivationReceipt(home, previous); err != nil {
+		return CopilotResult{}, err
+	}
+
 	configFile := firstInstallPath(options.ConfigFile, firstInstallPath(previous.ConfigFile, agentfiles.ConfigPath(home, "copilot")))
 	current, exists, err := readJSONObjectIfExists(configFile)
 	if err != nil {
 		return CopilotResult{}, fmt.Errorf("parse Copilot GTrace config: %w", err)
 	}
-	if options.NoConfig && previous.Version != 2 {
-		return CopilotResult{}, errors.New("this development Copilot installation uses a retired collector; run install copilot once to migrate it to shared OTLP ingress while preserving upload settings")
+	if options.NoConfig && (previous.Version != 2 || previous.ActivationVersion != copilotScopedActivationVersion || previous.ActivationFile == "") {
+		return CopilotResult{}, errors.New("this Copilot installation uses retired global or collector activation; run install copilot once to migrate to scoped activation while preserving upload settings")
 	}
 	next := current
 	if !options.NoConfig {
@@ -108,13 +114,29 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		if _, _, err := prepareCopilotSharedTLS(receiverPath, &rcfg, false, firstJSONObjectString(objectValue(next["sharedReceiver"]), "caFile")); err != nil {
 			return CopilotResult{}, err
 		}
+		transaction, err := snapshotCopilotFiles([]string{previous.ActivationFile, previous.RuntimeShimFile, copilotRegistrationPath(home)})
+		if err != nil {
+			return CopilotResult{}, err
+		}
 		if _, err = InstallRuntime(home, options.SourceExecutable, options.DestinationExecutable); err != nil {
 			return CopilotResult{}, err
 		}
-		if err = shared.SetConsumer(receiverPath, "copilot", configFile, enabled); err != nil {
+		host, port, err := net.SplitHostPort(rcfg.Listen)
+		if err != nil {
 			return CopilotResult{}, err
 		}
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			host = "127.0.0.1"
+		}
+		env := scopedCopilotEnvironment(copilotSharedEnvironment(rcfg, "https://"+net.JoinHostPort(host, port)+"/agents/copilot", firstJSONObjectString(objectValue(next["sharedReceiver"]), "caFile"), enabled), strings.ToLower(firstJSONObjectString(next, "captureContent", "capture_content")) != "none")
+		if err = refreshCopilotScopedActivation(options, home, goos, previous, env); err != nil {
+			return CopilotResult{}, errors.Join(err, transaction.restore())
+		}
+		if err = shared.SetConsumer(receiverPath, "copilot", configFile, enabled); err != nil {
+			return CopilotResult{}, errors.Join(err, transaction.restore())
+		}
 		if err = start(receiverPath, executable); err != nil {
+			err = errors.Join(err, transaction.restore())
 			if restoreErr := rollbackCopilotSharedConfig(receiverPath, configFile, enabled, originalReceiver, rcfg, true); restoreErr != nil {
 				return CopilotResult{}, fmt.Errorf("%w; restore Copilot receiver demand: %v", err, restoreErr)
 			}
@@ -147,10 +169,22 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	legacy["enabled"] = false
 	next["receiver"] = legacy
 	managed := agentfiles.Directory(home, "copilot")
-	envFiles := []string{filepath.Join(managed, "otel-env.sh"), filepath.Join(managed, "otel-env.ps1")}
-	profiles, err := prepareCopilotSharedProfiles(home, goos, envFiles, options.CLIProfileFiles, previous.Profiles)
+	activationFile := copilotActivationPath(home)
+	settings := copilotScopedSettingsFiles(options, home, goos, previous)
+	cliTarget, harnessTarget, err := prepareCopilotTargets(options, previous, settings)
 	if err != nil {
 		return CopilotResult{}, err
+	}
+	shimFile := ""
+	if harnessTarget != nil {
+		shimFile = copilotRuntimeShimPath(home, goos)
+	}
+	var profiles []copilotManagedProfile
+	if cliTarget != nil {
+		profiles, err = prepareCopilotScopedProfiles(home, goos, executable, activationFile, cliTarget.Path, options.CLIProfileFiles, previous.Profiles)
+		if err != nil {
+			return CopilotResult{}, err
+		}
 	}
 	copilotHome := firstInstallPath(options.CopilotHome, strings.TrimSpace(os.Getenv("COPILOT_HOME")))
 	if copilotHome == "" {
@@ -169,38 +203,67 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	if err != nil {
 		return CopilotResult{}, err
 	}
-	reg := copilotRegistration{Version: 2, ConfigFile: configFile, Executable: executable, SharedReceiverConfig: receiverPath, CLISettings: &cliEntry, Profiles: profiles, EnvironmentFiles: envFiles}
-	settings := options.VSCodeSettingsFiles
-	if settings == nil {
-		for _, entry := range previous.Settings {
-			settings = append(settings, entry.Path)
-		}
-		if settings == nil {
-			settings = CopilotVSCodeSettingsFiles(home, goos)
+	reg := copilotRegistration{Version: 2, ConfigFile: configFile, Executable: executable, SharedReceiverConfig: receiverPath, CLISettings: &cliEntry, Profiles: profiles, ActivationVersion: copilotScopedActivationVersion, ActivationFile: activationFile, RuntimeShimFile: shimFile}
+	if cliTarget != nil {
+		reg.CLICommand = cliTarget.Path
+	}
+	if harnessTarget != nil {
+		reg.HarnessCommand = harnessTarget.Path
+	}
+
+	productWrites := map[string][]byte{cliSettings: cliBody}
+	var productDeletes []string
+	selected := map[string]bool{}
+	for _, path := range settings {
+		selected[filepath.Clean(path)] = true
+	}
+	allSettings := append([]string(nil), settings...)
+	for _, old := range previous.Settings {
+		if !selected[filepath.Clean(old.Path)] {
+			allSettings = append(allSettings, old.Path)
 		}
 	}
-	productWrites := map[string][]byte{cliSettings: cliBody}
-	for _, path := range settings {
+	for _, path := range allSettings {
 		body, readErr := os.ReadFile(path)
 		if readErr != nil && !os.IsNotExist(readErr) {
 			return CopilotResult{}, readErr
 		}
-		entry, nextBody, prepareErr := prepareCopilotSettings(path, body, readErr == nil, previous, copilotSharedSettingsValues(endpoint, enabled, capture))
+		shim := ""
+		if selected[filepath.Clean(path)] {
+			shim = shimFile
+		}
+		entry, nextBody, prepareErr := prepareCopilotScopedSettings(path, body, readErr == nil, previous, shim)
 		if prepareErr != nil {
 			return CopilotResult{}, prepareErr
 		}
-		reg.Settings = append(reg.Settings, entry)
-		productWrites[path] = nextBody
+		if len(entry.Keys) > 0 {
+			reg.Settings = append(reg.Settings, entry)
+		}
+		if len(entry.Keys) == 0 && !entry.OriginalExists && len(bytes.TrimSpace(nextBody)) == 0 {
+			productDeletes = append(productDeletes, path)
+		} else {
+			productWrites[path] = nextBody
+		}
 	}
-	env := copilotSharedEnvironment(rcfg, endpoint, caPath, enabled)
-	if err = checkCopilotSharedEnvironment(env, previous); err != nil {
+	if harnessTarget != nil && len(reg.Settings) == 0 {
+		harnessTarget = nil
+		shimFile = ""
+		reg.RuntimeShimFile = ""
+		reg.HarnessCommand = ""
+		if cliTarget == nil {
+			return CopilotResult{}, errors.New("the Copilot Harness runtime setting was changed by the customer; automatic activation was not overwritten")
+		}
+	}
+	env := scopedCopilotEnvironment(copilotSharedEnvironment(rcfg, endpoint, caPath, enabled), capture)
+	activationConfig := activation.Config{Version: activation.SchemaVersion, CLI: cliTarget, Harness: harnessTarget, Environment: env}
+	activationBody, err := json.MarshalIndent(activationConfig, "", "  ")
+	if err != nil {
 		return CopilotResult{}, err
 	}
-	writes[envFiles[0]] = renderCopilotSharedEnvironment(env, false)
-	writes[envFiles[1]] = renderCopilotSharedEnvironment(env, true)
+	writes[activationFile] = append(activationBody, '\n')
 	// Capture only explicit managed/product files. User transcript and source
 	// telemetry files are never read, removed, or placed into the transaction.
-	paths := []string{configFile, copilotRegistrationPath(home)}
+	paths := append([]string{configFile, copilotRegistrationPath(home), shimFile}, productDeletes...)
 	for path := range writes {
 		paths = append(paths, path)
 	}
@@ -220,6 +283,8 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	for _, old := range previous.Settings {
 		paths = append(paths, old.Path)
 	}
+	paths = append(paths, previous.EnvironmentFiles...)
+	paths = append(paths, previous.ActivationFile, previous.RuntimeShimFile)
 	for _, name := range []string{"activate.sh", "activate.ps1", "start-receiver.sh", "start-receiver.ps1"} {
 		paths = append(paths, filepath.Join(managed, name))
 	}
@@ -261,6 +326,29 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	if _, err = InstallRuntime(home, options.SourceExecutable, options.DestinationExecutable); err != nil {
 		return rollback(err)
 	}
+	if shimFile != "" {
+		if err = copyExecutable(executable, shimFile); err != nil {
+			return rollback(err)
+		}
+	}
+	if cliTarget == nil {
+		if err = removeCopilotProfiles(previous.Profiles); err != nil {
+			return rollback(err)
+		}
+	}
+	for _, path := range previous.EnvironmentFiles {
+		if !copilotManagedEnvironmentPath(home, path) {
+			return rollback(errors.New("Copilot environment receipt contains an unmanaged path"))
+		}
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return rollback(err)
+		}
+	}
+	if previous.RuntimeShimFile != "" && shimFile == "" {
+		if err = os.Remove(previous.RuntimeShimFile); err != nil && !os.IsNotExist(err) {
+			return rollback(err)
+		}
+	}
 	for path, body := range writes {
 		if err = writeCopilotBytes(path, body, 0600); err != nil {
 			return rollback(err)
@@ -297,6 +385,11 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 	}
 	if err = writeJSONAtomic(copilotRegistrationPath(home), reg); err != nil {
 		return rollback(err)
+	}
+	for _, path := range productDeletes {
+		if err = os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return rollback(err)
+		}
 	}
 	for path, body := range productWrites {
 		if err = writeCopilotSettingsBytes(path, body); err != nil {
@@ -337,10 +430,19 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 }
 
 func copilotSharedResult(reg copilotRegistration, configFile string, started bool) CopilotResult {
-	r := CopilotResult{Executable: reg.Executable, ConfigFile: configFile, CLISettingsFile: "", ReceiverStarted: started, Configured: true}
+	r := CopilotResult{Executable: reg.Executable, ConfigFile: configFile, CLIActivationFile: reg.ActivationFile, CLISettingsFile: "", ReceiverStarted: started, Configured: true}
 	if reg.CLISettings != nil {
 		r.CLISettingsFile = reg.CLISettings.Path
 	}
+	if cfg, err := activation.Load(reg.ActivationFile); err == nil {
+		if cfg.CLI != nil {
+			r.CLICommand = cfg.CLI.Path
+		}
+		if cfg.Harness != nil && reg.RuntimeShimFile != "" && len(reg.Settings) > 0 {
+			r.HarnessCommand = cfg.Harness.Path
+		}
+	}
+
 	for _, p := range reg.Profiles {
 		r.CLIProfileFiles = append(r.CLIProfileFiles, p.Path)
 	}
@@ -618,6 +720,9 @@ func (t copilotFileTransaction) restore() error {
 // ReconcileCopilotShared changes only still-owned native settings and the
 // consumer's demand; it never starts a Copilot-specific receiver process.
 func reconcileCopilotShared(home string, registration copilotRegistration, reconcile ...func(string, string) error) error {
+	if registration.ActivationVersion != copilotScopedActivationVersion || registration.ActivationFile == "" {
+		return errors.New("Copilot uses retired global activation; run install copilot once to migrate to scoped activation")
+	}
 	config, _, err := readJSONObjectIfExists(registration.ConfigFile)
 	if err != nil {
 		return err
@@ -656,10 +761,7 @@ func reconcileCopilotShared(home string, registration copilotRegistration, recon
 		return errors.New("Copilot shared ingress requires a local endpoint and client CA; reinstall copilot")
 	}
 	endpoint := "https://" + net.JoinHostPort(host, port) + "/agents/copilot"
-	environment := copilotSharedEnvironment(rcfg, endpoint, ca, enabled)
-	if err := checkCopilotSharedEnvironment(environment, registration, "NODE_EXTRA_CA_CERTS"); err != nil {
-		return err
-	}
+	environment := scopedCopilotEnvironment(copilotSharedEnvironment(rcfg, endpoint, ca, enabled), strings.ToLower(firstJSONObjectString(config, "captureContent", "capture_content")) != "none")
 	if firstJSONObjectString(metadata, "endpoint") != endpoint || firstJSONObjectString(metadata, "caFile") != ca {
 		metadata["endpoint"], metadata["caFile"] = endpoint, ca
 		config["sharedReceiver"] = metadata
@@ -668,7 +770,10 @@ func reconcileCopilotShared(home string, registration copilotRegistration, recon
 		}
 	}
 	capture := strings.ToLower(firstJSONObjectString(config, "captureContent", "capture_content")) != "none"
-	values := copilotSharedSettingsValues(endpoint, enabled, capture)
+	values := map[string]json.RawMessage{}
+	if registration.RuntimeShimFile != "" {
+		values[copilotHarnessRuntimeKey], _ = json.Marshal(registration.RuntimeShimFile)
+	}
 	for i, entry := range registration.Settings {
 		body, err := os.ReadFile(entry.Path)
 		if os.IsNotExist(err) {
@@ -729,15 +834,13 @@ func reconcileCopilotShared(home string, registration copilotRegistration, recon
 			return err
 		}
 	}
-	for _, path := range registration.EnvironmentFiles {
-		if !copilotManagedEnvironmentPath(home, path) {
-			return errors.New("Copilot environment receipt contains a path outside its managed directory")
-		}
-		if _, err := os.Stat(path); err == nil {
-			if err = writeCopilotBytes(path, renderCopilotSharedEnvironment(environment, strings.HasSuffix(path, ".ps1")), 0600); err != nil {
-				return err
-			}
-		}
+	activationConfig, err := activation.Load(registration.ActivationFile)
+	if err != nil {
+		return err
+	}
+	activationConfig.Environment = environment
+	if err = writeCopilotScopedActivation(registration.ActivationFile, activationConfig); err != nil {
+		return err
 	}
 	if err = writeJSONAtomic(copilotRegistrationPath(home), registration); err != nil {
 		return err
@@ -825,6 +928,9 @@ func removeCopilotShared(home string, registration copilotRegistration, options 
 			cleanupErr,
 		)
 	}
+	if err := removeCopilotSharedActivation(home, registration); err != nil {
+		return RemoveResult{Adapter: "copilot", ConfigFile: registration.ConfigFile}, err
+	}
 	result, err := removeCopilotLegacy(home, options)
 	if err != nil {
 		return result, err
@@ -858,6 +964,9 @@ func removeCopilotSharedActivation(home string, registration copilotRegistration
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			failures = append(failures, fmt.Errorf("remove Copilot private exporter environment: %w", err))
 		}
+	}
+	if err := removeCopilotScopedFiles(home, registration); err != nil {
+		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
 }

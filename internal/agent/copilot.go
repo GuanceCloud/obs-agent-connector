@@ -155,13 +155,15 @@ func installedCopilot(p Definition) (string, bool) {
 		ConfigFile           string   `json:"configFile"`
 		SharedReceiverConfig string   `json:"sharedReceiverConfig"`
 		EnvironmentFiles     []string `json:"environmentFiles"`
+		ActivationVersion    int      `json:"activationVersion"`
+		ActivationFile       string   `json:"activationFile"`
 	}
 	body, err := os.ReadFile(filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json"))
 	if err != nil || json.Unmarshal(body, &registration) != nil || (registration.Version != 1 && registration.Version != 2) || registration.Executable == "" {
 		return "", false
 	}
 	if registration.Version == 2 {
-		if registration.ConfigFile == "" || registration.SharedReceiverConfig == "" || len(registration.EnvironmentFiles) == 0 || !PathExists(registration.Executable) || !PathExists(registration.ConfigFile) || !PathExists(registration.SharedReceiverConfig) {
+		if registration.ConfigFile == "" || registration.SharedReceiverConfig == "" || (len(registration.EnvironmentFiles) == 0 && (registration.ActivationVersion != 1 || registration.ActivationFile == "")) || !PathExists(registration.Executable) || !PathExists(registration.ConfigFile) || !PathExists(registration.SharedReceiverConfig) {
 			return "", false
 		}
 		// Generated activation files may already have been removed after a

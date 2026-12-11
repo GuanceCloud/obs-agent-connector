@@ -14,6 +14,7 @@ import (
 )
 
 var installCodexAdapter = telemetryinstall.InstallCodex
+var installCopilotAdapter = telemetryinstall.InstallCopilot
 var startCopilotReceiver = func(configFile, executable string) error {
 	return (sharedreceiver.Service{ConfigPath: configFile, Executable: executable}).Reconcile()
 }
@@ -36,7 +37,7 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 			printSingleDetail("Note", "Start a new Antigravity session or restart the client to load the hooks.")
 		}
 	case "copilot":
-		result, installErr := telemetryinstall.InstallCopilot(telemetryinstall.CopilotOptions{
+		result, installErr := installCopilotAdapter(telemetryinstall.CopilotOptions{
 			StartSharedReceiver: startCopilotReceiver,
 			CodexOptions: telemetryinstall.CodexOptions{
 				SourceExecutable: executable, DestinationExecutable: executable,
@@ -48,7 +49,8 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 		})
 		err = installErr
 		if err == nil {
-			printSingleDetail("Environment", "Standard OTEL variables and Node CA trust also apply to other programs and tools launched from the configured shell.")
+			printSingleDetail("Activation", "A managed launch function injects telemetry settings only into the selected Copilot process. The parent shell environment is preserved.")
+			printSingleDetail("Boundary", "Tools, MCP servers, and child Agents may inherit the Copilot process environment.")
 			printSingleDetail("Scope", "GitHub Copilot CLI and the VS Code Copilot Harness; legacy Local is not supported.")
 			if result.ReceiverStarted {
 				printSingleDetail("Receiver", "Using the shared user service; pending telemetry stays in bounded memory only.")
@@ -59,13 +61,15 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 			}
 			if len(result.CLIProfileFiles) > 0 {
 				printSingleDetail("CLI", "After installation or update, open a new terminal window or tab, then run copilot.")
-				printSingleDetail("CLI note", "Exiting and restarting Copilot in the same terminal does not load the new shell configuration.")
+				printSingleDetail("CLI note", "Close old terminals after migration or removal; existing functions and exported variables remain loaded until the shell exits.")
 			} else {
-				printSingleDetail("CLI", "No supported shell profile was configured; explicit CLI environment setup is required for this shell.")
+				printSingleDetail("CLI", "No supported CLI launch function was configured for this installation.")
 			}
-			printSingleDetail("Note", "Fully quit VS Code, then launch it from the new terminal so the Harness inherits native OTLP authentication and CA settings.")
+			if result.HarnessCommand != "" && len(result.VSCodeSettingsFiles) > 0 {
+				printSingleDetail("Note", "Fully quit VS Code, then restart it to load the Copilot-only native runtime launcher. No editor-wide OTel environment is configured.")
+			}
 			if len(result.VSCodeSettingsFiles) == 0 {
-				printSingleDetail("VS Code", "No standard VS Code user settings were found; initialize VS Code and rerun installation to configure its Copilot Harness.")
+				printSingleDetail("VS Code", "No matching native runtime and user settings were configured; rerun installation after initializing a supported VS Code installation.")
 			}
 		}
 	case "qwenwork-cn":

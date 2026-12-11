@@ -20,12 +20,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/activation"
 	shared "github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 )
 
 func sharedCopilotTestOptions(t *testing.T) CopilotOptions {
 	t.Helper()
 	o := copilotTestOptions(t)
+	o.CLICommand = filepath.Join(o.Home, "vendor-cli")
+	o.HarnessCommand = filepath.Join(o.Home, "vendor-runtime")
+	for _, path := range []string{o.CLICommand, o.HarnessCommand} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, key := range copilotStandardOTelKeys() {
 		t.Setenv(key, "")
 	}
@@ -50,7 +58,7 @@ func sharedCopilotTestOptions(t *testing.T) CopilotOptions {
 
 func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) {
 	o := sharedCopilotTestOptions(t)
-	profile := []byte("# customer profile\nalias copilot='customer-command'\n")
+	profile := []byte("# customer profile\nexport CUSTOMER=keep\n")
 	writeCopilotTestFile(t, o.CLIProfileFiles[0], profile)
 	if err := os.Chmod(o.CLIProfileFiles[0], 0644); err != nil {
 		t.Fatal(err)
@@ -78,22 +86,22 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reg.Version != 2 || reg.SharedReceiverConfig != o.SharedReceiverConfigFile || len(reg.EnvironmentFiles) != 2 {
+	if reg.Version != 2 || reg.SharedReceiverConfig != o.SharedReceiverConfigFile || reg.ActivationVersion != 1 || reg.ActivationFile == "" || len(reg.EnvironmentFiles) != 0 {
 		t.Fatal("shared registration incomplete")
 	}
 	gotProfile := readCopilotTestFile(t, o.CLIProfileFiles[0])
-	if !bytes.HasPrefix(gotProfile, profile) || bytes.Contains(gotProfile, []byte(cfg.AuthToken)) || bytes.Contains(gotProfile, []byte("copilot()")) {
+	if !bytes.HasPrefix(gotProfile, profile) || bytes.Contains(gotProfile, []byte(cfg.AuthToken)) || !bytes.Contains(gotProfile, []byte("internal copilot-launch")) {
 		t.Fatal("Shell command or private ingress secret was changed")
 	}
-	for _, path := range reg.EnvironmentFiles {
-		body := readCopilotTestFile(t, path)
-		if !bytes.Contains(body, []byte("/agents/copilot")) || !bytes.Contains(body, []byte("OTEL_EXPORTER_OTLP_CERTIFICATE")) || !bytes.Contains(body, []byte("NODE_EXTRA_CA_CERTS")) || !bytes.Contains(body, []byte(cfg.AuthToken)) || bytes.Contains(body, []byte("fixture-token")) {
-			t.Fatal("private environment omitted native OTLP settings or leaked upload credentials")
-		}
-		info, _ := os.Stat(path)
-		if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
-			t.Fatal("ingress token environment file is not private")
-		}
+	ac, err := activation.Load(reg.ActivationFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ac.CLI == nil || ac.Harness == nil || ac.CLI.Path != o.CLICommand || ac.Harness.Path != o.HarnessCommand || ac.Environment["NODE_EXTRA_CA_CERTS"] != "" || ac.Environment["OTEL_EXPORTER_OTLP_CERTIFICATE"] == "" || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
+		t.Fatal("private scoped activation omitted the selected native targets or native trust")
+	}
+	if info, err := os.Stat(reg.RuntimeShimFile); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("Harness runtime shim missing", err)
 	}
 	for _, path := range []string{filepath.Join(o.CopilotHome, "hooks", "obs-agent-connector.json"), filepath.Join(o.Home, ".copilot", "hooks", "obs-agent-connector.json"), filepath.Join(o.Home, ".obs-agent-connector", "copilot", "native")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -104,12 +112,16 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(values["github.copilot.chat.otel.enabled"]) != "false" || values["chat.agentHost.otel.headers"] != nil || string(values["chat.agentHost.otel.exporterType"]) != "\"otlp-http\"" {
+	if string(values["github.copilot.chat.otel.enabled"]) != "false" || values["chat.agentHost.otel.headers"] != nil || values["chat.agentHost.otel.exporterType"] != nil {
 		t.Fatal("legacy Local settings or an ineffective headers setting were changed")
 	}
-	if string(values["chat.agentHost.otel.otlpEndpoint"]) != `"https://127.0.0.1:14318/agents/copilot/v1/traces"` {
-		t.Fatal("Harness endpoint omitted its complete trace route")
+	if string(values[copilotHarnessRuntimeKey]) != string(mustCopilotJSON(t, reg.RuntimeShimFile)) {
+		t.Fatal("Harness settings did not select only its provider runtime shim")
 	}
+	if values["chat.agentHost.otel.enabled"] != nil {
+		t.Fatal("installation changed Host-wide OTel")
+	}
+
 	if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +145,7 @@ func TestCopilotSharedNoConfigPreservesAllProducerAndUploadSettings(t *testing.T
 	}
 	reg, _ := readCopilotRegistration(o.Home)
 	paths := []string{r.ConfigFile, o.VSCodeSettingsFiles[0], r.CLISettingsFile, o.CLIProfileFiles[0]}
-	paths = append(paths, reg.EnvironmentFiles...)
+	paths = append(paths, reg.ActivationFile, reg.RuntimeShimFile, copilotRegistrationPath(o.Home))
 	before := map[string][]byte{}
 	for _, path := range paths {
 		before[path] = readCopilotTestFile(t, path)
@@ -190,34 +202,38 @@ func TestCopilotSharedNoConfigFailureRestoresConsumerAndReceipt(t *testing.T) {
 	}
 }
 
-func TestCopilotSharedRejectsCustomerOTelEnvironmentBeforeWriting(t *testing.T) {
+func TestCopilotSharedPreservesCustomerOTelEnvironment(t *testing.T) {
 	o := sharedCopilotTestOptions(t)
-	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://customer-collector.invalid")
-	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "existing OTEL_EXPORTER_OTLP_ENDPOINT") {
-		t.Fatal("customer endpoint was silently redirected", err)
+	const customer = "https://customer-collector.invalid"
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", customer)
+	if _, err := InstallCopilot(o); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(o.SharedReceiverConfigFile); !os.IsNotExist(err) {
-		t.Fatal("conflicting environment changed shared configuration")
+	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != customer {
+		t.Fatal("installation changed its parent exporter")
 	}
-	if _, err := os.Stat(copilotRegistrationPath(o.Home)); !os.IsNotExist(err) {
-		t.Fatal("conflicting environment left an installed receipt")
+	reg, _ := readCopilotRegistration(o.Home)
+	ac, err := activation.Load(reg.ActivationFile)
+	if err != nil || ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] == customer {
+		t.Fatal("scoped activation did not select its private collector", err)
+	}
+	profile := readCopilotTestFile(t, o.CLIProfileFiles[0])
+	if bytes.Contains(profile, []byte("export OTEL_")) || bytes.Contains(profile, []byte("otel-env.sh")) {
+		t.Fatal("installation exported global telemetry")
 	}
 }
 
-func TestCopilotSharedPreservesCustomerNodeTrustByRejectingConflict(t *testing.T) {
+func TestCopilotSharedPreservesCustomerNodeTrust(t *testing.T) {
 	o := sharedCopilotTestOptions(t)
 	customerCA := filepath.Join(o.Home, "customer-node-ca.pem")
 	before := []byte("customer trust bundle; must not be overwritten\n")
 	writeCopilotTestFile(t, customerCA, before)
 	t.Setenv("NODE_EXTRA_CA_CERTS", customerCA)
-	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "existing NODE_EXTRA_CA_CERTS") {
-		t.Fatal("customer Node trust was silently replaced", err)
+	if _, err := InstallCopilot(o); err != nil {
+		t.Fatal(err)
 	}
 	if os.Getenv("NODE_EXTRA_CA_CERTS") != customerCA || !bytes.Equal(before, readCopilotTestFile(t, customerCA)) {
 		t.Fatal("installation changed the customer Node trust environment or bundle")
-	}
-	if _, err := os.Stat(copilotRegistrationPath(o.Home)); !os.IsNotExist(err) {
-		t.Fatal("conflicting Node trust left an installed receipt")
 	}
 }
 
@@ -358,26 +374,31 @@ func TestCopilotSharedExpiredTLSRefusesMismatchedCAKeyOrCustomPaths(t *testing.T
 	}
 }
 
-func TestCopilotSharedShellSourceKeepsOriginalCommandAndNativeSettings(t *testing.T) {
+func TestCopilotSharedProfileDoesNotExportEnvironment(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell source test")
 	}
 	o := sharedCopilotTestOptions(t)
-	writeCopilotTestFile(t, o.CLIProfileFiles[0], []byte("copilot() { printf '%s' 'customer-function'; }\n"))
 	if _, err := InstallCopilot(o); err != nil {
 		t.Fatal(err)
 	}
-	// This shell only sources the fixture profile and prints static values. It
-	// never executes Copilot, a model, or a service manager.
-	cmd := exec.Command("/bin/sh", "-c", ". \"$1\"; copilot; printf '\\n%s\\n%s\\n%s\\n' \"$COPILOT_OTEL_EXPORTER_TYPE\" \"$OTEL_EXPORTER_OTLP_ENDPOINT\" \"$OTEL_EXPORTER_OTLP_PROTOCOL\"", "copilot-env-test", o.CLIProfileFiles[0])
+	cmd := exec.Command("bash", "-c", `. "$1"; test -z "$COPILOT_OTEL_EXPORTER_TYPE" && test -z "$OTEL_EXPORTER_OTLP_ENDPOINT" && test -z "$NODE_EXTRA_CA_CERTS" && command -v copilot`, "copilot-scope-test", o.CLIProfileFiles[0])
 	cmd.Env = []string{"HOME=" + o.Home, "PATH=/usr/bin:/bin"}
 	body, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("source private env: %v", err)
+	if err != nil || string(body) != "copilot\n" {
+		t.Fatalf("profile exported telemetry instead of defining a scoped function: %q %v", body, err)
 	}
-	want := "customer-function\notlp-http\nhttps://127.0.0.1:14318/agents/copilot\nhttp/json\n"
-	if string(body) != want {
-		t.Fatal("profile did not preserve the original command and native exporter settings")
+}
+
+func TestCopilotSharedPreservesConflictingCustomerCommand(t *testing.T) {
+	o := sharedCopilotTestOptions(t)
+	original := []byte("copilot() { printf customer-command; }\n")
+	writeCopilotTestFile(t, o.CLIProfileFiles[0], original)
+	if _, err := InstallCopilot(o); err == nil {
+		t.Fatal("customer function was overwritten")
+	}
+	if !bytes.Equal(original, readCopilotTestFile(t, o.CLIProfileFiles[0])) {
+		t.Fatal("rejected installation changed the customer's function")
 	}
 }
 
@@ -431,7 +452,11 @@ func TestCopilotSharedSyncRefreshesOwnedIngressWithoutChangingUploads(t *testing
 	beforeUpload, _ := json.Marshal(before["headers"])
 	reg, _ := readCopilotRegistration(o.Home)
 	settings := readCopilotTestFile(t, o.VSCodeSettingsFiles[0])
-	settings = bytes.Replace(settings, []byte(`"chat.agentHost.otel.captureContent": true`), []byte(`"chat.agentHost.otel.captureContent": false`), 1)
+	v := json.RawMessage(`false`)
+	settings, err = patchCopilotJSONC(settings, map[string]*json.RawMessage{"chat.agentHost.otel.captureContent": &v})
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeCopilotTestFile(t, o.VSCodeSettingsFiles[0], settings)
 	cfg, err := shared.LoadConfig(o.SharedReceiverConfigFile)
 	if err != nil {
@@ -454,14 +479,12 @@ func TestCopilotSharedSyncRefreshesOwnedIngressWithoutChangingUploads(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(values["chat.agentHost.otel.otlpEndpoint"], []byte(":24320/agents/copilot")) || string(values["chat.agentHost.otel.captureContent"]) != "false" {
-		t.Fatal("ingress refresh lost a user setting override or retained the old endpoint")
+	if string(values[copilotHarnessRuntimeKey]) != string(mustCopilotJSON(t, reg.RuntimeShimFile)) || string(values["chat.agentHost.otel.captureContent"]) != "false" {
+		t.Fatal("ingress refresh changed provider selection or a customer Host setting")
 	}
-	for _, path := range reg.EnvironmentFiles {
-		body := readCopilotTestFile(t, path)
-		if !bytes.Contains(body, []byte(cfg.AuthToken)) || !bytes.Contains(body, []byte(":24320/agents/copilot")) {
-			t.Fatal("private exporter environment retained stale ingress settings")
-		}
+	ac, err := activation.Load(reg.ActivationFile)
+	if err != nil || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"], ":24320/agents/copilot") || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
+		t.Fatal("scoped activation retained stale ingress", err)
 	}
 }
 
@@ -499,16 +522,15 @@ func TestCopilotSharedEnableUsesCommonIngressChangedWhileDisabled(t *testing.T) 
 		t.Fatal("enable retained the endpoint from before the common receiver change")
 	}
 	registration, _ := readCopilotRegistration(o.Home)
-	for _, path := range registration.EnvironmentFiles {
-		body := readCopilotTestFile(t, path)
-		if !bytes.Contains(body, []byte(":24321/agents/copilot")) || !bytes.Contains(body, []byte("new-ingress-token-after-disabled-port-change")) || !bytes.Contains(body, []byte("true")) {
-			t.Fatal("enable retained a stale private exporter environment")
-		}
+	ac, err := activation.Load(registration.ActivationFile)
+	if err != nil || ac.Environment["COPILOT_OTEL_ENABLED"] != "true" || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"], ":24321/agents/copilot") || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], "new-ingress-token-after-disabled-port-change") {
+		t.Fatal("enable retained stale scoped activation", err)
 	}
 	_, settings, _, _, err := copilotJSONC(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]))
-	if err != nil || !bytes.Contains(settings["chat.agentHost.otel.otlpEndpoint"], []byte(":24321/agents/copilot")) || string(settings["chat.agentHost.otel.enabled"]) != "true" {
-		t.Fatal("enable retained a stale Harness endpoint", err)
+	if err != nil || string(settings[copilotHarnessRuntimeKey]) != string(mustCopilotJSON(t, registration.RuntimeShimFile)) || settings["chat.agentHost.otel.enabled"] != nil {
+		t.Fatal("enable changed Host-wide settings", err)
 	}
+
 }
 
 func TestCopilotSharedRejectsExistingHTTPClientsWithoutChangingFiles(t *testing.T) {
@@ -607,7 +629,7 @@ func TestCopilotSharedRemoveServiceFailureClearsActivationAndRetainsRetryState(t
 			if !bytes.Equal(profile, readCopilotTestFile(t, o.CLIProfileFiles[0])) {
 				t.Fatal("failed service cleanup left an owned activation block")
 			}
-			for _, path := range registration.EnvironmentFiles {
+			for _, path := range []string{registration.ActivationFile, registration.RuntimeShimFile} {
 				if _, err := os.Stat(path); !os.IsNotExist(err) {
 					t.Fatal("failed removal left a private ingress credential environment")
 				}
@@ -663,5 +685,242 @@ func TestCopilotLegacyDevelopmentUpdateRequiresExplicitMigration(t *testing.T) {
 	}
 	if _, err = os.Stat(filepath.Join(o.CopilotHome, "hooks", "obs-agent-connector.json")); !os.IsNotExist(err) {
 		t.Fatal("migration left the old collector Hook")
+	}
+}
+
+func mustCopilotJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	body, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func TestCopilotGlobalSharedActivationMigratesWithoutChangingCustomerConfig(t *testing.T) {
+	o := sharedCopilotTestOptions(t)
+	originalProfile := []byte("# customer shell\nexport CUSTOMER=keep\n")
+	originalSettings := []byte("{\n // customer editor\n \"editor.fontSize\":14\n}\n")
+	writeCopilotTestFile(t, o.CLIProfileFiles[0], originalProfile)
+	writeCopilotTestFile(t, o.VSCodeSettingsFiles[0], originalSettings)
+	r, err := InstallCopilot(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := readCopilotRegistration(o.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAssets := []string{filepath.Join(o.Home, ".obs-agent-connector", "copilot", "otel-env.sh"), filepath.Join(o.Home, ".obs-agent-connector", "copilot", "otel-env.ps1")}
+	oldProfiles, err := prepareCopilotSharedProfiles(o.Home, runtime.GOOS, oldAssets, o.CLIProfileFiles, reg.Profiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range oldProfiles {
+		if err = writeCopilotBytes(profile.Path, profile.Installed, os.FileMode(profile.Mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseline, remove, err := restoreCopilotSettings(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]), reg.Settings[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := shared.LoadConfig(o.SharedReceiverConfigFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldEntry, oldBody, err := prepareCopilotSettings(o.VSCodeSettingsFiles[0], baseline, !remove, copilotRegistration{}, copilotSharedSettingsValues("https://127.0.0.1:14318/agents/copilot", true, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCopilotTestFile(t, o.VSCodeSettingsFiles[0], oldBody)
+	if err = removeCopilotScopedFiles(o.Home, reg); err != nil {
+		t.Fatal(err)
+	}
+	oldEnv := copilotSharedEnvironment(cfg, "https://127.0.0.1:14318/agents/copilot", filepath.Join(filepath.Dir(o.SharedReceiverConfigFile), "tls", "ca.pem"), true)
+	for i, path := range oldAssets {
+		if err = writeCopilotBytes(path, renderCopilotSharedEnvironment(oldEnv, i == 1), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg.ActivationVersion, reg.ActivationFile, reg.RuntimeShimFile = 0, "", ""
+	reg.Profiles, reg.Settings, reg.EnvironmentFiles = oldProfiles, []copilotManagedSettings{oldEntry}, oldAssets
+	if err = writeJSONAtomic(copilotRegistrationPath(o.Home), reg); err != nil {
+		t.Fatal(err)
+	}
+	beforeConfig := readCopilotTestFile(t, r.ConfigFile)
+	beforeProfile := readCopilotTestFile(t, o.CLIProfileFiles[0])
+	o.NoConfig = true
+	if _, err = InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "run install copilot once") {
+		t.Fatal("update silently retained global activation", err)
+	}
+	if !bytes.Equal(beforeProfile, readCopilotTestFile(t, o.CLIProfileFiles[0])) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
+		t.Fatal("refused migration changed customer configuration")
+	}
+	o.NoConfig = false
+	if _, err = InstallCopilot(o); err != nil {
+		t.Fatal(err)
+	}
+	next, err := readCopilotRegistration(o.Home)
+	if err != nil || next.ActivationVersion != 1 || next.ActivationFile == "" || len(next.EnvironmentFiles) != 0 {
+		t.Fatal("migration did not record scoped activation", err)
+	}
+	profile := readCopilotTestFile(t, o.CLIProfileFiles[0])
+	if !bytes.HasPrefix(profile, originalProfile) || bytes.Count(profile, []byte(copilotProfileBegin)) != 1 || bytes.Contains(profile, []byte("otel-env.sh")) || bytes.Contains(profile, []byte("export OTEL_")) {
+		t.Fatal("migration duplicated activation or retained a global export")
+	}
+	for _, path := range oldAssets {
+		if _, err = os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("migration retained a global environment file", err)
+		}
+	}
+	if !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
+		t.Fatal("activation migration changed existing upload configuration")
+	}
+	_, values, _, _, err := copilotJSONC(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]))
+	if err != nil || values["chat.agentHost.otel.enabled"] != nil || values[copilotHarnessRuntimeKey] == nil {
+		t.Fatal("migration retained Host-wide activation", err)
+	}
+	if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(originalProfile, readCopilotTestFile(t, o.CLIProfileFiles[0])) || !bytes.Equal(originalSettings, readCopilotTestFile(t, o.VSCodeSettingsFiles[0])) {
+		t.Fatal("remove lost the original shell or editor configuration")
+	}
+}
+
+func TestCopilotScopedProfilePowerShellDoesNotMutateParentEnvironment(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(home, "profile.ps1")
+	entries, err := prepareCopilotScopedProfiles(home, "windows", `C:\User's Files\connector.exe`, `C:\User's Files\activation.json`, `C:\User's Files\copilot.exe`, []string{profile}, nil)
+	if err != nil || len(entries) != 1 {
+		t.Fatal(err)
+	}
+	block := string(entries[0].Block)
+	if strings.Contains(block, "$env:") || strings.Contains(block, "otel-env.ps1") || !strings.Contains(block, "internal copilot-launch") || !strings.Contains(block, "User''s Files") || !strings.Contains(block, "@args") {
+		t.Fatal("PowerShell profile did not use the scoped child launcher")
+	}
+}
+
+func TestCopilotSharedLockedShimRetainsReceiptAndClearsFutureActivation(t *testing.T) {
+	o := sharedCopilotTestOptions(t)
+	original := []byte("# customer profile\n")
+	writeCopilotTestFile(t, o.CLIProfileFiles[0], original)
+	r, err := InstallCopilot(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := readCopilotRegistration(o.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeReceipt, beforeConfig := readCopilotTestFile(t, copilotRegistrationPath(o.Home)), readCopilotTestFile(t, r.ConfigFile)
+	// A nonempty directory produces the same cleanup-error branch as a locked
+	// executable on Windows, without touching a real runtime or service manager.
+	if err = os.Remove(reg.RuntimeShimFile); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(reg.RuntimeShimFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeCopilotTestFile(t, filepath.Join(reg.RuntimeShimFile, "blocked"), []byte("synthetic lock fixture"))
+	_, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }})
+	if err == nil || !strings.Contains(err.Error(), "close VS Code and retry") {
+		t.Fatal("shim cleanup failure was hidden", err)
+	}
+	if !bytes.Equal(beforeReceipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home))) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
+		t.Fatal("failed cleanup lost retry metadata")
+	}
+	if _, err = os.Stat(reg.ActivationFile); !os.IsNotExist(err) {
+		t.Fatal("failed cleanup retained private activation")
+	}
+	if !bytes.Equal(original, readCopilotTestFile(t, o.CLIProfileFiles[0])) {
+		t.Fatal("failed cleanup left a managed shell function")
+	}
+	if err = os.RemoveAll(reg.RuntimeShimFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+		t.Fatal("cleanup could not be retried", err)
+	}
+}
+
+func TestCopilotScopedProfilePreservesAliasLoadedBeforeIt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash and zsh profile test")
+	}
+	o := sharedCopilotTestOptions(t)
+	if _, err := InstallCopilot(o); err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []string{"bash", "zsh"} {
+		path, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		script := `alias copilot='printf customer-command'; . "$1"; eval copilot`
+		if shell == "bash" {
+			script = "shopt -s expand_aliases; " + script
+		}
+		cmd := exec.Command(path, "-c", script, "scoped-alias-test", o.CLIProfileFiles[0])
+		cmd.Env = []string{"HOME=" + o.Home, "PATH=/usr/bin:/bin"}
+		body, err := cmd.CombinedOutput()
+		if err != nil || string(body) != "customer-command" {
+			t.Fatalf("%s profile broke an existing loaded alias: %q %v", shell, body, err)
+		}
+	}
+}
+
+func TestCopilotScopedExplicitInstallRepairsMissingActivationFromReceipt(t *testing.T) {
+	o := sharedCopilotTestOptions(t)
+	if _, err := InstallCopilot(o); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := readCopilotRegistration(o.Home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg.CLICommand != o.CLICommand || reg.HarnessCommand != o.HarnessCommand {
+		t.Fatal("receipt omitted explicit native fallback paths")
+	}
+	profile := readCopilotTestFile(t, o.CLIProfileFiles[0])
+	if !bytes.Contains(profile, []byte("--fallback '"+o.CLICommand+"'")) {
+		t.Fatal("Shell launcher omitted its explicit fallback")
+	}
+	if err := os.Remove(reg.ActivationFile); err != nil {
+		t.Fatal(err)
+	}
+	o.NoConfig = true
+	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "install copilot explicitly") {
+		t.Fatalf("update did not require an explicit repair: %v", err)
+	}
+	o.NoConfig, o.CLICommand, o.HarnessCommand = false, "", ""
+	t.Setenv("COPILOT_BINARY", filepath.Join(o.Home, "unrelated-executable"))
+	if _, err := InstallCopilot(o); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := activation.Load(reg.ActivationFile)
+	if err != nil || cfg.CLI == nil || cfg.Harness == nil || cfg.CLI.Path != reg.CLICommand || cfg.Harness.Path != reg.HarnessCommand {
+		t.Fatalf("explicit repair failed to retain recorded native paths: %v", err)
+	}
+}
+
+func TestCopilotScopedExplicitAppSelectsMatchingDefaultEditorVariant(t *testing.T) {
+	home := t.TempDir()
+	app := filepath.Join(home, "Visual Studio Code - Insiders.app")
+	t.Setenv("COPILOT_VSCODE_APP", app)
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	native := filepath.Join(app, "Contents", "Resources", "app", "node_modules.asar.unpacked", "@microsoft", "copilot-sdk-darwin-"+arch, "prebuilds", "darwin-"+arch, "copilot-runtime")
+	writeCopilotTestFile(t, native, []byte("native fixture"))
+	for _, name := range []string{"Code", "Code - Insiders"} {
+		writeCopilotTestFile(t, filepath.Join(home, "Library", "Application Support", name, "User", "settings.json"), []byte("{}"))
+	}
+	o := CopilotOptions{CodexOptions: CodexOptions{Home: home}, GOOS: "darwin"}
+	paths := copilotScopedSettingsFiles(o, home, "darwin", copilotRegistration{})
+	if len(paths) != 1 || !strings.Contains(filepath.ToSlash(paths[0]), "/Code - Insiders/") {
+		t.Fatalf("explicit Insiders app was paired with another editor variant: %v", paths)
 	}
 }
