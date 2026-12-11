@@ -246,7 +246,15 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		turn.Reason = first(hint, stringValue(a["copilot.stop_reason"]), "cancelled")
 		turn.ErrorType = ""
 	}
-	turn.InputMessages, turn.InputPreview, turn.InputLength = content(a["gen_ai.input.messages"], options)
+	var input inputNormalization
+	turn.InputMessages, turn.InputPreview, turn.InputLength, input = invocationInput(a["gen_ai.input.messages"], turn.SessionID, options)
+	turn.ExtraAttributes["copilot.input.normalization"] = input.state
+	if input.template != "" {
+		turn.ExtraAttributes["copilot.input.template"] = input.template
+	}
+	if input.reason != "" {
+		turn.ExtraAttributes["copilot.input.reason"] = input.reason
+	}
 	turn.OutputMessages, turn.OutputPreview, turn.OutputLength = content(a["gen_ai.output.messages"], options)
 	turn.ExtraAttributes["gen_ai.response.finish_reasons"] = reasons(a["gen_ai.response.finish_reasons"])
 	copyNativeContent(a, turn.ExtraAttributes, options)
@@ -405,11 +413,6 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		if turn.OutputLength == 0 && last.ExtraAttributes["output_length"] != nil {
 			turn.OutputMessages, turn.OutputPreview = last.OutputMessages, last.OutputPreview
 			turn.OutputLength = int(number(last.ExtraAttributes["output_length"]))
-		}
-		if turn.InputLength == 0 {
-			call := turn.LLMCalls[0]
-			turn.InputMessages, turn.InputPreview = call.InputMessages, call.InputPreview
-			turn.InputLength = int(number(call.ExtraAttributes["input_length"]))
 		}
 		turn.ExtraAttributes["gen_ai.provider.name"] = first(last.Provider, stringValue(root.Attributes["gen_ai.provider.name"]))
 		turn.ExtraAttributes["gen_ai.request.model"] = first(last.RequestModel, stringValue(root.Attributes["gen_ai.request.model"]))

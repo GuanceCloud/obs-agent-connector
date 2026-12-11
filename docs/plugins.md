@@ -187,7 +187,7 @@ Open a new terminal after CLI setup and fully quit/restart VS Code for the provi
 
 Copilot's `gtrace.json` references the shared service through `receiver.configFile`, `receiver.caFile` and `receiver.endpoint`. Installation and updates migrate the former `sharedReceiver` name and discard the old private receiver's listener and token fields while preserving upload settings.
 
-The adapter normalizes terminal invocations and derives four metrics once from their spans. Diagnostic native metrics/logs are not duplicate Agent operations. Normal removal restores owned profile/product entries and unregisters only Copilot; failures retain retry metadata, and no original Copilot executable is removed.
+The adapter normalizes terminal invocations and derives four metrics once from their spans. Known runtime input wrappers are extracted only from `invoke_agent`; model inputs and Token values remain native. Unknown root input layouts are preserved and marked, with no collection Hook or global XML removal. Diagnostic native metrics/logs are not duplicate Agent operations. Normal removal restores owned profile/product entries and unregisters only Copilot; failures retain retry metadata, and no original Copilot executable is removed.
 
 This is an unpublished development adapter. See [Copilot activation, recovery and validation](product-research/copilot.md) for target identity checks, customer-policy boundaries, local simulations and pending platform/GUI acceptance.
 
