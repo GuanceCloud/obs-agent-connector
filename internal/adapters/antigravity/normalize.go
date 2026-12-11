@@ -100,8 +100,8 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 
 	start := turnStart(window.user.At, work, evidence)
 	extra := map[string]any{}
-	if surface := transcriptSurface(job.TranscriptPath); surface != "" {
-		extra["antigravity_surface"] = surface
+	if surface := replaySurface(job.TranscriptPath, evidence); surface != "" {
+		extra["antigravity_surface"] = string(surface)
 	}
 	turn := model.Turn{
 		SessionID: job.SessionID, TurnID: window.id(), AgentRuntime: agentName,
@@ -217,22 +217,6 @@ func errorMessage(errorType string) string {
 	default:
 		return "Antigravity reported a terminal error"
 	}
-}
-
-func transcriptSurface(transcript string) string {
-	segments := strings.Split(strings.ReplaceAll(transcript, "\\", "/"), "/")
-	for _, surface := range []struct{ segment, value string }{
-		{"antigravity-cli", "cli"},
-		{"antigravity-ide", "ide"},
-		{"antigravity", "desktop"},
-	} {
-		for _, segment := range segments {
-			if segment == surface.segment {
-				return surface.value
-			}
-		}
-	}
-	return ""
 }
 
 type invocationWindow struct {

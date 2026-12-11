@@ -428,7 +428,7 @@ func TestSurfaceUsesExactPathSegments(t *testing.T) {
 		{`C:\fixture\antigravity-ide\brain\transcript.jsonl`, "ide"},
 		{"/fixture/antigravity-old/brain/transcript.jsonl", ""},
 	} {
-		if got := transcriptSurface(test.path); got != test.surface {
+		if got := surfaceFromPath(test.path); string(got) != test.surface {
 			t.Errorf("surface for %q is %q, want %q", test.path, got, test.surface)
 		}
 	}

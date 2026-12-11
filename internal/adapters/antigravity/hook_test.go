@@ -32,6 +32,7 @@ type harness struct {
 	config  Config
 	store   localStore
 	home    string
+	surface *surfaceProbe
 }
 
 func newHarness(t *testing.T, endpoint string, overrides map[string]any) harness {
@@ -125,6 +126,7 @@ func (h harness) invoke(path, event string, ms int, fields map[string]any, args 
 		Input:         bytes.NewReader(request),
 		Output:        &output,
 		Now:           func() time.Time { return fixtureTime.Add(time.Duration(ms) * time.Millisecond) },
+		surfaceProbe:  h.surface,
 		StartWorker: func(root, queueID string) error {
 			if root != h.config.root {
 				return fmt.Errorf("wrong worker config root")

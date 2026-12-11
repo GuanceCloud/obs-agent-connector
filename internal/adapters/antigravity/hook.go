@@ -21,10 +21,11 @@ type RunOptions struct {
 	HTTPClient    *http.Client
 	Now           func() time.Time
 	// StartWorker receives the connector config root and the private queue ID.
-	StartWorker func(configRoot, queueID string) error
-	SkipWait    bool
-	PollEvery   time.Duration
-	MaxWait     time.Duration
+	StartWorker  func(configRoot, queueID string) error
+	SkipWait     bool
+	PollEvery    time.Duration
+	MaxWait      time.Duration
+	surfaceProbe *surfaceProbe
 }
 
 func RunCLI(args []string) int {
@@ -95,6 +96,8 @@ func RunCLIWithOptions(args []string, options RunOptions) int {
 	at := now()
 	collector := cfg.collector(cfg.contentLimit())
 	event := makeJournalEvent(in, collector, at)
+	// Capture ancestry before the worker detaches from the host process tree.
+	event.Surface = detectSurface(in.TranscriptPath, options.surfaceProbe)
 	enqueue := in.Event == stop || (cfg.CancelRecovery && in.Event == preInvocation &&
 		in.InvocationNum == 0 && in.TranscriptPath != "" && mayHavePreviousTurn(in))
 	queueID, err := (localStore{root: cfg.StateDir}).ingest(in, event, enqueue)

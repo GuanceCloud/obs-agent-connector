@@ -29,7 +29,7 @@ Observations from `agy 1.5.27` established the following behavior. The hooks' `t
 | Mid-tool timeout | The CLI can end with `GENERIC:CANCELED` and skip `PostToolUse`, `PostInvocation`, and `Stop`. The adapter can recover the cancelled turn on the next invocation in the same conversation. A later completed planner response keeps a turn completed. |
 | Skill reads | A `read_file` call can produce a skill span when its argument identifies a single absolute, unambiguous `SKILL.md` path. The adapter does not infer skills from commands or text mentions. |
 
-The adapter derives `antigravity_surface` from the transcript path. Exact `antigravity-cli`, `antigravity-ide`, and `antigravity` directory segments map to `cli`, `ide`, and `desktop` respectively. A shared desktop data root cannot distinguish clients using that same root. Unrecognized roots omit the attribute.
+The `antigravity-cli` and `antigravity-ide` transcript path segments identify `cli` and `ide` directly. On macOS, the IDE can also launch `agy --hub --app_data_dir=antigravity` and share `~/.gemini/antigravity` with the desktop app. For this shared root, the synchronous hook checks a bounded parent-process chain before the worker detaches. It checks selected IDE environment markers if the process tree is inconclusive and defaults to `desktop` when no marker identifies the IDE. Windows uses the environment markers. The journal and worker queue retain only the surface label from this check. Replay uses the turn's recorded label, including when recovering a cancelled turn. Unrecognized transcript roots omit the attribute.
 
 ## Configuration and limits
 
@@ -46,7 +46,7 @@ Fresh Linux CLI processes loaded workspace hooks during live verification. Hook 
 | Surface or platform | Verification |
 | --- | --- |
 | Linux `agy 1.5.27` | Live loopback E2E and Guance cloud verification passed. `owl` confirmed traces in `AM::agent_trace` and all four GTrace metric families in `M::agent_runtime`. |
-| Antigravity App 2.0 | Unverified in a live client. |
-| Antigravity IDE | Unverified in a live client. |
-| macOS | AMD64 and ARM64 cross-builds verified. Native client runtime unverified. |
+| Antigravity App 2.0 | Live end-to-end verification passed on macOS with `v0.1.36-rc1`. |
+| Antigravity IDE | Live end-to-end verification passed on macOS with `v0.1.36-rc1`. The shared-root surface fix has fixture coverage. |
+| macOS | AMD64 and ARM64 cross-builds verified. The shared-root surface fix awaits native verification. |
 | Windows | AMD64 and ARM64 cross-builds verified. Native hook execution and client runtime unverified. |

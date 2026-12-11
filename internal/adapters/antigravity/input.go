@@ -61,6 +61,7 @@ type toolSpec struct {
 type journalEvent struct {
 	Event             string                 `json:"event"`
 	Transcript        string                 `json:"transcript_digest"`
+	Surface           agentSurface           `json:"surface,omitempty"`
 	At                int64                  `json:"at"`
 	Prompt            string                 `json:"prompt_digest,omitempty"`
 	Invocation        int                    `json:"invocation,omitempty"`
