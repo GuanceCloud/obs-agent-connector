@@ -32,6 +32,7 @@ const (
 )
 
 var scopeFixtures = map[string]func(*builtinPrivacyRun){
+	"antigravity": (*builtinPrivacyRun).antigravity,
 	"codebuddy":   (*builtinPrivacyRun).codebuddy,
 	"cursor":      (*builtinPrivacyRun).cursor,
 	"dcode":       (*builtinPrivacyRun).dcode,
@@ -126,13 +127,17 @@ func newBuiltinPrivacyRun(t *testing.T, binary, name string, policy bool) (*buil
 		"captureContent": "full", "captureThinking": true, "stateDir": f.state, "resourceAttributes": fixtureResource(),
 	})
 	if policy {
+		commandPath := "gen_ai.tool.call.arguments.command"
+		if name == "antigravity" {
+			commandPath = "gen_ai.tool.call.arguments.CommandLine"
+		}
 		f.jsonFile(os.Getenv("OBS_AGENT_CONNECTOR_CONFIG"), map[string]any{
 			"privacy": map[string]any{
 				"defaults": map[string]any{
 					"categories": map[string]bool{"userInput": false, "assistantOutput": false, "toolResults": false, "systemInstructions": false, "attachments": false},
 					"rules": []map[string]string{
 						{"id": "fixture-user", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
-						{"id": "fixture-command", "fieldPath": "gen_ai.tool.call.arguments.command", "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
+						{"id": "fixture-command", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
 						{"id": "fixture-output", "pattern": scopeReply, "action": "keep", "riskType": "fixture_output"},
 					},
 				},
@@ -173,7 +178,24 @@ func (f *builtinPrivacyRun) hook(event string, payload map[string]any) {
 	cmd.Stdin = bytes.NewReader(encoded)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		f.t.Fatalf("%s hook %s: %v\n%s", f.agent, event, err, out)
+	} else if f.agent == "antigravity" && string(out) != "{}" {
+		f.t.Fatalf("Antigravity hook output = %q", out)
 	}
+}
+
+func (f *builtinPrivacyRun) antigravity() {
+	path := filepath.Join(f.home, "antigravity-cli", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	f.jsonFile(path,
+		map[string]any{"step_index": 0, "type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "content": scopePrompt},
+		map[string]any{"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-fixture",
+			"input_tokens": 42, "tool_calls": []any{map[string]any{"name": "run_command", "args": map[string]string{"CommandLine": scopeCommand}}}},
+		map[string]any{"step_index": 2, "type": "GENERIC", "status": "DONE", "content": scopeResult},
+		map[string]any{"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-fixture", "output_tokens": 17, "content": scopeReply},
+	)
+	f.hook("Stop", map[string]any{"conversationId": scopeSession, "transcriptPath": path, "terminationReason": "NO_TOOL_CALL"})
 }
 
 func (f *builtinPrivacyRun) codebuddy() {

@@ -6,6 +6,7 @@ This repository contains the single `obs-agent-connector` Go binary for managing
 
 The CLI supports plugin lifecycle operations for:
 
+- `antigravity`
 - `claude`
 - `claude-desktop`
 - `codebuddy`
@@ -77,7 +78,7 @@ Rules:
 - `install` resolves `Endpoint` and `X-Token` from flags or connector config, and generates `Agent ID` and `Agent Name` unless explicitly provided.
 - `install` always uses the GTrace upload profile for built-in and external installers.
 - `update` must preserve existing configuration by passing `--no-config`.
-- `remove` must delete connector-managed files under `~/.obs-agent-connector/<agent>/` for built-in Agents. Legacy Agent-local and external plugin configuration remains unless `--purge-config` is provided.
+- `remove` must delete connector-managed files under `~/.obs-agent-connector/<agent>/` for built-in Agents. Antigravity keeps its managed configuration and upload state until `--purge-config` is supplied. Legacy Agent-local and external plugin configuration remains unless `--purge-config` is provided.
 
 ## Qoder Variants
 

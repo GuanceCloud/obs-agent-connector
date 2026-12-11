@@ -21,6 +21,16 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 	}
 	printSingleDetail("Runtime", executable)
 	switch p.Name {
+	case "antigravity":
+		err = telemetryinstall.InstallAntigravity(telemetryinstall.CodexOptions{
+			SourceExecutable: executable, Endpoint: input.Endpoint, TracePath: input.TracePath,
+			MetricsPath: input.MetricsPath, InstallType: fixedType, XToken: input.XToken,
+			Headers: input.Headers, ResourceAttributes: builtinResourceAttributes(input),
+			CaptureContent: input.CaptureContent, MaxChars: input.MaxChars, Enabled: input.Enabled, NoConfig: noConfig,
+		})
+		if err == nil {
+			printSingleDetail("Note", "Start a new Antigravity session or restart the client to load the hooks.")
+		}
 	case "qwenwork-cn":
 		_, err = telemetryinstall.InstallQwenWork(telemetryinstall.QwenWorkOptions{
 			CodeBuddyOptions: telemetryinstall.CodeBuddyOptions{

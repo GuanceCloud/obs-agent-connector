@@ -1,6 +1,6 @@
 # Plugin Matrix
 
-`obs-agent-connector` contains built-in adapters for Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy. Other Agents delegate installation and configuration generation to external plugin installers.
+`obs-agent-connector` contains built-in adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy. Other Agents delegate installation and configuration generation to external plugin installers.
 
 Built-in `invoke_agent` spans do not carry token usage. Attributable token usage remains on `llm` spans and drives token metrics. Kiro's aggregate billing credit remains on `invoke_agent` because it has no per-call attribution. Turn-only token usage without supported per-call attribution is omitted from exported spans.
 
@@ -8,6 +8,7 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 
 | Agent | Edition | Installer | Default Config | Default Install Marker |
 | --- | --- | --- | --- | --- |
+| `antigravity` | Antigravity App 2.0, IDE, and CLI (`agy`) | Current connector | `~/.obs-agent-connector/antigravity/gtrace.json` | Named `obs-agent-connector` entry in `~/.gemini/config/hooks.json` |
 | `claude` | Claude | Current connector | `~/.obs-agent-connector/claude/gtrace.json` | Managed Hooks in `~/.claude/settings.json` |
 | `claude-desktop` | Claude Desktop local Code and Cowork on macOS, Linux, and Windows | Current connector | `~/.obs-agent-connector/claude-desktop/gtrace.json` | OBS machine policy drop-in and runtime |
 | `codebuddy` | Tencent Cloud CodeBuddy / WorkBuddy Enterprise IDE Agent | Current connector | `~/.obs-agent-connector/codebuddy/gtrace.json` | Managed Hook in `~/.codebuddy/settings.json` |
@@ -26,6 +27,23 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `qoder` | Qoder with automatic CN/global detection | Unix: `https://static.guance.com/agent_plugins/qoder-otel-plugin/qoder-otel-plugin.tar.gz`  Windows: `https://static.guance.com/agent_plugins/qoder-otel-plugin/install-release.ps1` | `~/.qoder/gtrace.json` or `~/.qoder-cn/gtrace.json` | `~/.qoder/plugins/cache/qoder-marketplace/qoder-otel-plugin` or `~/.qoder-cn/plugins/cache/qoder-marketplace/qoder-otel-plugin` |
 | `workbuddy` | WorkBuddy with automatic profile-directory detection | Built into `obs-agent-connector` | `~/.obs-agent-connector/workbuddy/gtrace.json` (legacy profile config remains readable) | `<profile>/settings.json` managed Hooks |
 | `qwenwork-cn` | QwenWork CN domestic desktop on macOS, Linux and Windows; Windows AMD64 user smoke test passed, Linux/Windows ARM64 runtime unverified; [local Hook contract](product-research/qwenwork-cn.md) | Built into `obs-agent-connector` | `~/.obs-agent-connector/qwenwork-cn/gtrace.json` | `~/.qwenworkcn/settings.json` managed Hooks |
+
+## Antigravity
+
+Install `antigravity` once for the App, IDE, and CLI. The connector adds its named entry to the shared user-level `~/.gemini/config/hooks.json` and preserves other entries. Start a new session or restart the client to load the hooks.
+
+```bash
+obs-agent-connector install antigravity
+obs-agent-connector status antigravity
+obs-agent-connector update antigravity
+obs-agent-connector disable antigravity
+obs-agent-connector enable antigravity
+obs-agent-connector remove antigravity
+```
+
+Updates refresh the hooks and retain the existing `gtrace.json`. Enable and disable toggle collection in that file. Removal deletes the connector's named hook entry and keeps managed configuration and upload state. Add `--purge-config` to remove those files.
+
+Status warns if `ANTIGRAVITY_OTEL_ENABLED` enables native OpenTelemetry export alongside GTrace. Linux `agy 1.5.27` passed live loopback testing. `owl` verified the traces and all four metric families in Guance. [Telemetry design and verification matrix](product-research/antigravity.md)
 
 ## Kiro telemetry
 
@@ -204,6 +222,7 @@ This prevents the international and China editions from overwriting each other's
 
 Windows installation and update are currently supported only for:
 
+- `antigravity`
 - `claude`
 - `claude-desktop`
 - `codex`
@@ -222,7 +241,7 @@ Windows installation and update are currently supported only for:
 - `qwenwork-cn`
 - `workbuddy`
 
-Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. Claude Desktop registers a machine-level policy and runtime with administrator authorization. External plugins download their PowerShell installer from the configured OSS or GitHub source.
+Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. Claude Desktop registers a machine-level policy and runtime with administrator authorization. External plugins download their PowerShell installer from the configured OSS or GitHub source.
 If a user tries `install` or `update` with an unsupported Agent, the CLI returns a friendly error with the supported Windows Agent list.
 
 ## Install Parameters
@@ -237,7 +256,7 @@ At plugin install time, the CLI uses:
 | `Agent ID` | auto-generated `agid_<uuidv4-without-dashes>` or `--agent-id` override | `--tag agent_id=<value>` |
 | `Agent Name` | `<hostname>_<agent>_<YYYYMMDD>` or `--agent-name` override | `--tag agent_name=<value>` |
 
-The built-in Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy adapters accept `--trace-path`, `--metrics-path`, one or more `--header` parameters, one or more `--tag` parameters, `--capture-content`, `--max-chars`, `--enable`, and `--disable`. Values are merged into the existing `gtrace.json`, and unknown fields remain unchanged.
+The built-in Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy adapters accept `--trace-path`, `--metrics-path`, one or more `--header` parameters, one or more `--tag` parameters, `--capture-content`, `--max-chars`, `--enable`, and `--disable`. Values are merged into the existing `gtrace.json`, and unknown fields remain unchanged.
 
 All built-in adapters support [category-level capture and redaction rules](telemetry-privacy.md) in the shared connector config.
 
@@ -272,6 +291,7 @@ contract and add a regression test for the generated command.
 | `codex` | `enabled` |
 | `cursor` | `enabled` |
 | `dcode` | `enabled` |
+| `antigravity` | `enabled` |
 | `grok` | `enabled` |
 | `kiro` | `enabled` |
 | `omp` | `enabled` |

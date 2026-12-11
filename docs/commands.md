@@ -19,7 +19,7 @@ obs-agent-connector <command> [arguments]
 | `enable <agent>` | Enable one installed Agent plugin by setting its runtime JSON `enabled` switch to `true`. |
 | `disable <agent>` | Disable one installed Agent plugin by setting its runtime JSON `enabled` switch to `false`. |
 | `update <agent>` | Update one installed Agent plugin without modifying its current configuration. |
-| `remove <agent>` | Remove one installed Agent plugin. Built-in Agents also remove their connector-managed directory; legacy and external configuration is kept unless `--purge-config` is used. |
+| `remove <agent>` | Remove one installed Agent plugin. Built-in Agents also remove their connector-managed directory. Antigravity keeps its managed directory unless `--purge-config` is used. Legacy and external configuration is kept by default. |
 | `uninstall` | Uninstall all managed built-in adapters and then remove `obs-agent-connector`, its config, and its managed PATH entry. |
 | `version` | Show the current CLI version, check the latest GitHub release, and print or run a matching self-update action when a newer release is available. |
 
@@ -27,7 +27,7 @@ Tables and details fit the current terminal width. Long paths may be abbreviated
 in tables, and very narrow terminals show each row as labeled fields. Redirect
 output to a file to capture complete paths, for example `obs-agent-connector list > list.txt`.
 
-Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
+Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy are built into the connector. Other Agents use their external plugins.
 
 ## Bootstrap
 
@@ -157,7 +157,7 @@ Supported edit parameters:
 Notes:
 
 - `edit` merges the supplied values into the existing config and rewrites the file atomically
-- supported Agents: `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
+- supported Agents: `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` and `openclaw` are excluded because they do not use the managed `gtrace.json` layout
 
 ## Install
@@ -219,8 +219,8 @@ By default, `install` reuses the CLI download source recorded in `~/.obs-agent-c
 If that source is unavailable, `install` derives the installer base from `--endpoint`.
 For example, `https://llm-openway.guance.com` maps to `https://static.guance.com/agent_plugins`, and `https://llm-openway.truewatch.com` maps to `https://static.truewatch.com/agent_plugins`.
 Use `--static-base` when you need to override the installer base.
-On Windows, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. External plugins use the PowerShell installer from the configured OSS or GitHub source.
-Claude Desktop uses administrator authorization for its machine-level Hook policy. Claude, Claude Desktop, Cursor, CodeBuddy, Codex, Deep Agents Code, Grok Build, Kiro, OMP, Pi, OpenCode, OpenClaw, Qoder, QwenWork CN, and WorkBuddy are supported on Windows.
+On Windows, Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. External plugins use the PowerShell installer from the configured OSS or GitHub source.
+Claude Desktop uses administrator authorization for its machine-level Hook policy. Antigravity, Claude, Claude Desktop, Cursor, CodeBuddy, Codex, Deep Agents Code, Grok Build, Kiro, OMP, Pi, OpenCode, OpenClaw, Qoder, QwenWork CN, and WorkBuddy are supported on Windows.
 For Grok Build, installation creates the global trusted Hook file at `~/.grok/hooks/obs-agent-connector.json`. Restart Grok, or run `/hooks`, select the Hooks tab, and press `l` to reload it in an active session. Runtime config, Hook logs, and durable queue/upload state are stored under `~/.obs-agent-connector/grok/`.
 
 For QwenWork CN, a normal install registers local Hooks and enables native token
@@ -280,7 +280,7 @@ obs-agent-connector disable codex --dry-run
 
 `enable` and `disable` update the Agent runtime JSON config in place:
 
-- `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `grok`, `kiro`, `dsh`, `mimo`, `opencode`, `pi`, and `qoder` set top-level `enabled`
+- `antigravity`, `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `grok`, `kiro`, `dsh`, `mimo`, `opencode`, `pi`, and `qoder` set top-level `enabled`
 - `openclaw` sets `plugins.entries.openclaw-otel-plugin.enabled`
 
 `hermes` is not currently supported because its runtime config is YAML rather than a supported JSON `enabled` switch.
@@ -306,8 +306,9 @@ obs-agent-connector remove codex --dry-run
 ```
 
 For built-in Agents, `remove` deletes the connector's Hook registration and files
-under `~/.obs-agent-connector/<agent>/`. `remove claude-desktop` removes the two
-machine files and keeps per-user configuration. Add `--purge-config` where
+under `~/.obs-agent-connector/<agent>/` by default. `remove antigravity` keeps its
+managed configuration and upload state unless `--purge-config` is supplied.
+`remove claude-desktop` removes the two machine files and keeps per-user configuration. Add `--purge-config` where
 supported to also delete legacy Agent-local configuration and upload state or
 configuration owned by an external plugin.
 
@@ -356,7 +357,7 @@ obs-agent-connector uninstall --keep-config
 Behavior:
 
 - removes the current `obs-agent-connector` binary
-- removes current-user registrations for Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy, including compatible legacy plugin residue where applicable
+- removes current-user registrations for Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy, including compatible legacy plugin residue where applicable
 - removes connector-managed per-user config, Hook logs, and upload state by default. A remaining Claude Desktop machine registration keeps its per-user config and shared Claude upload state.
 - run `remove claude-desktop` before uninstalling to decommission the machine registration and stop its Hooks
 - removes `~/.obs-agent-connector/config.json` by default

@@ -380,7 +380,7 @@ func removeOne(p agent.Definition, purgeConfig bool) error {
 		return removeBuiltinAdapter(p, "", telemetryinstall.RemoveOptions{
 			PurgeConfig:      purgeConfig,
 			PurgeState:       purgeConfig,
-			PurgeManaged:     true,
+			PurgeManaged:     purgeConfig || !p.KeepConfigOnRemove,
 			KeepClaudeLedger: p.Name == "claude" && claudeDesktopKeepsUploadLedger(),
 		})
 	}

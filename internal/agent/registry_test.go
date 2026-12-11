@@ -12,6 +12,7 @@ import (
 
 func TestRegisteredPluginNames(t *testing.T) {
 	expected := map[string]string{
+		"antigravity":    "obs-agent-connector",
 		"claude":         "claude-otel-plugin",
 		"claude-desktop": "obs-agent-connector",
 		"codebuddy":      "obs-agent-connector",
@@ -45,7 +46,7 @@ func TestRegisteredPluginNames(t *testing.T) {
 }
 
 func TestSupportedNamesForWindows(t *testing.T) {
-	expected := []string{"claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn", "workbuddy"}
+	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn", "workbuddy"}
 	got := SupportedNames("windows")
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("expected Windows supported names %v, got %v", expected, got)
@@ -53,7 +54,7 @@ func TestSupportedNamesForWindows(t *testing.T) {
 }
 
 func TestSupportedNamesForLinux(t *testing.T) {
-	expected := []string{"claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "hermes", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn"}
+	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "hermes", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn"}
 	got := SupportedNames("linux")
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("expected Linux supported names %v, got %v", expected, got)

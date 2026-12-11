@@ -32,6 +32,7 @@ type Definition struct {
 	RemoveCmds               [][]string
 	RemoveFallbackCmd        []string
 	RemovePaths              []string
+	KeepConfigOnRemove       bool
 	RemoveCleanupDetails     []string
 	RemoveCleanup            func(Definition) error
 	Hidden                   bool
