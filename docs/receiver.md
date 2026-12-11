@@ -211,12 +211,23 @@ managed configuration. `status` is read-only. `receiver run --config <path>` run
 an enabled configuration in the foreground for diagnostics; it does not register
 a service.
 
-Connector installation and self-update stop the managed receiver before replacing
-the binary, then restore it from its preserved configuration when enabled.
-Service reconciliation also compares the executable's content fingerprint with
-the installed record. A changed binary at the same path restarts the service;
-an older record without a fingerprint is refreshed once. An unchanged, healthy
-service keeps running without a restart.
+Service reconciliation compares the service definition and executable content
+fingerprint with the installed record. When the definition is unchanged, an
+updated executable restarts the existing task without unregistering it or
+rewriting its definition: launchd uses `kickstart`, systemd uses `restart`, and
+Task Scheduler stops and reruns the existing task. An older record without a
+fingerprint is refreshed once. The new fingerprint is recorded only after the
+restarted service is ready; a failed restart leaves the registration and previous
+record available for retry. An unchanged, healthy service keeps running. A changed
+definition, missing registration or previously stopped service uses registration
+again. This reduces re-registration; macOS can still show its own notifications.
+
+On macOS and Linux, the installer detects this capability in the downloaded
+binary, atomically replaces the executable, and reconciles the existing service.
+Older releases retain the previous stop-and-restore upgrade path. Failed upgrades
+can unregister the new service while restoring the previous binary. The Windows
+installer still stops the managed receiver before replacing its executable to
+release file locks, then restores it from the preserved configuration.
 Connector uninstall stops and unregisters the receiver before deleting the
 binary. `uninstall --keep-config` keeps configuration, not a running service or
 its startup registration. Removing an Agent unregisters only that integration's

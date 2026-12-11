@@ -270,7 +270,7 @@ func TestServiceDefinitionEscapesArguments(t *testing.T) {
 	}
 }
 
-func TestServiceReconcileIsIdempotentAndFailedReadinessPauses(t *testing.T) {
+func TestServiceReconcileIsIdempotentAndFailedReadinessKeepsRegistration(t *testing.T) {
 	s, r := testUserService(t, "darwin")
 	if err := s.Reconcile(); err != nil {
 		t.Fatal(err)
@@ -282,20 +282,28 @@ func TestServiceReconcileIsIdempotentAndFailedReadinessPauses(t *testing.T) {
 	if len(r.calls) != before {
 		t.Fatal("healthy reconcile restarted service")
 	}
+	p, _ := s.paths()
+	originalOwner, err := os.ReadFile(p.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.ready = func(Config) error { return errors.New("unexpected service fingerprint") }
 	if err := s.Reconcile(); err == nil {
 		t.Fatal("failed readiness reported success")
 	}
-	p, _ := s.paths()
-	if fileExists(p.definition) || r.registered {
-		t.Fatal("failed start left automatic restart registration")
+	if !fileExists(p.definition) || !r.registered {
+		t.Fatal("failed restart removed the existing registration")
 	}
 	owner, err := s.checkOwner(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner == nil || !owner.Paused {
-		t.Fatal("failed start lost resumable ownership")
+	if owner == nil || owner.Paused {
+		t.Fatal("failed restart changed the existing ownership")
+	}
+	currentOwner, err := os.ReadFile(p.owner)
+	if err != nil || string(currentOwner) != string(originalOwner) {
+		t.Fatal("failed restart updated the owner record")
 	}
 }
 
@@ -314,6 +322,7 @@ func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
 			if err != nil || original == nil || original.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256([]byte("test binary"))) {
 				t.Fatalf("initial executable digest was not recorded: %#v, %v", original, err)
 			}
+			definition := snapshotServiceFile(t, p.definition)
 			replace := func(body []byte) {
 				t.Helper()
 				temporary := s.Executable + ".replacement"
@@ -340,6 +349,8 @@ func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
 			if len(r.calls) == before || !r.registered {
 				t.Fatal("changed executable did not reload the service")
 			}
+			assertOnlyServiceRestart(t, platform, p, r.calls[before:])
+			definition.assertUnchanged(t, p.definition)
 			current, err := s.checkOwner(p)
 			if err != nil || current == nil || current.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256(changed)) || current.DefinitionHash != original.DefinitionHash {
 				t.Fatalf("changed executable digest was not recorded with the unchanged definition: %#v, %v", current, err)
@@ -368,43 +379,47 @@ func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
 }
 
 func TestServiceReconcileRefreshesLegacyExecutableRecordOnce(t *testing.T) {
-	s, r := testUserService(t, "darwin")
-	if err := s.Reconcile(); err != nil {
-		t.Fatal(err)
-	}
-	p, err := s.paths()
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner, err := s.checkOwner(p)
-	if err != nil || owner == nil {
-		t.Fatalf("read service owner: %#v, %v", owner, err)
-	}
-	owner.ExecutableHash = ""
-	body, err := json.Marshal(owner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := writeServiceFile(p.owner, body, 0600); err != nil {
-		t.Fatal(err)
-	}
-	before := len(r.calls)
-	if err := s.Reconcile(); err != nil {
-		t.Fatal(err)
-	}
-	if len(r.calls) == before || !r.registered {
-		t.Fatal("legacy executable record did not reload the service")
-	}
-	owner, err = s.checkOwner(p)
-	if err != nil || owner == nil || owner.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256([]byte("test binary"))) {
-		t.Fatalf("legacy executable digest was not migrated: %#v, %v", owner, err)
-	}
-	before = len(r.calls)
-	if err := s.Reconcile(); err != nil {
-		t.Fatal(err)
-	}
-	if len(r.calls) != before {
-		t.Fatal("migrated executable record restarted the service again")
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			s, r := testUserService(t, platform)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			p, err := s.paths()
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition := snapshotServiceFile(t, p.definition)
+			owner, err := s.checkOwner(p)
+			if err != nil || owner == nil {
+				t.Fatalf("read service owner: %#v, %v", owner, err)
+			}
+			owner.ExecutableHash = ""
+			body, err := json.Marshal(owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeServiceFile(p.owner, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := len(r.calls)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			assertOnlyServiceRestart(t, platform, p, r.calls[before:])
+			definition.assertUnchanged(t, p.definition)
+			owner, err = s.checkOwner(p)
+			if err != nil || owner == nil || owner.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256([]byte("test binary"))) {
+				t.Fatalf("legacy executable digest was not migrated: %#v, %v", owner, err)
+			}
+			before = len(r.calls)
+			if err := s.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.calls) != before {
+				t.Fatal("migrated executable record restarted the service again")
+			}
+		})
 	}
 }
 

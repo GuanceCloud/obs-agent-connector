@@ -100,10 +100,28 @@ func (s Service) Reconcile() error {
 	if err != nil {
 		return err
 	}
+	hash := sha256.Sum256(definition)
+	definitionHash := hex.EncodeToString(hash[:])
 	if owner != nil && !owner.Paused {
-		hash := sha256.Sum256(definition)
-		if owner.DefinitionHash == hex.EncodeToString(hash[:]) && owner.ExecutableHash == executableHash && s.probeReady(cfg, 300*time.Millisecond) == nil {
-			return nil
+		if owner.DefinitionHash == definitionHash && fileExists(p.definition) {
+			if owner.ExecutableHash == executableHash && s.probeReady(cfg, 300*time.Millisecond) == nil {
+				return nil
+			}
+			if s.registered(p) {
+				// Keep the existing registration and definition. Re-registering a
+				// launch agent can produce another macOS background-item notice.
+				if err = s.restart(p); err != nil {
+					return fmt.Errorf("restart receiver service: %w", err)
+				}
+				if err = s.probeReady(cfg, 5*time.Second); err != nil {
+					return fmt.Errorf("receiver service restart readiness: %w", err)
+				}
+				// Record the new executable only after its service is ready. A
+				// failed restart retains the old digest so reconciliation retries.
+				owner.ExecutableHash = executableHash
+				body, _ := json.MarshalIndent(owner, "", "  ")
+				return writeServiceFile(p.owner, append(body, '\n'), 0600)
+			}
 		}
 		if err = s.unload(p); err != nil {
 			return err
@@ -112,8 +130,7 @@ func (s Service) Reconcile() error {
 	if err = writeServiceFile(p.definition, definition, 0600); err != nil {
 		return err
 	}
-	hash := sha256.Sum256(definition)
-	record := serviceDefinition{Owner: serviceOwner, ConfigPath: p.config, Executable: p.executable, ExecutableHash: executableHash, Platform: p.platform, DefinitionHash: hex.EncodeToString(hash[:]), DefinitionPath: p.definition}
+	record := serviceDefinition{Owner: serviceOwner, ConfigPath: p.config, Executable: p.executable, ExecutableHash: executableHash, Platform: p.platform, DefinitionHash: definitionHash, DefinitionPath: p.definition}
 	body, _ := json.MarshalIndent(record, "", "  ")
 	if err = writeServiceFile(p.owner, append(body, '\n'), 0600); err != nil {
 		return err
@@ -488,6 +505,38 @@ func (s Service) load(p servicePaths) error {
 		return err
 	case "windows":
 		if _, err := s.run("schtasks.exe", "/Create", "/TN", p.id, "/XML", p.definition, "/F"); err != nil {
+			return err
+		}
+		_, err := s.run("schtasks.exe", "/Run", "/TN", p.id)
+		return err
+	}
+	return errors.New("unsupported receiver service manager")
+}
+
+// restart replaces the running instance without removing its startup task or
+// rewriting its service definition. The caller verifies ownership and readiness.
+func (s Service) restart(p servicePaths) error {
+	switch p.platform {
+	case "darwin":
+		if s.uid() == "" {
+			return errors.New("cannot resolve user ID for launchd receiver service")
+		}
+		_, err := s.run("launchctl", "kickstart", "-k", "gui/"+s.uid()+"/"+p.id)
+		return err
+	case "linux":
+		_, err := s.run("systemctl", "--user", "restart", p.id)
+		return err
+	case "windows":
+		// End can fail for an already idle task. Confirm that the task stopped
+		// before running it again, retaining its existing trigger and definition.
+		_, endErr := s.run("schtasks.exe", "/End", "/TN", p.id)
+		if _, err := s.run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; $deadline = [DateTime]::UtcNow.AddSeconds(5); do { $t = Get-ScheduledTask -TaskName '"+p.id+"'; if ($t.State -ne 'Running') { exit 0 }; Start-Sleep -Milliseconds 100 } while ([DateTime]::UtcNow -lt $deadline); exit 2"); err != nil {
+			if endErr != nil {
+				return endErr
+			}
+			return errors.New("receiver scheduled task did not stop")
+		}
+		if err := waitServiceStopped(p.config); err != nil {
 			return err
 		}
 		_, err := s.run("schtasks.exe", "/Run", "/TN", p.id)
