@@ -98,6 +98,12 @@ func RunCLIWithOptions(args []string, options RunOptions) int {
 	event := makeJournalEvent(in, collector, at)
 	// Capture ancestry before the worker detaches from the host process tree.
 	event.Surface = detectSurface(in.TranscriptPath, options.surfaceProbe)
+	fields := map[string]any{"event": in.Event, "session_id_hash": shortHash(in.ConversationID)}
+	if event.Surface != "" {
+		fields["surface"] = string(event.Surface)
+	}
+	appendLog(cfg, hooklog.HookInvoked, fields)
+
 	enqueue := in.Event == stop || (cfg.CancelRecovery && in.Event == preInvocation &&
 		in.InvocationNum == 0 && in.TranscriptPath != "" && mayHavePreviousTurn(in))
 	queueID, err := (localStore{root: cfg.StateDir}).ingest(in, event, enqueue)
@@ -224,6 +230,11 @@ func runWorker(cfg Config, id string, options RunOptions) error {
 
 func appendLog(cfg Config, message string, fields map[string]any) {
 	_ = hooklog.Append(cfg.LogFile, message, fields)
+}
+
+func shortHash(value string) string {
+	hash := digest(value)
+	return hash[:min(len(hash), 12)]
 }
 
 func diagnosticOutcome(err error) string {

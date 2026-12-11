@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/hooklog"
 )
 
 var fixtureTime = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -176,6 +177,11 @@ func TestConfigAndFailOpen(t *testing.T) {
 			if _, err := os.Stat(h.config.StateDir); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("created state for invalid or disabled hook: %v", err)
 			}
+			if test.name == "disabled" {
+				if _, err := os.Stat(h.config.LogFile); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("disabled hook created a log or could not check its absence: %v", err)
+				}
+			}
 		})
 	}
 }
@@ -248,6 +254,62 @@ func TestHookRoutingAndInputValidation(t *testing.T) {
 	for _, entry := range events {
 		if entry.At == 0 {
 			t.Fatal("missing event time")
+		}
+	}
+}
+
+func TestHookInvocationDiagnostics(t *testing.T) {
+	const prompt = "A private fixture prompt"
+	const token = "fixture-diagnostic-token"
+	const command = "printf fixture-command-argument"
+	h := newHarness(t, "", map[string]any{"headers": map[string]string{"X-Token": token}})
+	path := useFixture(t, "single-turn", "antigravity-ide")
+	input := map[string]any{
+		"initialNumSteps": 1, "lastUserInput": prompt,
+		"toolCall": map[string]any{"id": "fixture-tool-id", "name": "run_command", "args": map[string]any{"CommandLine": command}},
+	}
+	var want []diagnosticLogEntry
+	for i, event := range []string{preInvocation, postInvocation, preToolUse, postToolUse, stop} {
+		h.hook(t, path, event, 100*(i+1), input)
+		want = append(want, diagnosticLogEntry{hooklog.HookInvoked, map[string]any{
+			"event": event, "session_id_hash": digest(fixtureSession)[:12], "surface": "ide",
+		}})
+	}
+	h.hook(t, "", postInvocation, 600, nil)
+	want = append(want, diagnosticLogEntry{hooklog.HookInvoked, map[string]any{
+		"event": postInvocation, "session_id_hash": digest(fixtureSession)[:12],
+	}})
+	assertDiagnosticLog(t, h.config.LogFile, want, path, h.home, fixtureSession, prompt, token, command, "/workspace/fixture", "/workspace/synthetic-artifacts")
+}
+
+type diagnosticLogEntry struct {
+	Message string         `json:"message"`
+	Extra   map[string]any `json:"extra"`
+}
+
+func assertDiagnosticLog(t *testing.T, path string, want []diagnosticLogEntry, privateValues ...string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, value := range privateValues {
+		encoded := marshalFixture(t, value)
+		if bytes.Contains(body, encoded[1:len(encoded)-1]) {
+			t.Errorf("diagnostics exposed private fixture value %d", i)
+		}
+	}
+	lines := bytes.Split(bytes.TrimSpace(body), []byte{'\n'})
+	if len(lines) != len(want) {
+		t.Fatalf("got %d diagnostic records, want %d", len(lines), len(want))
+	}
+	for i, line := range lines {
+		var got diagnosticLogEntry
+		if json.Unmarshal(line, &got) != nil {
+			t.Fatalf("diagnostic record %d is invalid JSON", i)
+		}
+		if !bytes.Equal(marshalFixture(t, got), marshalFixture(t, want[i])) {
+			t.Errorf("diagnostic record %d did not match the expected event and fields for %q", i, want[i].Message)
 		}
 	}
 }

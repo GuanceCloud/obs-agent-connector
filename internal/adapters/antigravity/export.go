@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -86,7 +87,11 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 	}()
 	traceDone := claim.SignalWasUploaded("traces")
 	metricDone := claim.SignalWasUploaded("metrics")
+	identifiers := map[string]any{"session_id_hash": shortHash(job.SessionID), "turn_id_hash": shortHash(job.TurnID)}
+	turnFields := maps.Clone(identifiers)
 	var traceBody, metricBody []byte
+	var spanCount int
+	metricCount := -1 // The original count is unavailable when retrying staged metrics.
 	if traceDone && !metricDone {
 		metricBody, err = readRegularFile(store.metricPath(key), maxMetricBytes)
 		if errors.Is(err, os.ErrNotExist) || (err == nil && len(metricBody) == 0) {
@@ -137,17 +142,24 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 			return err
 		}
 		traceBody = proto.EncodeExportTraceServiceRequest(otlp.SpansToProtoRequest(spans))
-		appendLog(cfg, hooklog.ParsedTranscript, map[string]any{"spans": len(spans), "metrics": len(derived)})
+		spanCount, metricCount = len(spans), len(derived)
+		turnFields["final_status"] = string(turn.FinalStatus)
+		if surface, _ := turn.ExtraAttributes["antigravity_surface"].(string); surface != "" {
+			turnFields["surface"] = surface
+		}
+		parsedFields := maps.Clone(turnFields)
+		parsedFields["spans"], parsedFields["metrics"] = spanCount, metricCount
+		appendLog(cfg, hooklog.ParsedTranscript, parsedFields)
 	}
 
 	client := transport.Client{Config: cfg.Transport, HTTPClient: options.HTTPClient}
 	if !traceDone {
-		if err := upload(cfg, client, claim, "traces", hooklog.UploadedSpans, traceBody); err != nil {
+		if err := upload(cfg, client, claim, identifiers, "traces", traceBody, spanCount); err != nil {
 			return err
 		}
 	}
 	if !metricDone {
-		if err := upload(cfg, client, claim, "metrics", hooklog.UploadedMetrics, metricBody); err != nil {
+		if err := upload(cfg, client, claim, identifiers, "metrics", metricBody, metricCount); err != nil {
 			return err
 		}
 	}
@@ -155,21 +167,34 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 		return err
 	}
 	complete = true
+	appendLog(cfg, "turn uploaded", turnFields)
 	store.removeJob(id)
 	_ = removeFile(store.metricPath(key))
 	return nil
 }
 
-func upload(cfg Config, client transport.Client, claim *state.Claim, signal, message string, payload []byte) error {
+func upload(cfg Config, client transport.Client, claim *state.Claim, identifiers map[string]any, signal string, payload []byte, count int) error {
 	result, err := client.Upload(signal, payload)
+	fields := maps.Clone(identifiers)
+	fields["status"] = result.StatusCode
 	if err != nil {
-		appendLog(cfg, "signal upload failed", map[string]any{"signal": signal, "status": result.StatusCode})
+		fields["signal"] = signal
+		appendLog(cfg, "signal upload failed", fields)
 		return errUpload
 	}
 	if err := claim.MarkSignalUploaded(signal, map[string]any{"status": result.StatusCode}); err != nil {
 		return err
 	}
-	appendLog(cfg, message, map[string]any{"status": result.StatusCode})
+	fields["bytes"] = len(payload)
+	if signal == "traces" {
+		fields["spans"] = count
+		appendLog(cfg, hooklog.UploadedSpans, fields)
+		return nil
+	}
+	if count >= 0 {
+		fields["metrics"] = count
+	}
+	appendLog(cfg, hooklog.UploadedMetrics, fields)
 	return nil
 }
 

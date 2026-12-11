@@ -81,18 +81,16 @@ func antigravityHookEntry(executable, goos string) (json.RawMessage, error) {
 	if strings.ContainsAny(executable, "\r\n\x00") {
 		return nil, errors.New("invalid Antigravity hook executable path")
 	}
-	prefix := quotePOSIXShell(executable)
-	suffix := ""
+	quotedExecutable := quotePOSIXShell(executable)
 	if goos == "windows" {
 		if strings.ContainsAny(executable, `"%!`) {
 			return nil, errors.New("Antigravity hook executable paths on Windows cannot contain quotes or cmd expansion characters (% or !)")
 		}
-		// cmd /c strips the outer pair and uses the inner pair for the executable.
-		prefix, suffix = `""`+executable+`"`, `"`
+		quotedExecutable = quoteHookCommand(executable)
 	}
 	entry := make(map[string]any, len(antigravityHookEvents))
 	for _, event := range antigravityHookEvents {
-		handler := antigravityHandler{Type: "command", Command: prefix + " hook antigravity " + event + suffix, Timeout: 5}
+		handler := antigravityHandler{Type: "command", Command: quotedExecutable + " hook antigravity " + event, Timeout: 5}
 		switch event {
 		case "PreToolUse", "PostToolUse":
 			entry[event] = []any{map[string]any{"matcher": "*", "hooks": []antigravityHandler{handler}}}

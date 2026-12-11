@@ -39,14 +39,14 @@ Updates preserve the runtime configuration. Default removal keeps configuration 
 
 Native Antigravity OpenTelemetry uses `ANTIGRAVITY_OTEL_*` settings. Enabling it alongside the connector may produce overlapping traces. `obs-agent-connector status antigravity` checks `ANTIGRAVITY_OTEL_ENABLED` locally and reports the potential overlap without reading exporter credentials.
 
-Fresh Linux CLI processes loaded workspace hooks during live verification. Hook reload in a running session, minimum supported App and IDE versions, and Stop delivery on other cancellation paths remain unverified. When a client does not pick up changed hooks, start a new session or restart it. Older clients that do not load the shared hooks cannot collect through this adapter.
+Fresh Linux CLI processes loaded workspace hooks during live verification. Minimum supported App and IDE versions and `Stop` delivery on other cancellation paths remain unverified. When a client does not pick up changed hooks, start a new session or restart it. Older clients that do not load the shared hooks cannot collect through this adapter.
 
 ## Verification matrix
 
 | Surface or platform | Verification |
 | --- | --- |
-| Linux `agy 1.5.27` | Live loopback E2E and Guance cloud verification passed. `owl` confirmed traces in `AM::agent_trace` and all four GTrace metric families in `M::agent_runtime`. |
-| Antigravity App 2.0 | Live end-to-end verification passed on macOS with `v0.1.36-rc1`. |
-| Antigravity IDE | Live end-to-end verification passed on macOS with `v0.1.36-rc1`. The shared-root surface fix has fixture coverage. |
-| macOS | AMD64 and ARM64 cross-builds verified. The shared-root surface fix awaits native verification. |
-| Windows | AMD64 and ARM64 cross-builds verified. Native hook execution and client runtime unverified. |
+| Linux x86_64, `agy 1.5.27` | Live loopback end-to-end and Guance cloud verification passed. `owl` confirmed traces in `AM::agent_trace` and all four GTrace metric families in `M::agent_runtime`. |
+| macOS Apple Silicon (ARM64) | Live verification in Guance passed for Antigravity App 2.0 (`desktop`), Antigravity IDE (`ide`), and `agy` (`cli`). It confirmed IDE attribution on the shared `~/.gemini/antigravity` root and complete capture of a multi-hundred-character response. |
+| Windows x86_64 | Live hook execution and Guance trace ingestion passed for Antigravity App (`desktop`), IDE (`ide`), and CLI (`cli`) after correcting the hook command to `"<exe>" hook antigravity <Event>`. A fresh end-to-end Windows installer check is pending for `v0.1.36-rc4`. |
+| Linux ARM64, macOS Intel (x86_64), and Windows ARM64 | Cross-builds verified. Live client behavior is unverified. |
+| Hook reload in an already-running session | Unverified. |

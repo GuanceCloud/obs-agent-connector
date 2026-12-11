@@ -13,13 +13,12 @@ import (
 )
 
 func TestAntigravityHookSchemaAndQuoting(t *testing.T) {
-	unixPath := "/fixture/O'Brien & tools/$connector"
-	windowsPath := `C:\Fixture & Tools (x64)\obs-agent-connector.exe`
-	for _, test := range []struct{ goos, path, command string }{
-		{"linux", unixPath, `'/fixture/O'"'"'Brien & tools/$connector' hook antigravity Stop`},
-		{"windows", windowsPath, `""C:\Fixture & Tools (x64)\obs-agent-connector.exe" hook antigravity Stop"`},
+	for _, test := range []struct{ name, goos, path, quotedPath string }{
+		{"linux", "linux", "/fixture/O'Brien & tools/$connector", `'/fixture/O'"'"'Brien & tools/$connector'`},
+		{"windows spaces", "windows", `C:\Program Files\obs-agent-connector\obs-agent-connector.exe`, `"C:\Program Files\obs-agent-connector\obs-agent-connector.exe"`},
+		{"windows shell characters", "windows", `C:\Fixture & Tools (x64)\obs-agent-connector.exe`, `"C:\Fixture & Tools (x64)\obs-agent-connector.exe"`},
 	} {
-		t.Run(test.goos, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			body, err := antigravityHookEntry(test.path, test.goos)
 			if err != nil {
 				t.Fatal(err)
@@ -28,15 +27,19 @@ func TestAntigravityHookSchemaAndQuoting(t *testing.T) {
 			if err := json.Unmarshal(body, &events); err != nil || len(events) != 5 {
 				t.Fatal("expected five hook events")
 			}
+			checkHandler := func(event string, handler antigravityHandler) {
+				t.Helper()
+				want := antigravityHandler{Type: "command", Command: test.quotedPath + " hook antigravity " + event, Timeout: 5}
+				if handler != want {
+					t.Errorf("%s handler = %+v, want %+v", event, handler, want)
+				}
+			}
 			for _, event := range []string{"PreInvocation", "PostInvocation", "Stop"} {
 				var handlers []antigravityHandler
-				if err := json.Unmarshal(events[event], &handlers); err != nil || len(handlers) != 1 ||
-					handlers[0].Type != "command" || handlers[0].Timeout != 5 || handlers[0].Command == "" {
+				if err := json.Unmarshal(events[event], &handlers); err != nil || len(handlers) != 1 {
 					t.Fatalf("%s needs a flat command handler array", event)
 				}
-				if event == "Stop" && handlers[0].Command != test.command {
-					t.Fatalf("Stop command = %q, want %q", handlers[0].Command, test.command)
-				}
+				checkHandler(event, handlers[0])
 			}
 			for _, event := range []string{"PreToolUse", "PostToolUse"} {
 				var groups []struct {
@@ -44,15 +47,20 @@ func TestAntigravityHookSchemaAndQuoting(t *testing.T) {
 					Hooks   []antigravityHandler `json:"hooks"`
 				}
 				if err := json.Unmarshal(events[event], &groups); err != nil || len(groups) != 1 ||
-					groups[0].Matcher != "*" || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Type != "command" {
+					groups[0].Matcher != "*" || len(groups[0].Hooks) != 1 {
 					t.Fatalf("%s needs a matcher group for every tool", event)
 				}
+				checkHandler(event, groups[0].Hooks[0])
 			}
 		})
 	}
-	for _, path := range []string{`C:\path%PATH%\obs.exe`, `C:\path!name!\obs.exe`} {
+}
+
+func TestAntigravityRejectsUnsafeWindowsHookPaths(t *testing.T) {
+	for _, character := range []rune{'"', '%', '!', '\r', '\n', '\x00'} {
+		path := `C:\fixture` + string(character) + `path\obs-agent-connector.exe`
 		if _, err := antigravityHookEntry(path, "windows"); err == nil {
-			t.Fatal("cmd expansion characters were accepted in the hook path")
+			t.Errorf("Windows hook path accepted invalid character %q", character)
 		}
 	}
 }

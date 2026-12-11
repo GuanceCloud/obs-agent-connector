@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
@@ -267,6 +269,99 @@ func TestUninstallKeepConfigPreservesManagedConfigAndRemovesHookLog(t *testing.T
 	}
 	if body, err := os.ReadFile(desktopConfig); err != nil || string(body) != desktopConfigBody {
 		t.Fatalf("uninstall changed Desktop config with no machine files: %v", err)
+	}
+}
+
+func TestAntigravityUninstallAndPurge(t *testing.T) {
+	const userHook = `{"Stop":[{"command":"fixture status"}]}`
+	const adapterConfig = `{"enabled":false}`
+	const globalConfig = `{}`
+	const binary = "fixture connector"
+	for _, test := range []struct {
+		name                             string
+		args                             []string
+		state, keepConfig, keepConnector bool
+	}{
+		{name: "uninstall", args: []string{"uninstall", "--yes"}, state: true},
+		{name: "uninstall keep config", args: []string{"uninstall", "--yes", "--keep-config"}, state: true, keepConfig: true},
+		{name: "remove purge", args: []string{"remove", "antigravity", "--yes", "--purge-config"}, state: true, keepConnector: true},
+		{name: "remove purge without state", args: []string{"remove", "antigravity", "--yes", "--purge-config"}, keepConnector: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			executable := filepath.Join(home, ".local", "bin", "obs-agent-connector")
+			isolateUninstall(t, home, executable)
+			root := filepath.Join(home, agentfiles.RootDirectoryName)
+			globalPath := filepath.Join(root, configFileName)
+			dir := agentfiles.Directory(home, "antigravity")
+			configPath := agentfiles.ConfigPath(home, "antigravity")
+			logPath := agentfiles.HookLogPath(home, "antigravity")
+			stateDir := filepath.Join(dir, "state")
+			hookPath := antigravity.HooksPath(home)
+			files := map[string]string{
+				executable: binary, globalPath: globalConfig, configPath: adapterConfig,
+				logPath: `{"message":"hook invoked"}` + "\n", hookPath: `{"orca-status":` + userHook + `}`,
+			}
+			if test.state {
+				for _, name := range []string{"journal/conversation.jsonl", "queue/event.json", "uploads/turn/traces.json", "locks/aa.lock"} {
+					files[filepath.Join(stateDir, filepath.FromSlash(name))] = "fixture state"
+				}
+			}
+			for path, body := range files {
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := telemetryinstall.InstallAntigravity(telemetryinstall.CodexOptions{Home: home, SourceExecutable: executable, NoConfig: true}); err != nil {
+				t.Fatal(err)
+			}
+			if hooks, err := antigravity.ReadHookSettings(hookPath); err != nil || hooks[antigravity.ManagedHookName] == nil {
+				t.Fatalf("missing managed hook before removal: %v", err)
+			}
+
+			if err := Run(test.args); err != nil {
+				t.Fatal(err)
+			}
+			hooks, err := antigravity.ReadHookSettings(hookPath)
+			if err != nil || len(hooks) != 1 || hooks[antigravity.ManagedHookName] != nil {
+				t.Fatalf("expected only the unrelated hook after removal: %v", err)
+			}
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, hooks["orca-status"]); err != nil || compact.String() != userHook {
+				t.Fatalf("removal changed the unrelated hook: %v", err)
+			}
+
+			absent := []string{logPath, stateDir}
+			kept := make(map[string]string)
+			if test.keepConfig {
+				kept[configPath] = adapterConfig
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != 1 || entries[0].Name() != agentfiles.ConfigFileName {
+					t.Fatalf("expected only the retained config in the Antigravity directory: %v", err)
+				}
+			} else {
+				absent = append(absent, configPath, dir)
+			}
+			if test.keepConfig || test.keepConnector {
+				kept[globalPath] = globalConfig
+			} else {
+				absent = append(absent, globalPath, root)
+			}
+			if test.keepConnector {
+				kept[executable] = binary
+			} else {
+				absent = append(absent, executable)
+			}
+			assertUninstallFiles(t, kept)
+			for _, path := range absent {
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("expected %s to be absent after removal: %v", path, err)
+				}
+			}
+		})
 	}
 }
 

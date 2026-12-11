@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/hooklog"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
@@ -343,10 +344,43 @@ func TestConcurrentDuplicateStopsAndStaleClaim(t *testing.T) {
 	}
 }
 
+func TestUploadDiagnostics(t *testing.T) {
+	const prompt = "What is two plus two?"
+	const token = "fixture-upload-token"
+	r := newReceiver(t)
+	h := newHarness(t, r.URL, map[string]any{"headers": map[string]string{"X-Token": token}})
+	path := useFixture(t, "single-turn", "antigravity-cli")
+	id := h.hook(t, path, stop, 1000, map[string]any{"terminationReason": "NO_TOOL_CALL", "lastUserInput": prompt})
+	if err := processJob(h.store, h.config, id, RunOptions{SkipWait: true}); err != nil {
+		t.Fatal(err)
+	}
+	wires := r.snapshot()
+	if len(wires) != 2 {
+		t.Fatalf("got %d requests, want two", len(wires))
+	}
+	sessionHash, turnHash := digest(fixtureSession)[:12], digest("turn:0")[:12]
+	// This turn has three spans and five metric points across four metric families.
+	assertDiagnosticLog(t, h.config.LogFile, []diagnosticLogEntry{
+		{hooklog.HookInvoked, map[string]any{"event": stop, "session_id_hash": sessionHash, "surface": "cli"}},
+		{hooklog.ParsedTranscript, map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "surface": "cli", "final_status": "completed", "spans": 3, "metrics": 5,
+		}},
+		{hooklog.UploadedSpans, map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "status": http.StatusOK, "spans": 3, "bytes": len(wires[0].body),
+		}},
+		{hooklog.UploadedMetrics, map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "status": http.StatusOK, "metrics": 5, "bytes": len(wires[1].body),
+		}},
+		{"turn uploaded", map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "surface": "cli", "final_status": "completed",
+		}},
+	}, fixtureSession, "turn:0", path, prompt, token, "Two plus two is four.")
+}
+
 func TestMetricsOnlyRetrySurvivesMissingTranscript(t *testing.T) {
 	r := newReceiver(t)
 	h := newHarness(t, r.URL, nil)
-	path := useFixture(t, "single-turn", "antigravity")
+	path := useFixture(t, "single-turn", "antigravity-ide")
 	id := h.stop(t, path, 1000, "NO_TOOL_CALL")
 	r.metricError.Store(true)
 	if err := processJob(h.store, h.config, id, RunOptions{SkipWait: true}); !errors.Is(err, errUpload) {
@@ -387,8 +421,21 @@ func TestMetricsOnlyRetrySurvivesMissingTranscript(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(uploadDir, "completed.json")); err != nil {
 		t.Fatal(err)
 	}
-	log, err := os.ReadFile(cfg.LogFile)
-	if err != nil || bytes.Contains(log, []byte("fixture-receiver-private-body")) || bytes.Contains(log, []byte(path)) {
-		t.Fatal("worker diagnostics exposed receiver content or the transcript path")
-	}
+	sessionHash, turnHash := digest(fixtureSession)[:12], digest("turn:0")[:12]
+	assertDiagnosticLog(t, cfg.LogFile, []diagnosticLogEntry{
+		{hooklog.HookInvoked, map[string]any{"event": stop, "session_id_hash": sessionHash, "surface": "ide"}},
+		{hooklog.ParsedTranscript, map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "surface": "ide", "final_status": "completed", "spans": 3, "metrics": 5,
+		}},
+		{hooklog.UploadedSpans, map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "status": http.StatusOK, "spans": 3, "bytes": len(first[0].body),
+		}},
+		{"signal upload failed", map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "signal": "metrics", "status": http.StatusServiceUnavailable,
+		}},
+		{hooklog.UploadedMetrics, map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "status": http.StatusOK, "bytes": len(after[2].body),
+		}},
+		{"turn uploaded", map[string]any{"session_id_hash": sessionHash, "turn_id_hash": turnHash}},
+	}, fixtureSession, "turn:0", path, "fixture-receiver-private-body")
 }
