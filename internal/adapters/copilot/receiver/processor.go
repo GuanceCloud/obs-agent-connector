@@ -266,27 +266,47 @@ func (p *Processor) work() {
 		close(p.done)
 	}()
 	defer r.client.CloseIdleConnections()
+	drainPrepared := false
 	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		default:
+		}
 		p.wakeups.Add(1)
-		if p.closing.Load() {
+		draining := p.closing.Load()
+		if draining && !drainPrepared {
 			r.stateMu.Lock()
 			for _, t := range r.traces {
 				t.Due = r.now()
 			}
 			r.stateMu.Unlock()
+			// Apply the settle override once. An attempted incomplete trace
+			// must keep its future Due while later iterations drain the rest.
+			drainPrepared = true
 		}
+		budgetExhausted := true
 		for i := 0; i < 32; i++ {
 			r.processMu.Lock()
 			a, _ := r.prepareOne()
 			b, _ := r.uploadOne()
 			r.processMu.Unlock()
 			if !a && !b {
+				budgetExhausted = false
 				break
 			}
 		}
-		closing := p.closing.Load()
+		if !draining && p.closing.Load() {
+			// Close can arrive after this iteration's settle check. Revisit
+			// complete traces with their Due advanced before dropping leftovers.
+			continue
+		}
 		r.stateMu.Lock()
-		if closing {
+		if draining {
+			if budgetExhausted {
+				r.stateMu.Unlock()
+				continue
+			}
 			for id := range r.traces {
 				r.dropTraceLocked(id, "shutdown omitted incomplete native spans", r.now())
 			}
@@ -353,8 +373,8 @@ func (p *Processor) nextWorkLocked() (time.Duration, bool) {
 // all memory. Incomplete turns are dropped rather than inferred as successful.
 func (p *Processor) Close(ctx context.Context) error {
 	defer p.engine.client.CloseIdleConnections()
-	p.closing.Store(true)
 	p.engine.admissionClosed.Store(true)
+	p.closing.Store(true)
 	p.engine.notify()
 	var err error
 	select {
