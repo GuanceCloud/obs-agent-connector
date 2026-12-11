@@ -558,7 +558,7 @@ func TestNormalizedTurnUsesStepIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, ok, err := waitForTurn(h.store, job, h.config.collector(h.config.contentLimit()), RunOptions{SkipWait: true})
+	turn, ok, err := waitForTurn(h.store, job, h.config.collector(h.config.MaxChars), RunOptions{SkipWait: true})
 	if err != nil || !ok || turn.TurnID != "turn:0" || turn.SessionID != fixtureSession ||
 		turn.AgentRuntime != "antigravity" || turn.FinalStatus != model.FinalStatusCompleted || turn.Usage != (model.Usage{}) {
 		t.Fatalf("incorrect normalized identity or usage: %v", err)

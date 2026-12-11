@@ -23,7 +23,7 @@ func TestRedactionBeforeLimitsAndCaptureModes(t *testing.T) {
 	for _, test := range []struct {
 		mode       string
 		wantLength int
-	}{{"none", 0}, {"preview", 256}, {"full", 600}} {
+	}{{"none", 0}, {"preview", 600}, {"full", 600}} {
 		t.Run(test.mode, func(t *testing.T) {
 			r := newReceiver(t)
 			h := newHarness(t, r.URL, map[string]any{"captureContent": test.mode, "maxChars": 600})
@@ -84,6 +84,118 @@ func TestRedactionBeforeLimitsAndCaptureModes(t *testing.T) {
 				}
 			} else if stringAttr(tool.Attributes, "tool_command") != "run --api-key [REDACTED] Bearer [REDACTED]" {
 				t.Fatal("safe command was not exported after journal replay")
+			}
+		})
+	}
+}
+
+func TestExportedContentLimits(t *testing.T) {
+	const secret = "fixture-output-header-credential"
+	answer := "# Search summary and tool notes:\n" +
+		strings.Repeat("The café's notes describe how to prepare the sample. ", 16) + "\nThe last detail remains visible."
+	searchResult := "# Synthetic search results\n" +
+		strings.Repeat("A café entry lists the sample and its source. ", 20) + "\nEnd of the search results."
+	for _, test := range []struct {
+		name, mode string
+		maxChars   int
+		redact     bool
+	}{
+		{"default preview preserves long output", "preview", 0, false},
+		{"preview clips after redaction", "preview", 300, true},
+		{"none suppresses content", "none", 0, true},
+		{"full preserves output within the limit", "full", 1000, false},
+		{"full respects the configured limit", "full", 600, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := map[string]any{"captureContent": test.mode}
+			if test.maxChars > 0 {
+				config["maxChars"] = test.maxChars
+			}
+			fixture := func(text string) (raw, want string) {
+				raw, want = text, text
+				if test.redact {
+					// The raw credential crosses the 300-rune boundary. Its mask
+					// leaves room for text after it only if redaction runs first.
+					prefix := strings.Repeat("é", 264) + "\nX-Token"
+					raw = prefix + ": " + secret + "\n" + text
+					want = prefix + "=[REDACTED]\n" + text
+				}
+				if test.mode == "none" {
+					return raw, ""
+				}
+				if test.maxChars > 0 {
+					runes := []rune(want)
+					want = string(runes[:min(len(runes), test.maxChars)])
+				}
+				return raw, want
+			}
+			rawAnswer, wantAnswer := fixture(answer)
+			rawResult, wantResult := fixture(searchResult)
+
+			r := newReceiver(t)
+			h := newHarness(t, r.URL, config)
+			if test.maxChars == 0 && h.config.MaxChars != 20_000 {
+				t.Fatalf("default maxChars = %d, want 20000", h.config.MaxChars)
+			}
+			transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+			writeSteps(t, transcript, baseUser("Summarize the search results."),
+				basePlanner(1, "DONE", map[string]any{"tool_calls": []any{map[string]any{"name": "search_web"}}}),
+				map[string]any{"step_index": 2, "type": "GENERIC", "status": "DONE", "content": rawResult},
+				basePlanner(3, "DONE", map[string]any{"content": rawAnswer}),
+			)
+			if err := processJob(h.store, h.config, h.stop(t, transcript, 1000, "NO_TOOL_CALL"), RunOptions{SkipWait: true}); err != nil {
+				t.Fatal(err)
+			}
+			wires := r.snapshot()
+			if len(wires) != 2 {
+				t.Fatalf("expected two signals, got %d", len(wires))
+			}
+			if bytes.Contains(wires[0].body, []byte(secret)) {
+				t.Fatal("fixture credential reached the trace export")
+			}
+			spans := traceRequest(t, wires[0]).ResourceSpans[0].ScopeSpans[0].Spans
+			root := spanNamed(t, spans, "invoke_agent")
+			wantLength := int64(utf8.RuneCountInString(rawAnswer))
+			if test.mode == "none" {
+				wantLength = -1
+			}
+			if got := intAttr(root.Attributes, "output_length"); got != wantLength {
+				t.Errorf("output_length = %d, want %d", got, wantLength)
+			}
+			for _, output := range []struct{ name, text string }{
+				{"invoke_agent", wantAnswer}, {"assistant", wantAnswer}, {"tool:search_web", wantResult},
+			} {
+				span := spanNamed(t, spans, output.name)
+				wantPreview := strings.Join(strings.Fields(output.text), " ")
+				for _, key := range []string{"output_preview", "gtrace.observation.output"} {
+					if got := stringAttr(span.Attributes, key); got != wantPreview {
+						t.Errorf("%s %s differs from expected %d-rune preview (got %d runes)", output.name, key,
+							utf8.RuneCountInString(wantPreview), utf8.RuneCountInString(got))
+					}
+				}
+				if output.name == "tool:search_web" {
+					if got := stringAttr(span.Attributes, "gen_ai.tool.call.result"); got != output.text {
+						t.Error("search result differs from expected exported text")
+					}
+					continue
+				}
+
+				messages := stringAttr(span.Attributes, "gen_ai.output.messages")
+				if output.text == "" {
+					if messages != "" {
+						t.Errorf("%s exported output messages with capture disabled", output.name)
+					}
+					continue
+				}
+				var decoded []struct {
+					Parts []struct{ Content string }
+				}
+				if err := json.Unmarshal([]byte(messages), &decoded); err != nil || len(decoded) != 1 || len(decoded[0].Parts) != 1 {
+					t.Fatalf("%s has invalid output messages: %v", output.name, err)
+				}
+				if got := decoded[0].Parts[0].Content; got != output.text {
+					t.Errorf("%s output message differs from expected exported text", output.name)
+				}
 			}
 		})
 	}

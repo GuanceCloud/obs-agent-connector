@@ -45,7 +45,7 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 		return err
 	}
 
-	collector := cfg.collector(cfg.contentLimit())
+	collector := cfg.collector(cfg.MaxChars)
 	var turn model.Turn
 	if job.TurnID == "" {
 		var ok bool

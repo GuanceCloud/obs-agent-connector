@@ -33,7 +33,7 @@ The `antigravity-cli` and `antigravity-ide` transcript path segments identify `c
 
 ## Configuration and limits
 
-Runtime configuration lives at `~/.obs-agent-connector/antigravity/gtrace.json`. Set `captureContent` to `none`, `preview`, or `full`. The adapter protects captured content before writing journal records or exporting it. The journal and queue have file and age limits. Delayed or incomplete transcript writes can defer collection. A retry can reuse saved metrics within the retention window. Ambiguous tool correlations and unfinished turns are omitted. The adapter gives subagent calls tool spans and does not infer cross-trace parentage between independent sessions.
+Runtime configuration lives at `~/.obs-agent-connector/antigravity/gtrace.json`. Set `captureContent` to `none`, `preview`, or `full`. The `maxChars` setting limits exported text after redaction in both `preview` and `full` modes. The default is 20,000 characters and the maximum is 100,000. The adapter protects captured content before writing journal records or exporting it. The journal and queue have file and age limits. Delayed or incomplete transcript writes can defer collection. A retry can reuse saved metrics within the retention window. Ambiguous tool correlations and unfinished turns are omitted. The adapter gives subagent calls tool spans and does not infer cross-trace parentage between independent sessions.
 
 Updates preserve the runtime configuration. Default removal keeps configuration and upload state and clears the connector's named hook entry. Add `--purge-config` to remove the managed configuration and state directory.
 

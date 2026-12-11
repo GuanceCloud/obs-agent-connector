@@ -94,7 +94,7 @@ func RunCLIWithOptions(args []string, options RunOptions) int {
 		now = time.Now
 	}
 	at := now()
-	collector := cfg.collector(cfg.contentLimit())
+	collector := cfg.collector(cfg.MaxChars)
 	event := makeJournalEvent(in, collector, at)
 	// Capture ancestry before the worker detaches from the host process tree.
 	event.Surface = detectSurface(in.TranscriptPath, options.surfaceProbe)
@@ -114,13 +114,6 @@ func RunCLIWithOptions(args []string, options RunOptions) int {
 		}
 	}
 	return 0
-}
-
-func (c Config) contentLimit() int {
-	if c.CaptureContent == "preview" {
-		return min(c.MaxChars, 256)
-	}
-	return c.MaxChars
 }
 
 func mayHavePreviousTurn(in hookInput) bool {
