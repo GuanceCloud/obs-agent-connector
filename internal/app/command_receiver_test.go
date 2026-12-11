@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +11,7 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 )
 
-func TestReceiverCapabilitiesDoesNotTouchConfigurationOrServices(t *testing.T) {
+func TestReceiverHelpDoesNotTouchConfigurationOrServices(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 	configPath := filepath.Join(home, "custom", "connector.json")
@@ -28,32 +27,24 @@ func TestReceiverCapabilitiesDoesNotTouchConfigurationOrServices(t *testing.T) {
 	}
 	oldStop, oldReconcile := stopReceiver, reconcileReceiver
 	t.Cleanup(func() { stopReceiver, reconcileReceiver = oldStop, oldReconcile })
-	stopReceiver = func(receiver.Service) error { t.Fatal("capability probe stopped a service"); return nil }
-	reconcileReceiver = func(receiver.Service) error { t.Fatal("capability probe reconciled a service"); return nil }
+	stopReceiver = func(receiver.Service) error { t.Fatal("help probe stopped a service"); return nil }
+	reconcileReceiver = func(receiver.Service) error { t.Fatal("help probe reconciled a service"); return nil }
 	output := captureStdout(t, func() {
-		if err := receiverCommand([]string{"capabilities"}); err != nil {
+		if err := receiverCommand([]string{"--help"}); err != nil {
 			t.Fatal(err)
 		}
 	})
-	var result struct {
-		InPlaceRestart bool `json:"in_place_restart"`
-	}
-	if err := json.Unmarshal([]byte(output), &result); err != nil || !result.InPlaceRestart {
-		t.Fatalf("missing read-only installer capability: %q, %v", output, err)
-	}
-	for _, args := range [][]string{{"capabilities", "--config", configPath}, {"capabilities", "unexpected"}} {
-		if err := receiverCommand(args); err == nil {
-			t.Fatalf("capability probe accepted arguments: %v", args)
-		}
+	if !strings.Contains(output, "Shared OTLP/HTTP receiver") {
+		t.Fatalf("missing receiver help: %q", output)
 	}
 	for _, path := range []string{configPath, ownerPath} {
 		body, err := os.ReadFile(path)
 		if err != nil || string(body) != "invalid JSON must not be read or replaced" {
-			t.Fatalf("capability probe changed %s", path)
+			t.Fatalf("help probe changed %s", path)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(ownerPath), "service.lock")); !os.IsNotExist(err) {
-		t.Fatal("capability probe created a service lock")
+		t.Fatal("help probe created a service lock")
 	}
 }
 

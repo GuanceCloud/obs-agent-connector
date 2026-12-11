@@ -113,6 +113,40 @@ func TestServiceLifecycleUsesUserManagers(t *testing.T) {
 	}
 }
 
+func TestServiceWindowsTaskNamesAreScopedToUserIdentity(t *testing.T) {
+	s, _ := testUserService(t, "windows")
+	s.userID = "S-1-5-21-111-222-333-1001"
+	first, err := s.paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.paths()
+	if err != nil || first.id != again.id {
+		t.Fatal("scheduled task name is not stable for the same user", err)
+	}
+	s.userID = "S-1-5-21-111-222-333-1002"
+	second, err := s.paths()
+	if err != nil || first.id == second.id {
+		t.Fatal("different users share a machine-wide scheduled task name", err)
+	}
+	if !strings.HasPrefix(first.id, "obs-agent-connector-receiver-") || strings.ContainsAny(first.id, "\\/\"' \r\n") {
+		t.Fatal("scheduled task name contains an unsafe user identity")
+	}
+}
+
+func TestServiceLinuxIgnoresRelativeXDGConfigHome(t *testing.T) {
+	s, _ := testUserService(t, "linux")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join("relative", "config"))
+	p, err := s.paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(s.homeDir, ".config", "systemd", "user", p.id)
+	if !filepath.IsAbs(p.definition) || p.definition != want {
+		t.Fatalf("relative XDG path escaped the user's config directory: %q", p.definition)
+	}
+}
+
 func TestServiceKeepsConfigAndRecoversCustomOwnerPath(t *testing.T) {
 	s, _ := testUserService(t, "darwin")
 	if err := s.Reconcile(); err != nil {
@@ -378,48 +412,39 @@ func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
 	}
 }
 
-func TestServiceReconcileRefreshesLegacyExecutableRecordOnce(t *testing.T) {
+func TestServiceRejectsIncompleteOwnershipDigests(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
-		t.Run(platform, func(t *testing.T) {
-			s, r := testUserService(t, platform)
-			if err := s.Reconcile(); err != nil {
-				t.Fatal(err)
-			}
-			p, err := s.paths()
-			if err != nil {
-				t.Fatal(err)
-			}
-			definition := snapshotServiceFile(t, p.definition)
-			owner, err := s.checkOwner(p)
-			if err != nil || owner == nil {
-				t.Fatalf("read service owner: %#v, %v", owner, err)
-			}
-			owner.ExecutableHash = ""
-			body, err := json.Marshal(owner)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := writeServiceFile(p.owner, body, 0600); err != nil {
-				t.Fatal(err)
-			}
-			before := len(r.calls)
-			if err := s.Reconcile(); err != nil {
-				t.Fatal(err)
-			}
-			assertOnlyServiceRestart(t, platform, p, r.calls[before:])
-			definition.assertUnchanged(t, p.definition)
-			owner, err = s.checkOwner(p)
-			if err != nil || owner == nil || owner.ExecutableHash != fmt.Sprintf("%x", sha256.Sum256([]byte("test binary"))) {
-				t.Fatalf("legacy executable digest was not migrated: %#v, %v", owner, err)
-			}
-			before = len(r.calls)
-			if err := s.Reconcile(); err != nil {
-				t.Fatal(err)
-			}
-			if len(r.calls) != before {
-				t.Fatal("migrated executable record restarted the service again")
-			}
-		})
+		for _, field := range []string{"executable", "definition"} {
+			t.Run(platform+"/"+field, func(t *testing.T) {
+				s, r := testUserService(t, platform)
+				if err := s.Reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				p, _ := s.paths()
+				owner, err := s.checkOwner(p)
+				if err != nil || owner == nil {
+					t.Fatalf("read service owner: %#v, %v", owner, err)
+				}
+				if field == "executable" {
+					owner.ExecutableHash = ""
+				} else {
+					owner.DefinitionHash = "not-a-sha256"
+				}
+				body, _ := json.Marshal(owner)
+				if err := writeServiceFile(p.owner, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				definition := snapshotServiceFile(t, p.definition)
+				before := len(r.calls)
+				if err := s.Reconcile(); err == nil {
+					t.Fatal("incomplete ownership record was accepted")
+				}
+				if len(r.calls) != before {
+					t.Fatal("invalid ownership invoked a service manager")
+				}
+				definition.assertUnchanged(t, p.definition)
+			})
+		}
 	}
 }
 

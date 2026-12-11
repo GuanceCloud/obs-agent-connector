@@ -385,16 +385,6 @@ fi
 
 receiver_new_capable=0
 if "$tmp_dir/$binary_name" receiver --help >/dev/null 2>&1; then receiver_new_capable=1; fi
-receiver_in_place_restart=0
-if [ "$receiver_new_capable" -eq 1 ]; then
-  if receiver_capabilities="$("$tmp_dir/$binary_name" receiver capabilities 2>/dev/null)"; then
-    # Older binaries may return success and ordinary help for an unknown
-    # command. Only accept the documented JSON object, with JSON whitespace.
-    if printf '%s' "$receiver_capabilities" | tr '\r\n' '  ' | LC_ALL=C grep -Eq '^[[:space:]]*\{[[:space:]]*"in_place_restart"[[:space:]]*:[[:space:]]*true[[:space:]]*\}[[:space:]]*$'; then
-      receiver_in_place_restart=1
-    fi
-  fi
-fi
 if [ -f "$HOME/.obs-agent-connector/receiver/service-owner.json" ]; then
   receiver_resume_owned=1
   if [ "$receiver_new_capable" -eq 0 ]; then
@@ -409,9 +399,6 @@ if [ -f "$INSTALL_DIR/$APP_NAME" ]; then
   if "$INSTALL_DIR/$APP_NAME" receiver --help >/dev/null 2>&1; then
     receiver_old_capable=1
     receiver_upgrade_pending=1
-    if [ "$receiver_in_place_restart" -eq 0 ]; then
-      "$INSTALL_DIR/$APP_NAME" receiver prepare-upgrade
-    fi
   elif [ "$receiver_resume_owned" -eq 1 ]; then
     echo "The installed binary cannot safely stop the registered receiver service." >&2
     exit 1

@@ -59,15 +59,6 @@ See docs/receiver.md for destination, authentication, and resource settings.
 		return nil
 	}
 	command := args[0]
-	if command == "capabilities" {
-		if len(args) != 1 {
-			return errors.New("receiver capabilities does not accept arguments")
-		}
-		// Installers probe the downloaded executable before replacing a running
-		// receiver. This must not resolve configuration or contact a manager.
-		_, err := fmt.Fprintln(os.Stdout, `{"in_place_restart":true}`)
-		return err
-	}
 	switch command {
 	case "configure", "status", "enable", "disable", "remove", "run", "reconcile", "prepare-upgrade":
 	default:

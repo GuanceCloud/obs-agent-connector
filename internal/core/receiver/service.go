@@ -49,7 +49,7 @@ type serviceDefinition struct {
 	Owner          string `json:"owner"`
 	ConfigPath     string `json:"config_path"`
 	Executable     string `json:"executable"`
-	ExecutableHash string `json:"executable_sha256,omitempty"`
+	ExecutableHash string `json:"executable_sha256"`
 	Platform       string `json:"platform"`
 	DefinitionHash string `json:"definition_sha256"`
 	DefinitionPath string `json:"definition_path"`
@@ -353,12 +353,21 @@ func (s Service) paths() (servicePaths, error) {
 	case "linux":
 		p.id = "obs-agent-connector-receiver.service"
 		configHome := os.Getenv("XDG_CONFIG_HOME")
-		if configHome == "" {
+		// XDG paths must be absolute. A relative value must never put the
+		// service definition under whichever directory invoked the connector.
+		if !filepath.IsAbs(configHome) {
 			configHome = filepath.Join(p.home, ".config")
 		}
 		p.definition = filepath.Join(configHome, "systemd", "user", p.id)
 	case "windows":
-		p.id = "obs-agent-connector-receiver"
+		identity := s.uid()
+		if identity == "" {
+			return p, errors.New("cannot resolve user ID for receiver scheduled task")
+		}
+		// Task Scheduler names are machine-wide, unlike launchd GUI domains
+		// and systemd user managers. Scope the task to the current user's SID.
+		userHash := sha256.Sum256([]byte(identity))
+		p.id = "obs-agent-connector-receiver-" + hex.EncodeToString(userHash[:16])
 		p.definition = filepath.Join(base, "service-task.xml")
 	default:
 		return p, fmt.Errorf("receiver user services are unsupported on %s", p.platform)
@@ -431,6 +440,9 @@ func (s Service) checkOwner(p servicePaths) (*serviceDefinition, error) {
 	if json.Unmarshal(body, &owner) != nil || owner.Owner != serviceOwner || owner.Platform != p.platform {
 		return nil, errors.New("invalid receiver service ownership record")
 	}
+	if !validServiceDigest(owner.ExecutableHash) || !validServiceDigest(owner.DefinitionHash) {
+		return nil, errors.New("invalid receiver service ownership digests")
+	}
 	if owner.ConfigPath != p.config {
 		return nil, fmt.Errorf("receiver service already belongs to a different config: %s", owner.ConfigPath)
 	}
@@ -449,6 +461,11 @@ func (s Service) checkOwner(p servicePaths) (*serviceDefinition, error) {
 		return nil, errors.New("receiver service file was modified outside the connector; refusing to replace or remove it")
 	}
 	return &owner, nil
+}
+
+func validServiceDigest(value string) bool {
+	decoded, err := hex.DecodeString(value)
+	return err == nil && len(decoded) == sha256.Size
 }
 
 func (s Service) run(name string, args ...string) ([]byte, error) {
