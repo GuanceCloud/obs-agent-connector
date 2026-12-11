@@ -15,6 +15,7 @@ import (
 	claudeconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/config"
 	codebuddyconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codebuddy/config"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/activation"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	kiroconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/kiro/config"
 	qwenworkconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/qwenwork/config"
 	sharedreceiver "github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
@@ -56,6 +57,8 @@ func TestCopilotActivationProcessHelper(t *testing.T) {
 			os.Exit(91)
 		}
 		os.Exit(activation.RunCLI(args[3:]))
+	case "harness":
+		os.Exit(activation.RuntimeShim(args[1:]))
 	case "snapshot":
 		if len(args) != 2 {
 			os.Exit(92)
@@ -68,6 +71,92 @@ func TestCopilotActivationProcessHelper(t *testing.T) {
 		os.Exit(93)
 	}
 	os.Exit(0)
+}
+
+func TestCopilotVSCodeActivationUsesOnlyItsOwnRuntime(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", filepath.Join(home, "connector.json"))
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connector := filepath.Join(home, "connector", "obs-agent-connector")
+	shimName := activation.RuntimeShimName
+	if runtime.GOOS == "windows" {
+		connector += ".exe"
+		shimName += ".exe"
+	}
+	profile := filepath.Join(home, ".bashrc")
+	originalProfile := []byte("# Existing CLI profile must remain untouched.\nfunction copilot { echo customer; }\n")
+	writeFile(t, profile, originalProfile)
+	settings := filepath.Join(home, "settings.json")
+	originalSettings := []byte(`{"editor.fontSize":14}`)
+	writeFile(t, settings, originalSettings)
+	cliSettings := filepath.Join(home, ".copilot", "settings.json")
+	result, err := telemetryinstall.InstallCopilot(telemetryinstall.CopilotOptions{
+		Target: copilottarget.VSCode,
+		CodexOptions: telemetryinstall.CodexOptions{
+			Home: home, SourceExecutable: testBinary, DestinationExecutable: connector,
+			Endpoint: "https://vscode-cloud.example.invalid", XToken: "synthetic-vscode-token",
+		},
+		HarnessCommand: testBinary, CLIProfileFiles: []string{profile},
+		VSCodeSettingsFiles:      []string{settings},
+		SharedReceiverConfigFile: filepath.Join(home, "receiver.json"),
+		StartSharedReceiver:      func(string, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.CLICommand != "" || len(result.CLIProfileFiles) != 0 {
+		t.Fatal("VS Code installation configured a CLI entry point")
+	}
+	if got := readCopilotProcessFile(t, profile); !bytes.Equal(got, originalProfile) {
+		t.Fatal("VS Code installation changed the CLI profile")
+	}
+	if _, err := os.Stat(cliSettings); !os.IsNotExist(err) {
+		t.Fatal("VS Code installation created CLI product settings")
+	}
+	var configured map[string]any
+	if err := json.Unmarshal(readCopilotProcessFile(t, settings), &configured); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(home, ".obs-agent-connector", copilottarget.VSCode, shimName)
+	if configured["chat.agentHost.copilot.runtimePath"] != shim {
+		t.Fatal("VS Code settings selected an unrelated runtime shim")
+	}
+	report := filepath.Join(home, "runtime-child.json")
+	args := []string{"-test.run=^TestCopilotActivationProcessHelper$", "--", "harness",
+		"-test.run=^TestCopilotActivationProcessHelper$", "--", "copilot", "argument with spaces", `literal $(not-executed)`}
+	cmd := exec.Command(shim, args...)
+	cmd.Env = append(os.Environ(), copilotActivationHelper+"=1", "OBS_COPILOT_ACTIVATION_CHILD_REPORT="+report)
+	output, err := cmd.CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 23 {
+		t.Fatalf("native Harness exit code was not preserved: %v; %d diagnostic bytes", err, len(output))
+	}
+	child := readCopilotProcessSnapshot(t, report)
+	if !strings.HasSuffix(child.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"], "/agents/"+copilottarget.VSCode) || child.Environment["COPILOT_OTEL_EXPORTER_TYPE"] != "otlp-http" {
+		t.Fatal("Harness did not receive its target-specific native exporter")
+	}
+	if !reflect.DeepEqual(child.Arguments, []string{"argument with spaces", `literal $(not-executed)`}) {
+		t.Fatal("native Harness launch reinterpreted literal arguments")
+	}
+	if _, err := telemetryinstall.RemoveAdapter(copilottarget.VSCode, home, telemetryinstall.RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(readCopilotProcessFile(t, settings), originalSettings) || !bytes.Equal(readCopilotProcessFile(t, profile), originalProfile) {
+		t.Fatal("VS Code removal changed unrelated CLI or editor preferences")
+	}
+}
+
+func readCopilotProcessFile(t *testing.T, path string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
 }
 
 func writeCopilotProcessSnapshot(path string, args []string) {
@@ -115,6 +204,15 @@ func TestCopilotActivationPreservesOtherAgentsAndParentEnvironment(t *testing.T)
 			}
 			originalProfile := []byte("# Customer profile, preserved by installation and removal.\n")
 			writeFile(t, profile, originalProfile)
+			personalSettings := filepath.Join(home, ".copilot", "settings.json")
+			var originalPersonalSettings []byte
+			if inheritedExporter {
+				originalPersonalSettings = []byte("{\n  \"telemetry\": {\"captureContent\": false},\n  \"customer\": \"preserve\"\n}\n")
+				if err := os.MkdirAll(filepath.Dir(personalSettings), 0700); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, personalSettings, originalPersonalSettings)
+			}
 			for key, value := range map[string]string{
 				"HOME": home, "USERPROFILE": home, "COPILOT_HOME": filepath.Join(home, ".copilot"),
 				"COPILOT_BINARY": copilot, "COPILOT_VSCODE_APP": filepath.Join(home, "missing-code.app"),
@@ -172,11 +270,12 @@ func TestCopilotActivationPreservesOtherAgentsAndParentEnvironment(t *testing.T)
 			}
 			startCalls := 0
 			_, err = telemetryinstall.InstallCopilot(telemetryinstall.CopilotOptions{
+				Target: copilottarget.CLI,
 				CodexOptions: telemetryinstall.CodexOptions{
 					Home: home, SourceExecutable: connector, DestinationExecutable: connector,
 					Endpoint: "https://copilot-cloud.example.invalid", XToken: "synthetic-copilot-token",
 				},
-				CLICommand: copilot, CopilotHome: filepath.Join(home, ".copilot"),
+				CLICommand:      copilot,
 				CLIProfileFiles: []string{profile}, VSCodeSettingsFiles: []string{},
 				SharedReceiverConfigFile: receiverConfig,
 				StartSharedReceiver: func(path, binary string) error {
@@ -193,6 +292,7 @@ func TestCopilotActivationPreservesOtherAgentsAndParentEnvironment(t *testing.T)
 			if startCalls != 1 {
 				t.Fatal("installation did not reconcile exactly one shared service")
 			}
+			assertCopilotPersonalSettings(t, personalSettings, originalPersonalSettings)
 			cfg, err := sharedreceiver.LoadConfig(receiverConfig)
 			if err != nil {
 				t.Fatal(err)
@@ -238,7 +338,7 @@ exit "$status"`
 				}
 			}
 			child := readCopilotProcessSnapshot(t, parentEnv["OBS_COPILOT_ACTIVATION_CHILD_REPORT"])
-			if child.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] != "https://"+cfg.Listen+"/agents/copilot" || child.Environment["COPILOT_OTEL_EXPORTER_TYPE"] != "otlp-http" || child.Environment["OTEL_EXPORTER_OTLP_PROTOCOL"] != "http/json" {
+			if child.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] != "https://"+cfg.Listen+"/agents/"+copilottarget.CLI || child.Environment["COPILOT_OTEL_EXPORTER_TYPE"] != "otlp-http" || child.Environment["OTEL_EXPORTER_OTLP_PROTOCOL"] != "http/json" {
 				t.Fatal("the selected Copilot child did not receive native OTLP activation")
 			}
 			if !strings.Contains(child.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
@@ -253,18 +353,33 @@ exit "$status"`
 				t.Fatal(err)
 			}
 			writeFile(t, profile, append(body, later...))
-			if _, err := telemetryinstall.RemoveAdapter("copilot", home, telemetryinstall.RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+			if _, err := telemetryinstall.RemoveAdapter(copilottarget.CLI, home, telemetryinstall.RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
 				t.Fatal(err)
 			}
 			if body, err := os.ReadFile(profile); err != nil || !bytes.Equal(body, append(originalProfile, later...)) {
 				t.Fatal("Copilot removal did not preserve the customer profile")
 			}
+			assertCopilotPersonalSettings(t, personalSettings, originalPersonalSettings)
 			for path, original := range agentFiles {
 				if body, err := os.ReadFile(path); err != nil || !bytes.Equal(body, original) {
 					t.Fatal("Copilot removal changed another Agent's config")
 				}
 			}
 		})
+	}
+}
+
+func assertCopilotPersonalSettings(t *testing.T, path string, original []byte) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if original == nil {
+		if !os.IsNotExist(err) {
+			t.Fatal("Copilot lifecycle created personal settings")
+		}
+		return
+	}
+	if err != nil || !bytes.Equal(body, original) {
+		t.Fatal("Copilot lifecycle modified personal privacy settings")
 	}
 }
 

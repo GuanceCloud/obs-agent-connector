@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
@@ -42,7 +43,7 @@ func TestNativeRecordsNormalizeSeparateInvocations(t *testing.T) {
 	if records[1].StartUnixNano != 1_700_000_000_200_000_000 || records[1].Status.Code != "STATUS_CODE_UNSET" {
 		t.Fatalf("native timestamp/status mismatch: %#v", records[1])
 	}
-	turns, err := BuildTurns(append(records, records...), Options{CaptureContent: "preview", MaxChars: 1000})
+	turns, err := BuildTurns(append(records, records...), Options{Target: target.VSCode, CaptureContent: "preview", MaxChars: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestBuildTurnsRejectsMalformedNativeRecords(t *testing.T) {
 	} {
 		root := record(rootID, "", "invoke_agent", 100, 500)
 		mutate(&root)
-		if _, err := BuildTurns([]Record{root}, Options{}); err == nil {
+		if _, err := BuildTurns([]Record{root}, Options{Target: target.CLI}); err == nil {
 			t.Fatal("malformed normalized identity or timestamp was accepted")
 		}
 	}
@@ -100,20 +101,20 @@ func TestBuildTurnsRejectsMalformedNativeRecords(t *testing.T) {
 
 func TestPendingCallsDoNotSynthesizeAnInvocation(t *testing.T) {
 	call := record(chatID, rootID, "chat", 200, 300)
-	turns, err := BuildTurns([]Record{call}, Options{})
+	turns, err := BuildTurns([]Record{call}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 0 {
 		t.Fatalf("orphan LLM must stay pending: %#v %v", turns, err)
 	}
 	root := record(rootID, anchorID, "invoke_agent", 100, 500)
 	root.Attributes["gen_ai.conversation.id"] = "synthetic-session"
-	turns, err = BuildTurns([]Record{call, root}, Options{})
+	turns, err = BuildTurns([]Record{call, root}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 1 || len(turns[0].LLMCalls) != 1 {
 		t.Fatalf("late real invocation should complete pending calls: %#v %v", turns, err)
 	}
 	// A whole trace is not sufficient association; there must be a causal chain.
 	call.ParentSpanID = "ffffffffffffffff"
 	root.Attributes["gen_ai.input.messages"] = nil
-	turns, err = BuildTurns([]Record{call, root}, Options{})
+	turns, err = BuildTurns([]Record{call, root}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 0 {
 		t.Fatalf("unrelated same-trace call was assigned: %#v %v", turns, err)
 	}
@@ -125,7 +126,7 @@ func TestNestedInvocationOwnsItsCalls(t *testing.T) {
 	tool.Attributes["gen_ai.tool.name"], tool.Attributes["gen_ai.tool.call.id"] = "delegate", "delegation-1"
 	inner := record("eeeeeeeeeeeeeeee", toolID, "invoke_agent", 300, 800)
 	call := record(chatID, inner.SpanID, "chat", 400, 700)
-	turns, err := BuildTurns([]Record{call, inner, tool, outer}, Options{})
+	turns, err := BuildTurns([]Record{call, inner, tool, outer}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 2 {
 		t.Fatalf("nested invocation normalization failed: %#v %v", turns, err)
 	}
@@ -141,7 +142,7 @@ func TestErrorsAndNativeCancellationEvents(t *testing.T) {
 	root.Attributes["error.type"] = "query"
 	call.Status = model.SpanStatus{Code: "STATUS_CODE_ERROR", Message: "Model call failed"}
 	call.Attributes["error.type"] = "ModelCallError"
-	turns, err := BuildTurns([]Record{root, call}, Options{CaptureContent: "preview"})
+	turns, err := BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "preview"})
 	if err != nil || len(turns) != 1 || turns[0].ErrorType != "query" || turns[0].LLMCalls[0].ErrorType != "ModelCallError" || strings.Contains(turns[0].Reason, "secret-value") {
 		t.Fatalf("explicit failure normalization mismatch: %#v %v", turns, err)
 	}
@@ -151,12 +152,12 @@ func TestErrorsAndNativeCancellationEvents(t *testing.T) {
 	delete(root.Attributes, "error.type")
 	delete(call.Attributes, "error.type")
 	root.Attributes["gen_ai.response.finish_reasons"] = []string{"error"}
-	turns, _ = BuildTurns([]Record{root, call}, Options{CaptureContent: "none"})
+	turns, _ = BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "none"})
 	if turns[0].FinalStatus == model.FinalStatusCancelled || turns[0].ErrorType != "CopilotError" {
 		t.Fatalf("ambiguous native terminal incorrectly inferred cancellation: %#v", turns[0])
 	}
 	root.Events = []Event{{Name: "github.copilot.session.abort"}}
-	turns, _ = BuildTurns([]Record{root, call}, Options{CaptureContent: "none"})
+	turns, _ = BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "none"})
 	if turns[0].FinalStatus != model.FinalStatusCancelled || turns[0].ErrorType != "" {
 		t.Fatalf("explicit native abort event was not applied: %#v", turns[0])
 	}
@@ -168,7 +169,7 @@ func TestCaptureNoneDoesNotRetainContentOrDynamicResources(t *testing.T) {
 	root.Attributes["gen_ai.input.messages"] = `[{"role":"user","parts":[{"type":"text","content":"private input"}]}]`
 	call.Attributes["gen_ai.output.messages"] = `[{"role":"assistant","parts":[{"type":"text","content":"private output"}]}]`
 	root.Resource = map[string]any{"service.name": "github-copilot", "service.instance.id": "dynamic-pid", "session_id": "private-session", "service.version": "1.0.117"}
-	turns, err := BuildTurns([]Record{call, root}, Options{CaptureContent: "none", ResourceAttributes: map[string]any{"agent_name": "Synthetic Agent"}})
+	turns, err := BuildTurns([]Record{call, root}, Options{Target: target.CLI, CaptureContent: "none", ResourceAttributes: map[string]any{"agent_name": "Synthetic Agent"}})
 	if err != nil || len(turns) != 1 {
 		t.Fatal(err)
 	}
@@ -190,8 +191,8 @@ func TestNormalizationIsDeterministicAndDoesNotMutateRecords(t *testing.T) {
 	call := record(chatID, rootID, "chat", 200, 400)
 	call.Attributes["gen_ai.output.messages"] = `[{"role":"assistant","parts":[{"type":"text","content":"Bearer abcdef1234567890"}]}]`
 	before, _ := json.Marshal([]Record{root, call})
-	first, _ := BuildTurns([]Record{call, root}, Options{CaptureContent: "preview", MaxChars: 100})
-	second, _ := BuildTurns([]Record{root, call}, Options{CaptureContent: "preview", MaxChars: 100})
+	first, _ := BuildTurns([]Record{call, root}, Options{Target: target.CLI, CaptureContent: "preview", MaxChars: 100})
+	second, _ := BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "preview", MaxChars: 100})
 	if !reflect.DeepEqual(first, second) {
 		t.Fatal("different source order changed normalized invocation")
 	}
@@ -207,7 +208,7 @@ func TestPlanAncestryAndNativeAbortEvent(t *testing.T) {
 	call := record(chatID, plan.SpanID, "chat", 200, 400)
 	call.Attributes["gen_ai.response.finish_reasons"] = []any{"error"}
 	call.Events = []Event{{Name: "github.copilot.session.abort", Attributes: map[string]any{"github.copilot.abort_reason": "user_initiated"}}}
-	turns, err := BuildTurns([]Record{root, plan, call}, Options{})
+	turns, err := BuildTurns([]Record{root, plan, call}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 1 || len(turns[0].LLMCalls) != 1 || turns[0].FinalStatus != model.FinalStatusCancelled || turns[0].LLMCalls[0].Status != "cancelled" {
 		t.Fatalf("plan ancestor or native abort handling failed: %#v %v", turns, err)
 	}
@@ -216,7 +217,7 @@ func TestPlanAncestryAndNativeAbortEvent(t *testing.T) {
 	}
 	call.Events = []Event{{Name: "gen_ai.client.operation.exception", Attributes: map[string]any{"exception.type": "ModelCallError", "exception.message": "Bearer synthetic-secret"}}}
 	call.Attributes["github.copilot.request.type"] = "agent"
-	turns, _ = BuildTurns([]Record{root, plan, call}, Options{CaptureContent: "preview"})
+	turns, _ = BuildTurns([]Record{root, plan, call}, Options{Target: target.CLI, CaptureContent: "preview"})
 	if turns[0].LLMCalls[0].ErrorType != "ModelCallError" || turns[0].LLMCalls[0].ExtraAttributes["github.copilot.request.type"] != "agent" || strings.Contains(turns[0].LLMCalls[0].Reason, "synthetic-secret") {
 		t.Fatalf("native exception or business request classification lost: %#v", turns[0])
 	}
@@ -226,14 +227,14 @@ func TestNativeSkillEvidenceDoesNotInventToolParents(t *testing.T) {
 	root := record(rootID, "", "invoke_agent", 100, 500)
 	call := record(chatID, rootID, "chat", 200, 400)
 	call.Events = []Event{{Name: "github.copilot.skill.invoked", Attributes: map[string]any{"github.copilot.skill.name": "probe-skill", "github.copilot.skill.path": "/synthetic/skills/probe-skill/SKILL.md"}}}
-	turns, _ := BuildTurns([]Record{root, call}, Options{CaptureContent: "none"})
+	turns, _ := BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "none"})
 	if !reflect.DeepEqual(turns[0].ExtraAttributes["copilot.skill.invoked"], []string{"probe-skill"}) || len(turns[0].ToolCalls) != 0 {
 		t.Fatalf("skill event lost or tool parent invented: %#v", turns[0])
 	}
 	tool := record(toolID, rootID, "execute_tool", 250, 300)
 	tool.Attributes["gen_ai.tool.name"] = "readFile"
 	tool.Events, call.Events = call.Events, nil
-	turns, _ = BuildTurns([]Record{root, call, tool}, Options{CaptureContent: "none"})
+	turns, _ = BuildTurns([]Record{root, call, tool}, Options{Target: target.CLI, CaptureContent: "none"})
 	if turns[0].ToolCalls[0].Skill == nil || turns[0].ToolCalls[0].Skill.Name != "probe-skill" || turns[0].ToolCalls[0].Skill.Path != "" {
 		t.Fatalf("explicit tool-owned skill event was not retained safely: %#v", turns[0].ToolCalls[0])
 	}
@@ -244,35 +245,43 @@ func TestDeclaredMissingModelCallsKeepInvocationPending(t *testing.T) {
 	root.Attributes["github.copilot.turn_count"] = json.Number("2")
 	root.Attributes["gen_ai.output.messages"] = "The invocation finished."
 	first := record(chatID, rootID, "chat", 200, 300)
-	turns, err := BuildTurns([]Record{root, first}, Options{})
+	turns, err := BuildTurns([]Record{root, first}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 0 {
 		t.Fatalf("root with a missing declared LLM call should stay pending: %#v %v", turns, err)
 	}
 	late := record("eeeeeeeeeeeeeeee", rootID, "chat", 350, 400)
-	turns, err = BuildTurns([]Record{root, first, late}, Options{})
+	turns, err = BuildTurns([]Record{root, first, late}, Options{Target: target.CLI})
 	if err != nil || len(turns) != 1 || len(turns[0].LLMCalls) != 2 {
 		t.Fatalf("late model call did not complete pending invocation: %#v %v", turns, err)
 	}
 }
 
-func TestCollectorEntrypointSurvivesMissingHostAnchor(t *testing.T) {
-	root := record(rootID, anchorID, "invoke_agent", 100, 500)
-	root.Attributes["copilot.entrypoint"] = "vscode"
-	call := record(chatID, rootID, "chat", 200, 400)
-	turns, err := BuildTurns([]Record{root, call}, Options{})
-	if err != nil || len(turns) != 1 || turns[0].ExtraAttributes["copilot.entrypoint"] != "vscode" {
-		t.Fatalf("explicit managed file source was lost: %#v %v", turns, err)
+func TestTargetIdentityOverridesNativeEntrypointHints(t *testing.T) {
+	for _, name := range []string{target.CLI, target.VSCode} {
+		t.Run(name, func(t *testing.T) {
+			root := record(rootID, anchorID, "invoke_agent", 100, 500)
+			root.Attributes["copilot.entrypoint"] = "untrusted-native-hint"
+			root.Resource = map[string]any{"service.namespace": "vscode.agent-host", "agent_runtime": "wrong-runtime"}
+			call := record(chatID, rootID, "chat", 200, 400)
+			turns, err := BuildTurns([]Record{root, call}, Options{Target: name, ResourceAttributes: map[string]any{"agent_runtime": "override", "copilot.entrypoint": "override"}})
+			if err != nil || len(turns) != 1 {
+				t.Fatalf("failed to normalize an explicitly routed invocation: %v", err)
+			}
+			turn := turns[0]
+			if turn.AgentRuntime != name || turn.ExtraAttributes["copilot.entrypoint"] != target.Entrypoint(name) || turn.Resource["agent_runtime"] != name || turn.Resource["copilot.entrypoint"] != target.Entrypoint(name) {
+				t.Fatal("native or configured metadata changed the authoritative target identity")
+			}
+			for _, span := range (semantic.Builder{}).Build(turn) {
+				if span.Resource["agent_runtime"] != name || span.Resource["copilot.entrypoint"] != target.Entrypoint(name) {
+					t.Fatal("a child span lost target identity")
+				}
+			}
+		})
 	}
-	root.Attributes["copilot.entrypoint"] = "copilot"
-	turns, err = BuildTurns([]Record{root, call}, Options{})
-	if err != nil || len(turns) != 1 || turns[0].ExtraAttributes["copilot.entrypoint"] != "copilot" {
-		t.Fatal("a shared exporter file was incorrectly identified as CLI-only")
-	}
-	root.Attributes["copilot.entrypoint"] = "cli"
-	root.Resource = map[string]any{"service.namespace": "vscode.agent-host"}
-	turns, _ = BuildTurns([]Record{root, call}, Options{})
-	if turns[0].ExtraAttributes["copilot.entrypoint"] != "vscode" {
-		t.Fatal("native host namespace should override a default CLI file source")
+	for _, name := range []string{"", "copilot", "unknown"} {
+		if _, err := BuildTurns([]Record{record(rootID, "", "invoke_agent", 100, 500)}, Options{Target: name}); err == nil {
+			t.Fatal("missing or unknown target silently became CLI")
+		}
 	}
 }
 
@@ -309,7 +318,7 @@ func TestNativeModernFieldsAndRawPolicyBoundary(t *testing.T) {
 	tool.Attributes["github.copilot.skill.source"] = "directory"
 	tool.Attributes["github.copilot.skill.content"] = "observed skill text"
 	tool.Attributes["github.copilot.skill.plugin_version"] = "plugin-9"
-	turns, err := BuildTurns([]Record{root, call, tool}, Options{CaptureContent: "full", MaxChars: privacy.RawContent})
+	turns, err := BuildTurns([]Record{root, call, tool}, Options{Target: target.CLI, CaptureContent: "full", MaxChars: privacy.RawContent})
 	if err != nil || len(turns) != 1 {
 		t.Fatalf("raw normalization: %v", err)
 	}
@@ -350,7 +359,7 @@ func TestModernSkillEventDoesNotCreateToolOrExposeContentWhenDisabled(t *testing
 	root := record(rootID, "", "invoke_agent", 100, 800)
 	call := record(chatID, rootID, "chat", 200, 400)
 	call.Events = []Event{{Name: "github.copilot.skill.invoked", Attributes: map[string]any{"gen_ai.skill.name": "metadata-skill", "gen_ai.skill.source.uri": "/private/skill", "gen_ai.skill.description": "private description"}}}
-	turns, err := BuildTurns([]Record{root, call}, Options{CaptureContent: "none"})
+	turns, err := BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "none"})
 	if err != nil || len(turns) != 1 || len(turns[0].ToolCalls) != 0 || !reflect.DeepEqual(turns[0].ExtraAttributes["copilot.skill.invoked"], []string{"metadata-skill"}) {
 		t.Fatal("unowned skill event was lost or given an invented tool")
 	}
@@ -359,7 +368,7 @@ func TestModernSkillEventDoesNotCreateToolOrExposeContentWhenDisabled(t *testing
 	tool.Attributes["gen_ai.skill.source.uri"] = "/private/skill"
 	tool.Attributes["gen_ai.skill.description"] = "private description"
 	tool.Attributes["gen_ai.system_instructions"] = "private system"
-	turns, err = BuildTurns([]Record{root, call, tool}, Options{CaptureContent: "none"})
+	turns, err = BuildTurns([]Record{root, call, tool}, Options{Target: target.CLI, CaptureContent: "none"})
 	if err != nil || len(turns) != 1 || turns[0].ToolCalls[0].Skill == nil {
 		t.Fatal("tool skill identity missing")
 	}
@@ -382,7 +391,7 @@ func TestNativeOutputKindsCommandAliasesAndSourceOverrides(t *testing.T) {
 		root.Resource = map[string]any{"host.name": "original"}
 		call := record(chatID, rootID, "chat", 200, 400)
 		call.Attributes["gen_ai.output.messages"] = tc.output
-		turns, err := BuildTurns([]Record{root, call}, Options{CaptureContent: "full", ResourceAttributes: map[string]any{"host.name": "configured"}})
+		turns, err := BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "full", ResourceAttributes: map[string]any{"host.name": "configured"}})
 		if err != nil || len(turns) != 1 || turns[0].LLMCalls[0].OutputKind != tc.kind || turns[0].Resource["host.name"] != "configured" {
 			t.Fatalf("output classification/config precedence: %#v %v", turns, err)
 		}
@@ -391,7 +400,7 @@ func TestNativeOutputKindsCommandAliasesAndSourceOverrides(t *testing.T) {
 		root := record(rootID, "", "invoke_agent", 100, 800)
 		tool := record(toolID, rootID, "execute_tool", 200, 400)
 		tool.Attributes["gen_ai.tool.call.arguments"] = map[string]any{key: "echo observed"}
-		turns, err := BuildTurns([]Record{root, tool}, Options{CaptureContent: "full"})
+		turns, err := BuildTurns([]Record{root, tool}, Options{Target: target.CLI, CaptureContent: "full"})
 		if err != nil || len(turns) != 1 || turns[0].ToolCalls[0].Command != "echo observed" {
 			t.Fatal("command alias was not mapped", key)
 		}
@@ -425,7 +434,7 @@ func TestNativeProjectsOnlyObservedModelRequestParameters(t *testing.T) {
 	for name, value := range parameters {
 		call.Attributes[name] = value
 	}
-	turns, err := BuildTurns([]Record{root, call}, Options{CaptureContent: "full", MaxChars: privacy.RawContent})
+	turns, err := BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "full", MaxChars: privacy.RawContent})
 	if err != nil || len(turns) != 1 {
 		t.Fatal(err)
 	}
@@ -435,7 +444,7 @@ func TestNativeProjectsOnlyObservedModelRequestParameters(t *testing.T) {
 		}
 	}
 	call.Attributes = map[string]any{"gen_ai.operation.name": "chat"}
-	turns, err = BuildTurns([]Record{root, call}, Options{CaptureContent: "full"})
+	turns, err = BuildTurns([]Record{root, call}, Options{Target: target.CLI, CaptureContent: "full"})
 	if err != nil || len(turns) != 1 {
 		t.Fatal(err)
 	}
@@ -475,7 +484,7 @@ func TestExplicitInternalChildrenDoNotEnterBusinessTreeOrUsage(t *testing.T) {
 				explicitTool := record("9999999999999999", rootID, "execute_tool", 600, 650)
 				explicitTool.Attributes["copilot.request.type"] = classification
 				explicitTool.Attributes["gen_ai.tool.name"] = "internal-explicit-tool"
-				turns, err := BuildTurns([]Record{root, call, tool, internal, inheritedTool, explicitTool}, Options{CaptureContent: "full"})
+				turns, err := BuildTurns([]Record{root, call, tool, internal, inheritedTool, explicitTool}, Options{Target: target.CLI, CaptureContent: "full"})
 				if err != nil || len(turns) != 1 {
 					t.Fatalf("received internal chat must not make root permanently pending: %#v %v", turns, err)
 				}

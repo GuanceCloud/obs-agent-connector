@@ -63,8 +63,8 @@ func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, e
 		result, err = removeCodeBuddy(home, options)
 	case "codex":
 		result, err = removeCodex(home, options)
-	case "copilot":
-		result, err = removeCopilot(home, options)
+	case "copilot-cli", "copilot-vscode":
+		result, err = removeCopilot(home, adapter, options)
 	case "cursor":
 		result, err = removeCursor(home, options)
 	case "dcode":

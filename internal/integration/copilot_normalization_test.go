@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	copilotreceiver "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/receiver"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
 )
 
@@ -34,16 +35,17 @@ func TestCopilotInputAndNumericToolRegressionOTLP(t *testing.T) {
 	const userText = "Keep <customer id=\"1000\">value</customer>.\n\n<system_reminder>\nUser-authored XML stays here.\n</system_reminder>\n\n```xml\n<current_datetime>literal</current_datetime>\n```"
 	contextReminder := "\n\n<system_reminder>\n<context_window>\nFirst context window id: " + session + ":v2:0\nCurrent context window id: " + session + ":v2:0\nContext window number: 1\n</context_window>\n</system_reminder>"
 	for _, tc := range []struct {
-		name, tail, template string
+		name, targetName, tail, template string
 	}{
-		{"cli", contextReminder, "datetime_context_window"},
-		{"harness", fixture.Reminder, "datetime_harness_integrations_title"},
+		{"cli", copilottarget.CLI, contextReminder, "datetime_context_window"},
+		{"harness", copilottarget.VSCode, fixture.Reminder, "datetime_harness_integrations_title"},
 	} {
 		for _, mode := range []string{"full", "preview"} {
 			t.Run(tc.name+"/"+mode, func(t *testing.T) {
 				wrapped := date + userText + tc.tail
-				got := runCopilotNormalizationPacket(t, mode, wrapped, wrapped)
-				control := runCopilotNormalizationPacket(t, mode, "Synthetic unwrapped control", wrapped)
+				got := runCopilotNormalizationPacket(t, tc.targetName, mode, wrapped, wrapped)
+				control := runCopilotNormalizationPacket(t, tc.targetName, mode, "Synthetic unwrapped control", wrapped)
+				assertCopilotTargetIdentity(t, got, tc.targetName, "")
 				if !bytes.Equal(got.metrics, control.metrics) {
 					t.Fatal("root input extraction changed the four derived metrics")
 				}
@@ -135,7 +137,7 @@ func TestCopilotInputAndNumericToolRegressionOTLP(t *testing.T) {
 	}
 }
 
-func runCopilotNormalizationPacket(t *testing.T, mode, rootText, llmText string) upload {
+func runCopilotNormalizationPacket(t *testing.T, targetName, mode, rootText, llmText string) upload {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -144,7 +146,7 @@ func runCopilotNormalizationPacket(t *testing.T, mode, rootText, llmText string)
 	endpoint, requests := startReceiver(t, false, nil)
 	path := filepath.Join(home, "gtrace.json")
 	writeRuntimeConfig(t, path, endpoint, mode)
-	p, err := copilotreceiver.NewProcessor(path)
+	p, err := copilotreceiver.NewProcessor(targetName, path)
 	if err != nil {
 		t.Fatal(err)
 	}

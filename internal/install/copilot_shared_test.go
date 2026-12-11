@@ -39,6 +39,8 @@ func sharedCopilotTestOptions(t *testing.T) CopilotOptions {
 	}
 	t.Setenv("NODE_EXTRA_CA_CERTS", "")
 	o.CLIProfileFiles = []string{filepath.Join(o.Home, ".bashrc")}
+	writeCopilotTestFile(t, o.VSCodeSettingsFiles[0], []byte("{}\n"))
+	writeCopilotTestFile(t, o.CLIProfileFiles[0], []byte("# customer profile\n"))
 	o.SharedReceiverConfigFile = filepath.Join(o.Home, ".obs-agent-connector", "receiver", "config.json")
 	o.StartSharedReceiver = func(path, exe string) error {
 		if path != o.SharedReceiverConfigFile || exe != o.DestinationExecutable {
@@ -48,7 +50,7 @@ func sharedCopilotTestOptions(t *testing.T) CopilotOptions {
 		if err != nil {
 			return err
 		}
-		if cfg.Consumers["copilot"].ConfigFile == "" {
+		if cfg.Consumers["copilot-cli"].ConfigFile == "" && cfg.Consumers["copilot-vscode"].ConfigFile == "" {
 			t.Fatal("service started before the producer demand was registered")
 		}
 		return nil
@@ -82,7 +84,7 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if _, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := readCopilotRegistration(o.Home)
+	reg, err := readCopilotRegistration(o.Home, o.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +99,13 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ac.CLI == nil || ac.Harness == nil || ac.CLI.Path != o.CLICommand || ac.Harness.Path != o.HarnessCommand || ac.Environment["NODE_EXTRA_CA_CERTS"] != "" || ac.Environment["OTEL_EXPORTER_OTLP_CERTIFICATE"] == "" || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
+	if ac.Target != o.Target || ac.CLI == nil || ac.Harness != nil || ac.CLI.Path != o.CLICommand || ac.Environment["NODE_EXTRA_CA_CERTS"] != "" || ac.Environment["OTEL_EXPORTER_OTLP_CERTIFICATE"] == "" || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
 		t.Fatal("private scoped activation omitted the selected native targets or native trust")
 	}
-	if info, err := os.Stat(reg.RuntimeShimFile); err != nil || !info.Mode().IsRegular() {
-		t.Fatal("Harness runtime shim missing", err)
+	if reg.RuntimeShimFile != "" || len(reg.Settings) != 0 {
+		t.Fatal("CLI installation managed VS Code runtime settings")
 	}
-	for _, path := range []string{filepath.Join(o.CopilotHome, "hooks", "obs-agent-connector.json"), filepath.Join(o.Home, ".copilot", "hooks", "obs-agent-connector.json"), filepath.Join(o.Home, ".obs-agent-connector", "copilot", "native")} {
+	for _, path := range []string{filepath.Join(o.Home, ".copilot", "hooks", "obs-agent-connector.json"), filepath.Join(o.Home, ".obs-agent-connector", o.Target, "native")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("new install created business Hooks or native JSONL files")
 		}
@@ -115,14 +117,14 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if string(values["github.copilot.chat.otel.enabled"]) != "false" || values["chat.agentHost.otel.headers"] != nil || values["chat.agentHost.otel.exporterType"] != nil {
 		t.Fatal("unrelated editor settings were changed")
 	}
-	if string(values[copilotHarnessRuntimeKey]) != string(mustCopilotJSON(t, reg.RuntimeShimFile)) {
-		t.Fatal("Harness settings did not select only its provider runtime shim")
+	if values[copilotHarnessRuntimeKey] != nil || values[copilotHarnessTitleKey] != nil {
+		t.Fatal("CLI installation changed VS Code runtime or title settings")
 	}
 	if values["chat.agentHost.otel.enabled"] != nil {
 		t.Fatal("installation changed Host-wide OTel")
 	}
 
-	if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+	if _, err = RemoveAdapter(o.Target, o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(readCopilotTestFile(t, o.CLIProfileFiles[0]), profile) || !bytes.Equal(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]), settings) {
@@ -132,7 +134,7 @@ func TestCopilotSharedInstallUsesOnePrivateHTTPSIngressAndNoHooks(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := cfg.Consumers["copilot"]; ok || cfg.Active() {
+	if _, ok := cfg.Consumers[o.Target]; ok || cfg.Active() {
 		t.Fatal("removed consumer retained service demand")
 	}
 }
@@ -143,11 +145,14 @@ func TestCopilotSharedNoConfigPreservesAllProducerAndUploadSettings(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, _ := readCopilotRegistration(o.Home)
-	paths := []string{r.ConfigFile, o.VSCodeSettingsFiles[0], r.CLISettingsFile, o.CLIProfileFiles[0]}
-	paths = append(paths, reg.ActivationFile, reg.RuntimeShimFile, copilotRegistrationPath(o.Home))
+	reg, _ := readCopilotRegistration(o.Home, o.Target)
+	paths := []string{r.ConfigFile, o.VSCodeSettingsFiles[0], o.CLIProfileFiles[0]}
+	paths = append(paths, reg.ActivationFile, reg.RuntimeShimFile, copilotRegistrationPath(o.Home, o.Target))
 	before := map[string][]byte{}
 	for _, path := range paths {
+		if path == "" {
+			continue
+		}
 		before[path] = readCopilotTestFile(t, path)
 	}
 	o.NoConfig = true
@@ -174,7 +179,7 @@ func TestCopilotSharedNoConfigFailureRestoresConsumerAndReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := json.Marshal(beforeConfig)
-	receipt := readCopilotTestFile(t, copilotRegistrationPath(o.Home))
+	receipt := readCopilotTestFile(t, copilotRegistrationPath(o.Home, o.Target))
 	o.NoConfig = true
 	o.StartSharedReceiver = func(string, string) error { return errors.New("simulated restart failure") }
 	if _, err := InstallCopilot(o); err == nil {
@@ -185,7 +190,7 @@ func TestCopilotSharedNoConfigFailureRestoresConsumerAndReceipt(t *testing.T) {
 		t.Fatal(loadErr)
 	}
 	after, _ := json.Marshal(afterConfig)
-	if !bytes.Equal(before, after) || !bytes.Equal(receipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home))) {
+	if !bytes.Equal(before, after) || !bytes.Equal(receipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home, o.Target))) {
 		t.Fatal("failed update changed existing demand or receipt")
 	}
 	o.SourceExecutable = filepath.Join(o.Home, "missing-runtime")
@@ -212,7 +217,7 @@ func TestCopilotSharedPreservesCustomerOTelEnvironment(t *testing.T) {
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != customer {
 		t.Fatal("installation changed its parent exporter")
 	}
-	reg, _ := readCopilotRegistration(o.Home)
+	reg, _ := readCopilotRegistration(o.Home, o.Target)
 	ac, err := activation.Load(reg.ActivationFile)
 	if err != nil || ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] == customer {
 		t.Fatal("scoped activation did not select its private collector", err)
@@ -296,7 +301,7 @@ func TestCopilotSharedExplicitInstallRenewsExpiredLeafWithSameCA(t *testing.T) {
 	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatal("configuration-preserving update renewed expired TLS", err)
 	}
-	if err := SyncCopilotSharedReceiver(o.Home, r.ConfigFile, o.SharedReceiverConfigFile); err == nil || !strings.Contains(err.Error(), "expired") {
+	if err := SyncCopilotSharedReceiver(o.Home, o.Target, r.ConfigFile, o.SharedReceiverConfigFile); err == nil || !strings.Contains(err.Error(), "expired") {
 		t.Fatal("ordinary synchronization renewed expired TLS", err)
 	}
 	for path, body := range before {
@@ -331,7 +336,7 @@ func TestCopilotSharedExpiredTLSRefusesMismatchedCAKeyOrCustomPaths(t *testing.T
 			cfg, _ := shared.LoadConfig(o.SharedReceiverConfigFile)
 			expireCopilotSharedTestLeaf(t, cfg)
 			dir := filepath.Dir(cfg.TLSCertFile)
-			paths := []string{cfg.TLSCertFile, cfg.TLSKeyFile, filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem"), r.ConfigFile, o.SharedReceiverConfigFile, copilotRegistrationPath(o.Home)}
+			paths := []string{cfg.TLSCertFile, cfg.TLSKeyFile, filepath.Join(dir, "ca.pem"), filepath.Join(dir, "ca-key.pem"), r.ConfigFile, o.SharedReceiverConfigFile, copilotRegistrationPath(o.Home, o.Target)}
 			wantError := "does not match"
 			if custom {
 				customDir := filepath.Join(o.Home, "customer-tls")
@@ -424,33 +429,34 @@ func TestCopilotSharedPreservesConfiguredPortAndOtherConsumer(t *testing.T) {
 	if err = shared.SetConsumer(o.SharedReceiverConfigFile, "another-agent", other, true); err != nil {
 		t.Fatal(err)
 	}
-	config, _, _ := readJSONObjectIfExists(filepath.Join(o.Home, ".obs-agent-connector", "copilot", "gtrace.json"))
+	config, _, _ := readJSONObjectIfExists(filepath.Join(o.Home, ".obs-agent-connector", o.Target, "gtrace.json"))
 	config["enabled"] = false
-	if err = writeJSONAtomic(filepath.Join(o.Home, ".obs-agent-connector", "copilot", "gtrace.json"), config); err != nil {
+	if err = writeJSONAtomic(filepath.Join(o.Home, ".obs-agent-connector", o.Target, "gtrace.json"), config); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0
-	if err = ReconcileCopilotSettings(o.Home, func(path, exe string) error { calls++; return nil }); err != nil {
+	if err = ReconcileCopilotSettings(o.Home, o.Target, func(path, exe string) error { calls++; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = shared.LoadConfig(o.SharedReceiverConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Active() || cfg.Consumers["copilot"].Enabled || !cfg.Consumers["another-agent"].Enabled || calls != 1 {
+	if !cfg.Active() || cfg.Consumers[o.Target].Enabled || !cfg.Consumers["another-agent"].Enabled || calls != 1 {
 		t.Fatal("disabling Copilot stopped another producer")
 	}
 }
 
 func TestCopilotSharedSyncRefreshesOwnedIngressWithoutChangingUploads(t *testing.T) {
 	o := sharedCopilotTestOptions(t)
+	o.Target = "copilot-vscode"
 	r, err := InstallCopilot(o)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before, _, _ := readJSONObjectIfExists(r.ConfigFile)
 	beforeUpload, _ := json.Marshal(before["headers"])
-	reg, _ := readCopilotRegistration(o.Home)
+	reg, _ := readCopilotRegistration(o.Home, o.Target)
 	settings := readCopilotTestFile(t, o.VSCodeSettingsFiles[0])
 	v := json.RawMessage(`false`)
 	settings, err = patchCopilotJSONC(settings, map[string]*json.RawMessage{"chat.agentHost.otel.captureContent": &v})
@@ -467,7 +473,7 @@ func TestCopilotSharedSyncRefreshesOwnedIngressWithoutChangingUploads(t *testing
 	if err = shared.SaveConfig(o.SharedReceiverConfigFile, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err = SyncCopilotSharedReceiver(o.Home, r.ConfigFile, o.SharedReceiverConfigFile); err != nil {
+	if err = SyncCopilotSharedReceiver(o.Home, o.Target, r.ConfigFile, o.SharedReceiverConfigFile); err != nil {
 		t.Fatal(err)
 	}
 	after, _, _ := readJSONObjectIfExists(r.ConfigFile)
@@ -483,13 +489,14 @@ func TestCopilotSharedSyncRefreshesOwnedIngressWithoutChangingUploads(t *testing
 		t.Fatal("ingress refresh changed provider selection or a customer Host setting")
 	}
 	ac, err := activation.Load(reg.ActivationFile)
-	if err != nil || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"], ":24320/agents/copilot") || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
+	if err != nil || ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] != "https://127.0.0.1:24320/agents/"+o.Target || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], cfg.AuthToken) {
 		t.Fatal("scoped activation retained stale ingress", err)
 	}
 }
 
 func TestCopilotSharedEnableUsesCommonIngressChangedWhileDisabled(t *testing.T) {
 	o := sharedCopilotTestOptions(t)
+	o.Target = "copilot-vscode"
 	r, err := InstallCopilot(o)
 	if err != nil {
 		t.Fatal(err)
@@ -500,7 +507,7 @@ func TestCopilotSharedEnableUsesCommonIngressChangedWhileDisabled(t *testing.T) 
 		t.Fatal(err)
 	}
 	noop := func(string, string) error { return nil }
-	if err := ReconcileCopilotSettings(o.Home, noop); err != nil {
+	if err := ReconcileCopilotSettings(o.Home, o.Target, noop); err != nil {
 		t.Fatal(err)
 	}
 	if err := shared.UpdateConfig(o.SharedReceiverConfigFile, func(cfg *shared.Config) error {
@@ -514,16 +521,16 @@ func TestCopilotSharedEnableUsesCommonIngressChangedWhileDisabled(t *testing.T) 
 	if err := writeJSONAtomic(r.ConfigFile, config); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReconcileCopilotSettings(o.Home, noop); err != nil {
+	if err := ReconcileCopilotSettings(o.Home, o.Target, noop); err != nil {
 		t.Fatal(err)
 	}
 	current, _, _ := readJSONObjectIfExists(r.ConfigFile)
-	if firstJSONObjectString(objectValue(current["receiver"]), "endpoint") != "https://127.0.0.1:24321/agents/copilot" {
+	if firstJSONObjectString(objectValue(current["receiver"]), "endpoint") != "https://127.0.0.1:24321/agents/"+o.Target {
 		t.Fatal("enable retained the endpoint from before the common receiver change")
 	}
-	registration, _ := readCopilotRegistration(o.Home)
+	registration, _ := readCopilotRegistration(o.Home, o.Target)
 	ac, err := activation.Load(registration.ActivationFile)
-	if err != nil || ac.Environment["COPILOT_OTEL_ENABLED"] != "true" || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"], ":24321/agents/copilot") || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], "new-ingress-token-after-disabled-port-change") {
+	if err != nil || ac.Environment["COPILOT_OTEL_ENABLED"] != "true" || ac.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] != "https://127.0.0.1:24321/agents/"+o.Target || !strings.Contains(ac.Environment["OTEL_EXPORTER_OTLP_HEADERS"], "new-ingress-token-after-disabled-port-change") {
 		t.Fatal("enable retained stale scoped activation", err)
 	}
 	_, settings, _, _, err := copilotJSONC(readCopilotTestFile(t, o.VSCodeSettingsFiles[0]))
@@ -548,7 +555,7 @@ func TestCopilotSharedRejectsExistingHTTPClientsWithoutChangingFiles(t *testing.
 	if !bytes.Equal(before, readCopilotTestFile(t, o.SharedReceiverConfigFile)) {
 		t.Fatal("existing common receiver changed")
 	}
-	if _, err := os.Stat(copilotRegistrationPath(o.Home)); !os.IsNotExist(err) {
+	if _, err := os.Stat(copilotRegistrationPath(o.Home, o.Target)); !os.IsNotExist(err) {
 		t.Fatal("failed installation registered an incomplete producer")
 	}
 }
@@ -570,7 +577,7 @@ func TestCopilotSharedFailedStartupRestoresProductFilesAndDemand(t *testing.T) {
 	if cfgErr != nil || cfg.Active() || len(cfg.Consumers) != 0 {
 		t.Fatal("failure left an active shared consumer", cfgErr)
 	}
-	if _, err := os.Stat(copilotRegistrationPath(o.Home)); !os.IsNotExist(err) {
+	if _, err := os.Stat(copilotRegistrationPath(o.Home, o.Target)); !os.IsNotExist(err) {
 		t.Fatal("failure left a false installed receipt")
 	}
 }
@@ -592,7 +599,7 @@ func TestCopilotSharedRollbackPreservesConcurrentForeignConsumerAndTLS(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := cfg.Consumers["copilot"]; exists || !cfg.Consumers["another-agent"].Enabled || !cfg.Active() || cfg.AuthToken == "" {
+	if _, exists := cfg.Consumers[o.Target]; exists || !cfg.Consumers["another-agent"].Enabled || !cfg.Active() || cfg.AuthToken == "" {
 		t.Fatal("rollback replaced a concurrently registered foreign consumer")
 	}
 	if _, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
@@ -610,8 +617,8 @@ func TestCopilotSharedRemoveServiceFailureClearsActivationAndRetainsRetryState(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			registration, _ := readCopilotRegistration(o.Home)
-			beforeReceipt := readCopilotTestFile(t, copilotRegistrationPath(o.Home))
+			registration, _ := readCopilotRegistration(o.Home, o.Target)
+			beforeReceipt := readCopilotTestFile(t, copilotRegistrationPath(o.Home, o.Target))
 			beforeConfig := readCopilotTestFile(t, r.ConfigFile)
 			other := filepath.Join(o.Home, "other-agent", "gtrace.json")
 			otherBody := []byte(`{"enabled":true,"customer":"keep"}`)
@@ -622,7 +629,7 @@ func TestCopilotSharedRemoveServiceFailureClearsActivationAndRetainsRetryState(t
 				}
 			}
 			failure := errors.New("simulated user service manager failure")
-			_, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return failure }})
+			_, err = RemoveAdapter(o.Target, o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return failure }})
 			if !errors.Is(err, failure) || !strings.Contains(err.Error(), "retained for removal retry") {
 				t.Fatal("removal did not report the service failure and retry state", err)
 			}
@@ -634,14 +641,14 @@ func TestCopilotSharedRemoveServiceFailureClearsActivationAndRetainsRetryState(t
 					t.Fatal("failed removal left a private ingress credential environment")
 				}
 			}
-			if !bytes.Equal(beforeReceipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home))) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
+			if !bytes.Equal(beforeReceipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home, o.Target))) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
 				t.Fatal("failed removal lost the ownership receipt or upload configuration")
 			}
 			cfg, err := shared.LoadConfig(o.SharedReceiverConfigFile)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, exists := cfg.Consumers["copilot"]; exists || cfg.Active() != withOther {
+			if _, exists := cfg.Consumers[o.Target]; exists || cfg.Active() != withOther {
 				t.Fatal("failed removal retained Copilot demand or changed another consumer")
 			}
 			if withOther && (!bytes.Equal(otherBody, readCopilotTestFile(t, other)) || !cfg.Consumers["another-agent"].Enabled) {
@@ -650,7 +657,7 @@ func TestCopilotSharedRemoveServiceFailureClearsActivationAndRetainsRetryState(t
 			if _, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
 				t.Fatal("failed removal deleted common TLS material")
 			}
-			if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+			if _, err = RemoveAdapter(o.Target, o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
 				t.Fatal("retained receipt could not complete a removal retry", err)
 			}
 		})
@@ -681,17 +688,18 @@ func TestCopilotScopedProfilePowerShellDoesNotMutateParentEnvironment(t *testing
 
 func TestCopilotSharedLockedShimRetainsReceiptAndClearsFutureActivation(t *testing.T) {
 	o := sharedCopilotTestOptions(t)
+	o.Target = "copilot-vscode"
 	original := []byte("# customer profile\n")
 	writeCopilotTestFile(t, o.CLIProfileFiles[0], original)
 	r, err := InstallCopilot(o)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := readCopilotRegistration(o.Home)
+	reg, err := readCopilotRegistration(o.Home, o.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeReceipt, beforeConfig := readCopilotTestFile(t, copilotRegistrationPath(o.Home)), readCopilotTestFile(t, r.ConfigFile)
+	beforeReceipt, beforeConfig := readCopilotTestFile(t, copilotRegistrationPath(o.Home, o.Target)), readCopilotTestFile(t, r.ConfigFile)
 	// A nonempty directory produces the same cleanup-error branch as a locked
 	// executable on Windows, without touching a real runtime or service manager.
 	if err = os.Remove(reg.RuntimeShimFile); err != nil {
@@ -701,11 +709,11 @@ func TestCopilotSharedLockedShimRetainsReceiptAndClearsFutureActivation(t *testi
 		t.Fatal(err)
 	}
 	writeCopilotTestFile(t, filepath.Join(reg.RuntimeShimFile, "blocked"), []byte("synthetic lock fixture"))
-	_, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }})
+	_, err = RemoveAdapter(o.Target, o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }})
 	if err == nil || !strings.Contains(err.Error(), "close VS Code and retry") {
 		t.Fatal("shim cleanup failure was hidden", err)
 	}
-	if !bytes.Equal(beforeReceipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home))) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
+	if !bytes.Equal(beforeReceipt, readCopilotTestFile(t, copilotRegistrationPath(o.Home, o.Target))) || !bytes.Equal(beforeConfig, readCopilotTestFile(t, r.ConfigFile)) {
 		t.Fatal("failed cleanup lost retry metadata")
 	}
 	if _, err = os.Stat(reg.ActivationFile); !os.IsNotExist(err) {
@@ -717,7 +725,7 @@ func TestCopilotSharedLockedShimRetainsReceiptAndClearsFutureActivation(t *testi
 	if err = os.RemoveAll(reg.RuntimeShimFile); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+	if _, err = RemoveAdapter(o.Target, o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
 		t.Fatal("cleanup could not be retried", err)
 	}
 }
@@ -753,11 +761,11 @@ func TestCopilotScopedExplicitInstallRepairsMissingActivationFromReceipt(t *test
 	if _, err := InstallCopilot(o); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := readCopilotRegistration(o.Home)
+	reg, err := readCopilotRegistration(o.Home, o.Target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reg.CLICommand != o.CLICommand || reg.HarnessCommand != o.HarnessCommand {
+	if reg.CLICommand != o.CLICommand || reg.HarnessCommand != "" {
 		t.Fatal("receipt omitted explicit native fallback paths")
 	}
 	profile := readCopilotTestFile(t, o.CLIProfileFiles[0])
@@ -768,7 +776,7 @@ func TestCopilotScopedExplicitInstallRepairsMissingActivationFromReceipt(t *test
 		t.Fatal(err)
 	}
 	o.NoConfig = true
-	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "install copilot explicitly") {
+	if _, err := InstallCopilot(o); err == nil || !strings.Contains(err.Error(), "install "+o.Target+" explicitly") {
 		t.Fatalf("update did not require an explicit repair: %v", err)
 	}
 	o.NoConfig, o.CLICommand, o.HarnessCommand = false, "", ""
@@ -777,7 +785,7 @@ func TestCopilotScopedExplicitInstallRepairsMissingActivationFromReceipt(t *test
 		t.Fatal(err)
 	}
 	cfg, err := activation.Load(reg.ActivationFile)
-	if err != nil || cfg.CLI == nil || cfg.Harness == nil || cfg.CLI.Path != reg.CLICommand || cfg.Harness.Path != reg.HarnessCommand {
+	if err != nil || cfg.CLI == nil || cfg.Harness != nil || cfg.CLI.Path != reg.CLICommand {
 		t.Fatalf("explicit repair failed to retain recorded native paths: %v", err)
 	}
 }
@@ -795,7 +803,7 @@ func TestCopilotScopedExplicitAppSelectsMatchingDefaultEditorVariant(t *testing.
 	for _, name := range []string{"Code", "Code - Insiders"} {
 		writeCopilotTestFile(t, filepath.Join(home, "Library", "Application Support", name, "User", "settings.json"), []byte("{}"))
 	}
-	o := CopilotOptions{CodexOptions: CodexOptions{Home: home}, GOOS: "darwin"}
+	o := CopilotOptions{Target: "copilot-vscode", CodexOptions: CodexOptions{Home: home}, GOOS: "darwin"}
 	paths := copilotScopedSettingsFiles(o, home, "darwin", copilotRegistration{})
 	if len(paths) != 1 || !strings.Contains(filepath.ToSlash(paths[0]), "/Code - Insiders/") {
 		t.Fatalf("explicit Insiders app was paired with another editor variant: %v", paths)
@@ -808,9 +816,12 @@ func TestCopilotSharedUpdateMissingGTraceConfigDoesNotRecreateBrokenProfile(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	paths := []string{copilotRegistrationPath(o.Home), o.VSCodeSettingsFiles[0], r.CLISettingsFile, r.CLIProfileFiles[0]}
+	paths := []string{copilotRegistrationPath(o.Home, o.Target), o.VSCodeSettingsFiles[0], r.CLIProfileFiles[0]}
 	before := map[string][]byte{}
 	for _, path := range paths {
+		if path == "" {
+			continue
+		}
 		before[path] = readCopilotTestFile(t, path)
 	}
 	if err := os.Remove(r.ConfigFile); err != nil {

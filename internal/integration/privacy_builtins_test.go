@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	cursorconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/config"
 	cursorhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/hook"
 	"github.com/GuanceCloud/obs-agent-connector/internal/agent"
@@ -46,7 +47,7 @@ func TestAllBuiltinRegistrationsHavePrivacyScenarios(t *testing.T) {
 	// These targets exercise their product-specific boundaries in
 	// TestClaudePrivacyOTLP, TestPrivacyOTLP, TestPrivacyNativeBridge, and
 	// TestCopilotPrivacyOTLP (public embedded native-OTLP consumer).
-	covered := []string{"claude", "claude-desktop", "codex", "copilot", "omp", "pi"}
+	covered := []string{"claude", "claude-desktop", "codex", copilottarget.CLI, copilottarget.VSCode, "omp", "pi"}
 	for name := range scopeFixtures {
 		covered = append(covered, name)
 	}

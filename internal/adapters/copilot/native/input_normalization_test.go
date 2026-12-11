@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
@@ -123,7 +124,7 @@ func TestCopilotRootInputKnownTemplates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			records := normalizationTestRecords(tc.input(tc.raw))
 			before, _ := json.Marshal(records)
-			turn := normalizationTestTurn(t, records, Options{CaptureContent: "full", MaxChars: 20000})
+			turn := normalizationTestTurn(t, records, Options{Target: target.CLI, CaptureContent: "full", MaxChars: 20000})
 			if turn.ExtraAttributes["copilot.input.normalization"] != "extracted" || turn.ExtraAttributes["copilot.input.template"] != tc.template {
 				t.Fatalf("known template was not identified: %v", turn.ExtraAttributes)
 			}
@@ -190,7 +191,7 @@ func TestCopilotRootInputUnknownOrUserAuthoredXMLIsPreserved(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			records := normalizationTestRecords(tc.input)
-			turn := normalizationTestTurn(t, records, Options{CaptureContent: "full", MaxChars: 20000})
+			turn := normalizationTestTurn(t, records, Options{Target: target.CLI, CaptureContent: "full", MaxChars: 20000})
 			reason, hasReason := turn.ExtraAttributes["copilot.input.reason"].(string)
 			if turn.ExtraAttributes["copilot.input.normalization"] != "preserved" || !hasReason || reason == "" {
 				t.Fatalf("unknown input was not preserved and marked: %v", turn.ExtraAttributes)
@@ -207,7 +208,7 @@ func TestCopilotRootInputUnknownOrUserAuthoredXMLIsPreserved(t *testing.T) {
 }
 
 func TestCopilotMissingRootInputDoesNotCopyModelContext(t *testing.T) {
-	turn := normalizationTestTurn(t, normalizationTestRecords(nil), Options{CaptureContent: "full", MaxChars: 20000})
+	turn := normalizationTestTurn(t, normalizationTestRecords(nil), Options{Target: target.CLI, CaptureContent: "full", MaxChars: 20000})
 	if turn.InputMessages != nil || turn.InputPreview != "" || turn.InputLength != 0 || turn.ExtraAttributes["copilot.input.normalization"] != "missing" {
 		t.Fatal("missing root input was filled from model context")
 	}
@@ -220,7 +221,7 @@ func TestCopilotRootExtractionPreservesLLMAndMetrics(t *testing.T) {
 	for name, tail := range map[string]string{"cli": normalizationTestContext, "harness": normalizationTestIntegrationsTitle(t)} {
 		t.Run(name, func(t *testing.T) {
 			wrapped := normalizationTestDate + "Synthetic user message" + tail
-			options := Options{CaptureContent: "full", MaxChars: 20000}
+			options := Options{Target: target.CLI, CaptureContent: "full", MaxChars: 20000}
 			records := normalizationTestRecords(normalizationTestMessage(wrapped))
 			controlRecords := normalizationTestRecords(normalizationTestMessage("Control root input"))
 			for _, source := range [][]Record{records, controlRecords} {
@@ -251,7 +252,7 @@ func TestCopilotRootExtractionRespectsContentCaptureAndPrivacy(t *testing.T) {
 	for _, mode := range []string{"none", "preview", "full"} {
 		for _, maxChars := range []int{12, 20000} {
 			t.Run(mode+"/"+strconv.Itoa(maxChars), func(t *testing.T) {
-				options := Options{CaptureContent: mode, MaxChars: maxChars}
+				options := Options{Target: target.CLI, CaptureContent: mode, MaxChars: maxChars}
 				turn := normalizationTestTurn(t, normalizationTestRecords(normalizationTestMessage(normalizationTestDate+original+normalizationTestContext)), options)
 				if turn.ExtraAttributes["copilot.input.normalization"] != "extracted" || turn.InputLength != utf8.RuneCountInString(original) {
 					t.Fatal("capture or truncation prevented extraction of the complete source input")

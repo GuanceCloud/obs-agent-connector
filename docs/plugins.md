@@ -13,7 +13,8 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `claude-desktop` | Claude Desktop local Code and Cowork on macOS, Linux, and Windows | Current connector | `~/.obs-agent-connector/claude-desktop/gtrace.json` | OBS machine policy drop-in and runtime |
 | `codebuddy` | Tencent Cloud CodeBuddy / WorkBuddy Enterprise IDE Agent | Current connector | `~/.obs-agent-connector/codebuddy/gtrace.json` | Managed Hook in `~/.codebuddy/settings.json` |
 | `codex` | Codex CLI, desktop Codex, and local ChatGPT Work | Current connector | `~/.obs-agent-connector/codex/gtrace.json` | Managed Hook and trust state in `$CODEX_HOME/hooks.json` / `$CODEX_HOME/config.toml` (defaults to `~/.codex`) |
-| `copilot` | GitHub Copilot CLI and VS Code Copilot Harness; excludes the old Local harness | Current connector | `~/.obs-agent-connector/copilot/gtrace.json` | Connector-managed Copilot registration |
+| `copilot-cli` | GitHub Copilot CLI | Current connector | `~/.obs-agent-connector/copilot-cli/gtrace.json` | Scoped CLI launch function |
+| `copilot-vscode` | New VS Code Copilot Harness; excludes the old Local harness | Current connector | `~/.obs-agent-connector/copilot-vscode/gtrace.json` | Copilot-specific runtime path and title preference |
 | `cursor` | Cursor with automatic `~/.cursor` or Cursor CLI-family detection, preferring `cursor-agent` | Current connector | `~/.obs-agent-connector/cursor/gtrace.json` | Managed Hooks in `~/.cursor/hooks.json` |
 | `dcode` | Deep Agents Code with Hooks v2 (`dcode` 0.1.46 or later); normal `Stop` plus failed `SessionEnd` terminal telemetry | Current connector | `~/.obs-agent-connector/dcode/gtrace.json` | Managed Hooks in `~/.deepagents/hooks.json` |
 | `grok` | Grok Build CLI 1.0.5+ TUI/headless | Current connector | `~/.obs-agent-connector/grok/gtrace.json` | Managed global Hook in `~/.grok/hooks/obs-agent-connector.json` |
@@ -181,17 +182,17 @@ is supplied. Use the same `HERMES_HOME` for each command.
 
 ## GitHub Copilot
 
-The `copilot` target covers GitHub Copilot CLI and the new VS Code Copilot Harness using Agent Host. It excludes old Local, Microsoft consumer Copilot and other Harness providers. Native OTel is the only business source. A managed CLI function and a Copilot-specific native runtime shim configure the selected child process without exporting OTel to the parent Shell or editor. Customer Node trust and independently started programs remain unchanged; tools, MCP servers and descendant Agents may still inherit the runtime environment.
+`copilot-cli` and `copilot-vscode` independently manage GitHub Copilot CLI and the new VS Code Copilot Harness. Each has its own configuration, upload credentials, Agent ID/name, enabled state and reported runtime. The targets share the native OTel adapter code and one on-demand receiver process/port. Old Local, Microsoft consumer Copilot and other Harness providers are excluded.
 
-Open a new terminal after CLI setup and fully quit/restart VS Code for the provider runtime-path change. The shared user service starts on demand. Collection uses no Hooks, JSONL input or durable telemetry queue. Updates preserve GTrace and user settings with `--no-config`.
+The CLI target configures only its scoped Shell function. The VS Code target configures only the Copilot-specific native runtime shim and title preference. Neither target modifies `~/.copilot/settings.json`. OTel and content capture are configured only in the selected child process; the parent Shell, editor and independently launched programs receive no connector exporter environment. Descendant tools, MCP servers and Agents can still inherit the selected runtime environment. Explicit personal or enterprise privacy settings can prevent native body export even with connector `preview` or `full`; those settings are respected.
 
-Copilot's `gtrace.json` references the shared service through `receiver.configFile`, `receiver.caFile` and `receiver.endpoint`. The shared service owns listener settings and ingress credentials; Copilot's upload settings remain separate.
+Open a new terminal after CLI setup and fully quit/restart VS Code after Harness setup. Each `gtrace.json` references the shared service through `receiver.configFile`, `receiver.caFile` and its own `receiver.endpoint`, ending in `/agents/copilot-cli` or `/agents/copilot-vscode`. Updates preserve each target's settings with `--no-config`. Removing one restores only its owned product entries and unregisters only its consumer; the other target keeps working.
 
-The adapter normalizes terminal invocations and derives four metrics once from their spans. Known runtime input wrappers are extracted only from `invoke_agent`; model inputs and Token values remain native. Unknown root input layouts are preserved and marked, with no collection Hook or global XML removal. Diagnostic native metrics/logs are not duplicate Agent operations. Normal removal restores owned profile/product entries and unregisters only Copilot; failures retain retry metadata, and no original Copilot executable is removed.
+The reported `agent_runtime` is the explicit target name, with `copilot.entrypoint=cli` or `vscode` on spans and derived metrics. Identity comes from the configured target route, not inferred from optional SDK resource fields. Native Token and model inputs remain unchanged. Known input wrappers are extracted only from `invoke_agent`; unknown layouts remain preserved and marked. There is no business Hook, session-history reader, JSONL input or durable telemetry queue.
 
-For the selected VS Code Harness settings, a full installation defaults an unset `chat.agentHost.experimental.titleGeneration` to `"activeAgent"` so naming stays in the main Agent Session through `rename_chat`. Existing explicit choices and later user edits or deletion are preserved. Ordinary updates leave VS Code preferences unchanged; an older installation can apply the default by running `install copilot` again, or setting it manually. To keep or restore utility naming, set `"utility"`; separate title Sessions, Traces and real Token usage can then reappear. This experimental application-level setting affects only new Harness Sessions, including other providers, and does not guarantee lower cost. See [title strategy, UI behavior and restoration](product-research/copilot.md#vs-code-title-strategy).
+For `copilot-vscode`, a full installation defaults an unset `chat.agentHost.experimental.titleGeneration` to `"activeAgent"`. Explicit choices and later user edits/deletion are preserved. Set `"utility"` to keep or restore utility naming; separate title Sessions, Traces and real Token usage can reappear. This experimental application-level preference affects only new Harness Sessions, including other providers, and does not guarantee lower cost. It does not configure CLI naming. See [title strategy, UI behavior and restoration](product-research/copilot.md#vs-code-title-strategy).
 
-This is an unpublished development adapter. See [Copilot activation, recovery and validation](product-research/copilot.md) for target identity checks, customer-policy boundaries, local simulations and pending platform/GUI acceptance.
+See [Copilot activation, recovery and validation](product-research/copilot.md) for configuration ownership, user-policy boundaries and platform acceptance limits.
 
 ## WorkBuddy Migration
 
@@ -241,7 +242,8 @@ Windows installation and update are currently supported only for:
 - `claude`
 - `claude-desktop`
 - `codex`
-- `copilot`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
 - `grok`
@@ -305,7 +307,7 @@ contract and add a regression test for the generated command.
 | `claude-desktop` | `enabled` |
 | `codebuddy` | `enabled` |
 | `codex` | `enabled` |
-| `copilot` | `enabled` |
+| `copilot-cli`, `copilot-vscode` | `enabled` |
 | `cursor` | `enabled` |
 | `dcode` | `enabled` |
 | `antigravity` | `enabled` |

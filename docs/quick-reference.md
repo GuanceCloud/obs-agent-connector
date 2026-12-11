@@ -13,7 +13,8 @@ This document is a compact reference for:
 | `claude-desktop` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Machine Hooks for local Code and Cowork |
 | `codebuddy` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop / SessionEnd Hook plus native `index.json` replay; Linux x64 is product-validated |
 | `codex` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop Hook adapter plus built-in Codex trust/config handling |
-| `copilot` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | GitHub Copilot CLI and the new VS Code Copilot Harness; native OpenTelemetry integration; legacy Local excluded |
+| `copilot-cli` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | GitHub Copilot CLI; native OpenTelemetry integration |
+| `copilot-vscode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | New VS Code Copilot Harness; native OpenTelemetry integration; old Local excluded |
 | `cursor` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Detects `~/.cursor`, prefers `cursor-agent`, and manages user-level Cursor Hooks |
 | `dcode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Hooks v2 plus transcript replay; normal `Stop` plus failed `SessionEnd` fallback |
 | `grok` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Grok Build CLI 1.0.5+ TUI/headless; Hook journal plus terminal `updates.jsonl` replay |
@@ -36,7 +37,8 @@ This document is a compact reference for:
 | `claude` | Uses the built-in adapter and writes managed runtime config under `~/.obs-agent-connector/claude/`. |
 | `claude-desktop` | Run `install claude-desktop` to register machine Hooks with administrator authorization. [Setup and lifecycle](plugins.md#claude-desktop) |
 | `codebuddy` | Uses the built-in adapter. The connector manages Hook entries in `~/.codebuddy/settings.json`. |
-| `copilot` | One target for CLI and the new VS Code Copilot Harness. Copilot-only launchers enable native HTTPS OTLP to the shared receiver. Open a new terminal for the CLI and fully restart VS Code; see [Copilot setup](product-research/copilot.md). |
+| `copilot-cli` | Independent CLI configuration, Agent identity and runtime. A scoped launch function enables native HTTPS OTLP to the shared receiver. Open a new terminal; see [Copilot setup](product-research/copilot.md). |
+| `copilot-vscode` | Independent Harness configuration, Agent identity and runtime. Uses the same receiver process/port through a separate route. Fully restart VS Code. Neither target edits `~/.copilot/settings.json`; see [Copilot setup](product-research/copilot.md). |
 | `cursor` | Uses the built-in adapter, detects the local Cursor CLI family, and prefers `cursor-agent` when available. |
 | `dcode` | Uses Hooks v2 in `~/.deepagents/hooks.json` and transcript JSONL under `~/.deepagents/transcripts/`. Start a new session or run `/reload` after installation. A failed `SessionEnd(reason=other)` produces an error root Trace without fabricated LLM or usage data. |
 | `grok` | Uses `~/.grok/hooks/obs-agent-connector.json` and exact-session `updates.jsonl` replay. Restart Grok or run `/hooks`, select the Hooks tab, and press `l` to reload. Runtime files live under `~/.obs-agent-connector/grok/`. |
@@ -98,7 +100,7 @@ External plugin contract:
 
 ### Built-in adapter install parameters
 
-These parameters apply to the built-in `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `grok`, `kiro`, `omp`, `pi`, `qwenwork-cn`, and `workbuddy` adapters:
+These parameters apply to the built-in `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `grok`, `kiro`, `omp`, `pi`, `qwenwork-cn`, and `workbuddy` adapters:
 
 | Parameter | Meaning |
 | --- | --- |
@@ -149,7 +151,8 @@ Current JSON runtime toggle support:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
-- `copilot`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
 - `grok`

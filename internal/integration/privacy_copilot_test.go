@@ -12,9 +12,16 @@ import (
 	"time"
 
 	copilotreceiver "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/receiver"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 )
 
 func TestCopilotPrivacyOTLP(t *testing.T) {
+	for _, targetName := range []string{copilottarget.CLI, copilottarget.VSCode} {
+		t.Run(targetName, func(t *testing.T) { testCopilotPrivacyOTLP(t, targetName) })
+	}
+}
+
+func testCopilotPrivacyOTLP(t *testing.T, targetName string) {
 	markers := map[string][]string{
 		"userInput":          {"privacy-user-marker", phone},
 		"assistantOutput":    {"privacy-assistant-marker"},
@@ -23,20 +30,20 @@ func TestCopilotPrivacyOTLP(t *testing.T) {
 		"systemInstructions": {"privacy-system-marker", "privacy-developer-marker"},
 		"attachments":        {"privacy-attachment-marker"},
 	}
-	baseline := runCopilotPrivacy(t, "full", "")
+	baseline := runCopilotPrivacy(t, targetName, "full", "")
 	for _, disabled := range []string{"userInput", "assistantOutput", "toolArguments", "toolResults", "systemInstructions", "attachments", "none"} {
 		t.Run(disabled, func(t *testing.T) {
 			mode, policy := "full", ""
 			if disabled == "none" {
 				mode = "none"
 			} else {
-				body, err := json.Marshal(map[string]any{"privacy": map[string]any{"agents": map[string]any{"copilot": map[string]any{"categories": map[string]bool{disabled: false}}}}})
+				body, err := json.Marshal(map[string]any{"privacy": map[string]any{"agents": map[string]any{targetName: map[string]any{"categories": map[string]bool{disabled: false}}}}})
 				if err != nil {
 					t.Fatal(err)
 				}
 				policy = string(body)
 			}
-			got := runCopilotPrivacy(t, mode, policy)
+			got := runCopilotPrivacy(t, targetName, mode, policy)
 			for category, values := range markers {
 				present := disabled != "none" && disabled != category && !(disabled == "toolResults" && category == "attachments")
 				for _, marker := range values {
@@ -61,7 +68,7 @@ func TestCopilotPrivacyOTLP(t *testing.T) {
 		})
 	}
 	t.Run("redaction", func(t *testing.T) {
-		got := runCopilotPrivacy(t, "full", redactionPolicy)
+		got := runCopilotPrivacy(t, targetName, "full", redactionPolicy)
 		got.assertRedacted(t)
 		if !bytes.Equal(got.metrics, baseline.metrics) {
 			t.Fatal("redaction changed derived metrics")
@@ -71,7 +78,7 @@ func TestCopilotPrivacyOTLP(t *testing.T) {
 
 // Exercise the public embedded consumer and real HTTP upload transport. No
 // product files, Hooks, native exporter files or model/provider calls are used.
-func runCopilotPrivacy(t *testing.T, mode, policy string) upload {
+func runCopilotPrivacy(t *testing.T, targetName, mode, policy string) upload {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -84,7 +91,7 @@ func runCopilotPrivacy(t *testing.T, mode, policy string) upload {
 	endpoint, requests := startReceiver(t, false, nil)
 	path := filepath.Join(home, "gtrace.json")
 	writeRuntimeConfig(t, path, endpoint, mode)
-	p, err := copilotreceiver.NewProcessor(path)
+	p, err := copilotreceiver.NewProcessor(targetName, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +118,7 @@ func runCopilotPrivacy(t *testing.T, mode, policy string) upload {
 		t.Fatalf("native replay or signals duplicated an upload: %#v", stats)
 	}
 	got := decodeUpload(t, requests()) // Verifies exactly four derived metric names.
+	assertCopilotTargetIdentity(t, got, targetName, "")
 	if len(got.spans) != 3 {
 		t.Fatal("missing Copilot root, model, or tool span")
 	}

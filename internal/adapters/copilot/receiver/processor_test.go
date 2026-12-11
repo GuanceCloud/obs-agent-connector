@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
 	wire "github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	tracespb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -28,6 +29,9 @@ import (
 
 func processorForTest(t *testing.T, o processorOptions) *Processor {
 	t.Helper()
+	if o.Config.Target == "" {
+		o.Config.Target = target.CLI
+	}
 	o.Config.Enabled = true
 	if o.Config.MaxChars == 0 {
 		o.Config.MaxChars = 1000
@@ -194,7 +198,7 @@ func TestProcessorJSONAndProtobufNormalizeExactlyOnce(t *testing.T) {
 
 func TestProcessorPrivacyAndStructuredLongJSON(t *testing.T) {
 	connector := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(connector, []byte(`{"privacy":{"agents":{"copilot":{"categories":{"systemInstructions":false,"toolArguments":false}}}}}`), 0600); err != nil {
+	if err := os.WriteFile(connector, []byte(`{"privacy":{"agents":{"copilot-cli":{"categories":{"systemInstructions":false,"toolArguments":false}}}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", connector)
@@ -209,7 +213,7 @@ func TestProcessorPrivacyAndStructuredLongJSON(t *testing.T) {
 			a["value"] = map[string]any{"stringValue": `[{"role":"user","parts":[{"type":"text","content":"` + strings.Repeat("x", 80) + `"}]}]`}
 		}
 	}
-	p := processorForTest(t, processorOptions{Config: config.Config{Enabled: true, CaptureContent: "full", MaxChars: 16}})
+	p := processorForTest(t, processorOptions{Config: config.Config{Target: target.CLI, Enabled: true, CaptureContent: "full", MaxChars: 16}})
 	if err := p.Process(context.Background(), "traces", "application/json", encoded(packet)); err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +345,7 @@ func TestProcessorIdleAndBoundedShutdownDoNotCreateFiles(t *testing.T) {
 	if err := os.WriteFile(cfgPath, encoded(map[string]any{"enabled": true, "endpoint": backend.URL, "captureContent": "full"}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewProcessor(cfgPath)
+	p, err := NewProcessor(target.CLI, cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +379,7 @@ func TestProcessorIdleAndBoundedShutdownDoNotCreateFiles(t *testing.T) {
 }
 
 func TestProcessorConcurrentClose(t *testing.T) {
-	p := newProcessor(processorOptions{Config: config.Config{Enabled: true}, SettleDelay: -1}, true)
+	p := newProcessor(processorOptions{Config: config.Config{Target: target.CLI, Enabled: true}, SettleDelay: -1}, true)
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		wg.Add(1)
@@ -568,7 +572,7 @@ func TestNewProcessorRejectsUnavailableUploadRoutes(t *testing.T) {
 			if err := os.WriteFile(path, encoded(tc.cfg), 0600); err != nil {
 				t.Fatal(err)
 			}
-			p, err := NewProcessor(path)
+			p, err := NewProcessor(target.CLI, path)
 			if err == nil || p != nil {
 				t.Fatal("invalid upload configuration reported ready", p, err)
 			}
@@ -586,7 +590,7 @@ func TestNewProcessorUsesBoundedConfigurationSnapshot(t *testing.T) {
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewProcessor(path)
+	p, err := NewProcessor(target.CLI, path)
 	if err != nil || !p.Available() {
 		t.Fatal("valid exact-limit snapshot was rejected", err)
 	}
@@ -596,14 +600,14 @@ func TestNewProcessorUsesBoundedConfigurationSnapshot(t *testing.T) {
 	if err := os.WriteFile(path, append(body, ' '), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := NewProcessor(path); err == nil || p != nil {
+	if p, err := NewProcessor(target.CLI, path); err == nil || p != nil {
 		t.Fatal("oversized configuration reported ready")
 	}
 	for _, invalid := range []string{`null`, `[]`, `{"enabled":true,`} {
 		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if p, err := NewProcessor(path); err == nil || p != nil {
+		if p, err := NewProcessor(target.CLI, path); err == nil || p != nil {
 			t.Fatal("invalid configuration reported ready", invalid)
 		}
 	}
@@ -629,7 +633,7 @@ func TestProcessorCloseReleasesOwnedIdleConnections(t *testing.T) {
 	if err := os.WriteFile(path, encoded(map[string]any{"enabled": true, "endpoint": server.URL}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewProcessor(path)
+	p, err := NewProcessor(target.CLI, path)
 	if err != nil {
 		t.Fatal(err)
 	}

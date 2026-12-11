@@ -4,14 +4,18 @@ import (
 	"os"
 
 	copilotreceiver "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/receiver"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
 func runSharedReceiver(path string) error {
 	return receiver.Run(path, receiver.Factories{
-		"copilot": func(configFile string) (receiver.Processor, error) {
-			return copilotreceiver.NewProcessor(configFile)
+		copilottarget.CLI: func(configFile string) (receiver.Processor, error) {
+			return copilotreceiver.NewProcessor(copilottarget.CLI, configFile)
+		},
+		copilottarget.VSCode: func(configFile string) (receiver.Processor, error) {
+			return copilotreceiver.NewProcessor(copilottarget.VSCode, configFile)
 		},
 	})
 }
@@ -27,13 +31,15 @@ func reconcileSharedReceiver(service receiver.Service) error {
 	if err != nil {
 		return err
 	}
-	if consumer, ok := cfg.Consumers["copilot"]; ok {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		if err = telemetryinstall.SyncCopilotSharedReceiver(home, consumer.ConfigFile, path); err != nil {
-			return err
+	for _, name := range []string{copilottarget.CLI, copilottarget.VSCode} {
+		if consumer, ok := cfg.Consumers[name]; ok {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			if err = telemetryinstall.SyncCopilotSharedReceiver(home, name, consumer.ConfigFile, path); err != nil {
+				return err
+			}
 		}
 	}
 	return service.Reconcile()

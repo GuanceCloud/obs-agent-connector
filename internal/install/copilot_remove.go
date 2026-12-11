@@ -11,7 +11,7 @@ import (
 
 // ReconcileCopilotSettings refreshes only connector-owned native activation.
 // Existing customer preferences remain unchanged.
-func ReconcileCopilotSettings(home string, reconcile ...func(string, string) error) error {
+func ReconcileCopilotSettings(home, target string, reconcile ...func(string, string) error) error {
 	if home == "" {
 		var err error
 		home, err = os.UserHomeDir()
@@ -19,40 +19,28 @@ func ReconcileCopilotSettings(home string, reconcile ...func(string, string) err
 			return err
 		}
 	}
-	registration, err := readCopilotRegistration(home)
+	registration, err := readCopilotRegistration(home, target)
 	if err != nil || registration.Version == 0 {
+		return err
+	}
+	unlock, err := lockCopilotManagement(registration.SharedReceiverConfig)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := copilotRegistrationStillCurrent(home, registration); err != nil {
 		return err
 	}
 	return reconcileCopilotShared(home, registration, reconcile...)
 }
 
 func removeCopilotSettings(home string, registration copilotRegistration, options RemoveOptions) (RemoveResult, error) {
-	result := RemoveResult{Adapter: "copilot", ConfigFile: registration.ConfigFile}
+	result := RemoveResult{Adapter: registration.Target, ConfigFile: registration.ConfigFile}
 	if result.ConfigFile == "" {
-		result.ConfigFile = agentfiles.ConfigPath(home, "copilot")
+		result.ConfigFile = agentfiles.ConfigPath(home, registration.Target)
 	}
 	if err := removeCopilotProfiles(registration.Profiles); err != nil {
 		return result, err
-	}
-	if entry := registration.CLISettings; entry != nil {
-		body, readErr := os.ReadFile(entry.Path)
-		if readErr != nil && !os.IsNotExist(readErr) {
-			return result, readErr
-		}
-		if readErr == nil {
-			next, remove, restoreErr := restoreCopilotCLISettings(body, *entry)
-			if restoreErr != nil {
-				return result, fmt.Errorf("restore Copilot CLI settings %s: %w", entry.Path, restoreErr)
-			}
-			if remove {
-				restoreErr = os.Remove(entry.Path)
-			} else if !bytes.Equal(body, next) {
-				restoreErr = writeCopilotSettingsBytes(entry.Path, next)
-			}
-			if restoreErr != nil {
-				return result, restoreErr
-			}
-		}
 	}
 	for _, entry := range registration.Settings {
 		body, err := os.ReadFile(entry.Path)
@@ -75,7 +63,7 @@ func removeCopilotSettings(home string, registration copilotRegistration, option
 			return result, err
 		}
 	}
-	managed := agentfiles.Directory(home, "copilot")
+	managed := agentfiles.Directory(home, registration.Target)
 	for _, name := range []string{"registration.json"} {
 		if err := os.Remove(filepath.Join(managed, name)); err != nil && !os.IsNotExist(err) {
 			return result, err
@@ -90,13 +78,13 @@ func removeCopilotSettings(home string, registration copilotRegistration, option
 	return result, nil
 }
 
-func removeCopilot(home string, options RemoveOptions) (RemoveResult, error) {
-	registration, err := readCopilotRegistration(home)
+func removeCopilot(home, target string, options RemoveOptions) (RemoveResult, error) {
+	registration, err := readCopilotRegistration(home, target)
 	if err != nil {
 		return RemoveResult{}, err
 	}
 	if registration.Version == 0 {
-		return RemoveResult{Adapter: "copilot", ConfigFile: agentfiles.ConfigPath(home, "copilot")}, nil
+		return RemoveResult{Adapter: target, ConfigFile: agentfiles.ConfigPath(home, target)}, nil
 	}
 	return removeCopilotShared(home, registration, options)
 }

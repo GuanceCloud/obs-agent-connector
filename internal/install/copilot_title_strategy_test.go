@@ -16,7 +16,7 @@ func titleStrategyValues(t *testing.T, body []byte) map[string]json.RawMessage {
 }
 
 func titleStrategyPrevious(entry copilotManagedSettings) copilotRegistration {
-	return copilotRegistration{ActivationVersion: copilotScopedActivationVersion, Settings: []copilotManagedSettings{entry}}
+	return copilotRegistration{Target: "copilot-vscode", ActivationVersion: copilotScopedActivationVersion, Settings: []copilotManagedSettings{entry}}
 }
 
 func TestCopilotTitleDefaultInstallsOnceAndRestoresJSONC(t *testing.T) {
@@ -140,6 +140,7 @@ func TestCopilotTitleStrategyIsolatedUpdateAndTogglePreserveOptOut(t *testing.T)
 	for _, name := range []string{"utility", "deleted"} {
 		t.Run(name, func(t *testing.T) {
 			o := sharedCopilotTestOptions(t)
+			o.Target = "copilot-vscode"
 			r, err := InstallCopilot(o)
 			if err != nil {
 				t.Fatal(err)
@@ -176,7 +177,7 @@ func TestCopilotTitleStrategyIsolatedUpdateAndTogglePreserveOptOut(t *testing.T)
 				if err := writeJSONAtomic(r.ConfigFile, config); err != nil {
 					t.Fatal(err)
 				}
-				if err := ReconcileCopilotSettings(o.Home, func(string, string) error { return nil }); err != nil {
+				if err := ReconcileCopilotSettings(o.Home, o.Target, func(string, string) error { return nil }); err != nil {
 					t.Fatal(err)
 				}
 				if !bytes.Equal(readCopilotTestFile(t, path), changed) {
@@ -193,7 +194,7 @@ func TestCopilotTitleStrategyIsolatedUpdateAndTogglePreserveOptOut(t *testing.T)
 					t.Fatal("explicit reinstall reset a recorded customer opt-out")
 				}
 			}
-			if _, err := RemoveAdapter("copilot", o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
+			if _, err := RemoveAdapter(o.Target, o.Home, RemoveOptions{PurgeManaged: true, SharedReceiverReconcile: func(string, string) error { return nil }}); err != nil {
 				t.Fatal(err)
 			}
 			values := titleStrategyValues(t, readCopilotTestFile(t, path))

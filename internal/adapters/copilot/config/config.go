@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
@@ -17,6 +18,7 @@ const (
 )
 
 type Config struct {
+	Target             string
 	Enabled            bool
 	Transport          transport.Config
 	ResourceAttributes map[string]any
@@ -25,6 +27,7 @@ type Config struct {
 }
 
 type ResolveOptions struct {
+	Target     string
 	Env        map[string]string
 	Home       string
 	Cwd        string
@@ -35,6 +38,9 @@ type ResolveOptions struct {
 }
 
 func Resolve(options ResolveOptions) Config {
+	if !target.Valid(options.Target) {
+		return Config{Target: options.Target, CaptureContent: "none", MaxChars: DefaultMaxChars}
+	}
 	env := options.Env
 	if env == nil {
 		env = environment()
@@ -48,13 +54,13 @@ func Resolve(options ResolveOptions) Config {
 		"captureContent": "preview", "maxChars": DefaultMaxChars,
 		"timeoutMs": DefaultTimeoutMs, "headers": map[string]any{},
 		"resourceAttributes": map[string]any{
-			"service.name": "gtrace-copilot", "telemetry.sdk.name": "gtrace",
-			"telemetry.sdk.language": "go", "agent_runtime": "copilot",
+			"service.name": "gtrace-" + options.Target, "telemetry.sdk.name": "gtrace",
+			"telemetry.sdk.language": "go", "agent_runtime": options.Target,
 		},
 	}
 	configFile := options.ConfigFile
 	if configFile == "" {
-		configFile = agentfiles.ConfigPath(home, "copilot")
+		configFile = agentfiles.ConfigPath(home, options.Target)
 	}
 	fileConfig := map[string]any{}
 	if options.ConfigJSON == nil {
@@ -64,7 +70,7 @@ func Resolve(options ResolveOptions) Config {
 	}
 	for _, source := range []map[string]any{
 		fileConfig,
-		environmentConfig(env),
+		environmentConfig(env, options.Target),
 	} {
 		merge(merged, source)
 	}
@@ -85,7 +91,11 @@ func Resolve(options ResolveOptions) Config {
 	if capture != "none" && capture != "full" {
 		capture = "preview"
 	}
+	resource := primitiveMap(merged["resourceAttributes"])
+	resource["agent_runtime"] = options.Target
+	resource["copilot.entrypoint"] = target.Entrypoint(options.Target)
 	return Config{
+		Target:  options.Target,
 		Enabled: enabled,
 		Transport: transport.Config{
 			Endpoint: strings.TrimRight(endpoint, "/"), TracePath: tracePath, MetricsPath: metricsPath,
@@ -94,25 +104,26 @@ func Resolve(options ResolveOptions) Config {
 			SecretKey: firstString(merged, "secret_key", "secretKey"),
 			Timeout:   time.Duration(integer(merged["timeoutMs"], integer(merged["timeout_ms"], DefaultTimeoutMs))) * time.Millisecond,
 		},
-		ResourceAttributes: primitiveMap(merged["resourceAttributes"]),
+		ResourceAttributes: resource,
 		CaptureContent:     capture,
 		MaxChars:           bounded(integer(merged["maxChars"], integer(merged["max_chars"], DefaultMaxChars)), 1, 100_000, DefaultMaxChars),
 	}
 }
 
-func environmentConfig(env map[string]string) map[string]any {
+func environmentConfig(env map[string]string, targetName string) map[string]any {
+	prefix := "OBS_" + strings.ToUpper(strings.ReplaceAll(targetName, "-", "_")) + "_"
 	return clean(map[string]any{
-		"enabled":            firstEnv(env, "OBS_COPILOT_ENABLED"),
-		"endpoint":           firstEnv(env, "OBS_COPILOT_ENDPOINT", "GTRACE_ENDPOINT"),
-		"otel_traces_url":    firstEnv(env, "OBS_COPILOT_TRACES_ENDPOINT"),
-		"otel_metrics_url":   firstEnv(env, "OBS_COPILOT_METRICS_ENDPOINT"),
-		"tracePath":          firstEnv(env, "OBS_COPILOT_TRACE_PATH", "GTRACE_TRACE_PATH"),
-		"metricsPath":        firstEnv(env, "OBS_COPILOT_METRICS_PATH", "GTRACE_METRICS_PATH"),
-		"headers":            parseObject(firstEnv(env, "OBS_COPILOT_HEADERS")),
-		"resourceAttributes": parseObject(firstEnv(env, "OBS_COPILOT_RESOURCE_ATTRIBUTES")),
-		"captureContent":     firstEnv(env, "OBS_COPILOT_CAPTURE_CONTENT", "GTRACE_CAPTURE_CONTENT"),
-		"maxChars":           firstEnv(env, "OBS_COPILOT_MAX_CHARS", "GTRACE_MAX_CHARS"),
-		"timeoutMs":          firstEnv(env, "OBS_COPILOT_TIMEOUT_MS", "GTRACE_TIMEOUT_MS"),
+		"enabled":            firstEnv(env, prefix+"ENABLED"),
+		"endpoint":           firstEnv(env, prefix+"ENDPOINT", "GTRACE_ENDPOINT"),
+		"otel_traces_url":    firstEnv(env, prefix+"TRACES_ENDPOINT"),
+		"otel_metrics_url":   firstEnv(env, prefix+"METRICS_ENDPOINT"),
+		"tracePath":          firstEnv(env, prefix+"TRACE_PATH", "GTRACE_TRACE_PATH"),
+		"metricsPath":        firstEnv(env, prefix+"METRICS_PATH", "GTRACE_METRICS_PATH"),
+		"headers":            parseObject(firstEnv(env, prefix+"HEADERS")),
+		"resourceAttributes": parseObject(firstEnv(env, prefix+"RESOURCE_ATTRIBUTES")),
+		"captureContent":     firstEnv(env, prefix+"CAPTURE_CONTENT", "GTRACE_CAPTURE_CONTENT"),
+		"maxChars":           firstEnv(env, prefix+"MAX_CHARS", "GTRACE_MAX_CHARS"),
+		"timeoutMs":          firstEnv(env, prefix+"TIMEOUT_MS", "GTRACE_TIMEOUT_MS"),
 	})
 }
 

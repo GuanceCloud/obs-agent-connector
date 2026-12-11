@@ -267,7 +267,7 @@ func (r *engine) prepareOne() (bool, error) {
 	}
 	cfg := r.config()
 	maxChars := privacy.RawContent
-	turns, err := native.BuildTurns(records, native.Options{ResourceAttributes: cfg.ResourceAttributes, CaptureContent: cfg.CaptureContent, MaxChars: maxChars})
+	turns, err := native.BuildTurns(records, native.Options{Target: cfg.Target, ResourceAttributes: cfg.ResourceAttributes, CaptureContent: cfg.CaptureContent, MaxChars: maxChars})
 	if err != nil {
 		r.stateMu.Lock()
 		if t := r.traces[trace]; t != nil && t.Revision == revision {
@@ -287,7 +287,7 @@ func (r *engine) prepareOne() (bool, error) {
 	turn := turns[0]
 	rootID := turn.TraceID + "/" + turn.RootSpanID
 	r.decorateEmbeddedTurn(&turn)
-	collector := privacy.NewCollector("copilot", cfg.CaptureContent, cfg.MaxChars)
+	collector := privacy.NewCollector(cfg.Target, cfg.CaptureContent, cfg.MaxChars)
 	protectExtraContent(&turn, collector)
 	found := collector.FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "obs-agent-connector/copilot", ScopeVersion: buildinfo.Version}).Build(turn)

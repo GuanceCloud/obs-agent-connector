@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 )
 
 const (
@@ -19,12 +21,20 @@ const (
 	MinimumCopilotVSCodeVersion = "1.148.0"
 )
 
-func copilotPlugin() Definition {
+func copilotCLIPlugin() Definition { return copilotPlugin(copilottarget.CLI) }
+
+func copilotVSCodePlugin() Definition { return copilotPlugin(copilottarget.VSCode) }
+
+func copilotPlugin(name string) Definition {
+	command := "copilot"
+	if name == copilottarget.VSCode {
+		command = "code"
+	}
 	return Definition{
-		Name: "copilot", Backend: BackendBuiltin, PluginName: "obs-agent-connector",
-		AgentCommand: "copilot", BuiltinHookFile: "~/.obs-agent-connector/copilot/registration.json",
+		Name: name, Backend: BackendBuiltin, PluginName: "obs-agent-connector",
+		AgentCommand: command, BuiltinHookFile: "~/.obs-agent-connector/" + name + "/registration.json",
 		DiscoveryCommandOptional: true,
-		ConfigFiles:              []string{"~/.obs-agent-connector/copilot/gtrace.json"}, EnabledJSONPath: []string{"enabled"},
+		ConfigFiles:              []string{"~/.obs-agent-connector/" + name + "/gtrace.json"}, EnabledJSONPath: []string{"enabled"},
 		Resolve: resolveCopilot, ResolveInstall: resolveCopilotInstall, ResolveRemove: resolveCopilot,
 		ResolveDiscovery: resolveCopilotDiscovery, ResolveInstalled: installedCopilot,
 		RemoveCleanupDetails: []string{"GitHub Copilot native OTLP settings and shared receiver demand"},
@@ -33,9 +43,13 @@ func copilotPlugin() Definition {
 
 func resolveCopilot(p Definition) Definition {
 	home, _ := os.UserHomeDir()
-	p.BuiltinHookFile = filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")
+	p.BuiltinHookFile = filepath.Join(home, ".obs-agent-connector", p.Name, "registration.json")
 	p.Markers = []string{p.BuiltinHookFile}
-	if command, ok := copilotCLICommand(); ok {
+	if p.Name == copilottarget.CLI {
+		if command, ok := copilotCLICommand(); ok {
+			p.AgentCommand = command
+		}
+	} else if command, ok := copilotVSCodeCommand(); ok {
 		p.AgentCommand = command
 	}
 	return p
@@ -43,15 +57,21 @@ func resolveCopilot(p Definition) Definition {
 
 func resolveCopilotInstall(p Definition) (Definition, error) {
 	p = resolveCopilot(p)
-	if command, ok := copilotCLICommand(); ok && copilotCommandVersionAtLeast(command, MinimumCopilotCLIVersion) {
-		p.AgentCommand = command
-		return p, nil
+	if p.Name == copilottarget.CLI {
+		if command, ok := copilotCLICommand(); ok && copilotCommandVersionAtLeast(command, MinimumCopilotCLIVersion) {
+			p.AgentCommand = command
+			return p, nil
+		}
+		return Definition{}, fmt.Errorf("GitHub Copilot CLI %s or later is required", MinimumCopilotCLIVersion)
 	}
-	if command, ok := copilotVSCodeCommand(); ok {
-		p.AgentCommand = command
-		return p, nil
+	if p.Name == copilottarget.VSCode {
+		if command, ok := copilotVSCodeCommand(); ok {
+			p.AgentCommand = command
+			return p, nil
+		}
+		return Definition{}, fmt.Errorf("VS Code %s or later with the new Copilot Harness is required; Local is unsupported", MinimumCopilotVSCodeVersion)
 	}
-	return Definition{}, fmt.Errorf("GitHub Copilot CLI %s or later, or VS Code %s or later with the new Copilot Harness is required; legacy Local is unsupported", MinimumCopilotCLIVersion, MinimumCopilotVSCodeVersion)
+	return Definition{}, fmt.Errorf("unknown Copilot target %q", p.Name)
 }
 
 func resolveCopilotDiscovery(p Definition) (Definition, bool) {
@@ -135,15 +155,16 @@ func installedCopilot(p Definition) (string, bool) {
 	home, _ := os.UserHomeDir()
 	var registration struct {
 		Version              int    `json:"version"`
+		Target               string `json:"target"`
 		Executable           string `json:"executable"`
 		ConfigFile           string `json:"configFile"`
 		SharedReceiverConfig string `json:"sharedReceiverConfig"`
 		ActivationVersion    int    `json:"activationVersion"`
 		ActivationFile       string `json:"activationFile"`
 	}
-	path := filepath.Join(home, ".obs-agent-connector", "copilot", "registration.json")
+	path := filepath.Join(home, ".obs-agent-connector", p.Name, "registration.json")
 	body, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(body, &registration) != nil || registration.Version != 2 || registration.ActivationVersion != 1 || registration.ActivationFile == "" {
+	if err != nil || json.Unmarshal(body, &registration) != nil || registration.Version != 2 || registration.Target != p.Name || registration.ActivationVersion != 1 || registration.ActivationFile == "" {
 		return "", false
 	}
 	if !PathExists(registration.Executable) || !PathExists(registration.ConfigFile) || !PathExists(registration.SharedReceiverConfig) {

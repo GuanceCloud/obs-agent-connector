@@ -20,7 +20,7 @@ func renewCopilotOwnedSharedLeaf(configPath string, cfg shared.Config, leaf *x50
 	dir := filepath.Join(filepath.Dir(configPath), "tls")
 	paths := map[string]string{"caFile": filepath.Join(dir, "ca.pem"), "certFile": filepath.Join(dir, "server.pem"), "keyFile": filepath.Join(dir, "server-key.pem")}
 	caKey := filepath.Join(dir, "ca-key.pem")
-	if filepath.Clean(cfg.TLSCertFile) != paths["certFile"] || filepath.Clean(cfg.TLSKeyFile) != paths["keyFile"] || (len(explicitCA) > 0 && explicitCA[0] != "" && filepath.Clean(explicitCA[0]) != paths["caFile"]) {
+	if !copilotSameFilePath(cfg.TLSCertFile, paths["certFile"]) || !copilotSameFilePath(cfg.TLSKeyFile, paths["keyFile"]) || (len(explicitCA) > 0 && explicitCA[0] != "" && !copilotSameFilePath(explicitCA[0], paths["caFile"])) {
 		return "", nil, errors.New("expired custom shared receiver TLS must be renewed by its owner; it will not be overwritten")
 	}
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {

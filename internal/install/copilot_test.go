@@ -18,10 +18,10 @@ func copilotTestOptions(t *testing.T) CopilotOptions {
 	if err := os.WriteFile(source, []byte("test binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return CopilotOptions{CodexOptions: CodexOptions{
+	return CopilotOptions{Target: "copilot-cli", CodexOptions: CodexOptions{
 		Home: home, SourceExecutable: source, DestinationExecutable: source,
 		Endpoint: "https://example.invalid", XToken: "fixture-token", CaptureContent: "preview",
-	}, CopilotHome: filepath.Join(home, "copilot custom"), VSCodeSettingsFiles: []string{filepath.Join(home, "vscode", "settings.json")}}
+	}, VSCodeSettingsFiles: []string{filepath.Join(home, "vscode", "settings.json")}}
 }
 
 func writeCopilotTestFile(t *testing.T, path string, body []byte) {

@@ -52,7 +52,8 @@ For a specific version or GitHub download source, see the [distribution guide](d
 | `claude-desktop` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Machine Hooks for local Code and Cowork. Linux and Windows native validation is pending for the RC. |
 | `codebuddy` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop / SessionEnd Hook plus native `index.json` replay; Linux x64 is product-validated |
 | `codex` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop Hook adapter plus built-in Codex trust/config handling |
-| `copilot` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | GitHub Copilot CLI and the new VS Code Copilot Harness; native OpenTelemetry integration; legacy Local excluded |
+| `copilot-cli` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | GitHub Copilot CLI; native OpenTelemetry integration |
+| `copilot-vscode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | New VS Code Copilot Harness; native OpenTelemetry integration; old Local excluded |
 | `cursor` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Detects `~/.cursor`, prefers `cursor-agent`, and manages user-level Cursor Hooks |
 | `dcode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Hooks v2 plus transcript replay; `Stop` completes normal turns and failed sessions fall back to `SessionEnd(reason=other)` |
 | `grok` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Grok Build CLI 1.0.5+; TUI/headless Hooks plus terminal `updates.jsonl` replay |
@@ -81,7 +82,8 @@ obs-agent-connector discover -u            # Sync all detected plugins
 obs-agent-connector install codex          # Install one Agent integration
 obs-agent-connector install antigravity     # Register the shared Antigravity hooks
 obs-agent-connector install claude-desktop  # Register machine Hooks
-obs-agent-connector install copilot
+obs-agent-connector install copilot-cli
+obs-agent-connector install copilot-vscode
 obs-agent-connector install omp
 obs-agent-connector install pi
 obs-agent-connector install workbuddy
@@ -108,7 +110,7 @@ Built-in adapters store their runtime files under `~/.obs-agent-connector/<agent
 
 After migrating WorkBuddy from the external plugin, restart WorkBuddy to load the managed Hooks. See [WorkBuddy migration](docs/product-research/workbuddy.md). OMP uses a bundled native extension and the built-in Go collector; see [OMP setup and limitations](docs/product-research/omp.md).
 
-GitHub Copilot uses one `copilot` target for the CLI and the new VS Code Copilot Harness. A managed CLI launch function and Copilot-specific native runtime shim inject OTel only into the selected child process, preserving the parent Shell, editor and independently launched programs. Open a new terminal after CLI setup and fully restart VS Code for its runtime-path change. Native HTTPS OTLP reaches the shared on-demand receiver; no business Hook or native JSONL collector is installed. The old Local harness is excluded. This unpublished development integration has documented descendant-environment and platform boundaries; see [Copilot setup and validation](docs/product-research/copilot.md).
+GitHub Copilot has independent `copilot-cli` and `copilot-vscode` targets, configuration, Agent identity and reported runtime. The CLI target configures its Shell launch function; the VS Code target configures only the new Copilot Harness runtime and title preference. Both use native HTTPS OTLP and share one on-demand receiver process and port. Open a new terminal for CLI setup and fully restart VS Code for Harness setup. See [Copilot setup and validation](docs/product-research/copilot.md).
 
 Pi uses a connector-managed JavaScript extension registered in the global Pi settings and a built-in Go worker. It exports only after `agent_settled`, measures LLM duration and TTFT from native provider and stream events, and preserves high-confidence Skill identity when content capture is disabled. See [Pi telemetry product research](docs/product-research/pi.md).
 

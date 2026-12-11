@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 )
@@ -38,6 +39,7 @@ type Event struct {
 }
 
 type Options struct {
+	Target             string
 	ResourceAttributes map[string]any
 	CaptureContent     string
 	MaxChars           int
@@ -47,6 +49,9 @@ type Options struct {
 // model-round counter. Records may arrive before their invocation and may be
 // repeated after replay. Only a real completed invocation record is terminal.
 func BuildTurns(records []Record, options Options) ([]model.Turn, error) {
+	if !target.Valid(options.Target) {
+		return nil, fmt.Errorf("unsupported Copilot target %q", options.Target)
+	}
 	if options.MaxChars <= 0 && options.MaxChars != privacy.RawContent {
 		options.MaxChars = 20_000
 	}
@@ -114,21 +119,13 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 	for name, value := range options.ResourceAttributes {
 		resource[name] = value
 	}
-	entrypoint := "cli"
-	switch value := stringValue(a["copilot.entrypoint"]); value {
-	case "copilot", "cli", "vscode":
-		entrypoint = value
-	}
-	if stringValue(root.Resource["service.namespace"]) == "vscode.agent-host" {
-		entrypoint = "vscode"
-	}
-	if parent, ok := all[root.TraceID+"/"+root.ParentSpanID]; ok && parent.Name == "vscode.agent_host.session" {
-		entrypoint = "vscode"
-	}
+	entrypoint := target.Entrypoint(options.Target)
+	resource["agent_runtime"] = options.Target
+	resource["copilot.entrypoint"] = entrypoint
 	turn := model.Turn{
 		SessionID: stringValue(a["gen_ai.conversation.id"]), TurnID: root.SpanID,
 		TraceID: root.TraceID, RootSpanID: root.SpanID,
-		AgentRuntime: "copilot", AgentName: first(stringValue(resource["agent_name"]), "GitHub Copilot"),
+		AgentRuntime: options.Target, AgentName: first(stringValue(resource["agent_name"]), target.DisplayName(options.Target)),
 		AgentVersion:  first(stringValue(root.Resource["service.version"]), root.Scope.Version),
 		StartUnixNano: root.StartUnixNano, EndUnixNano: max(root.StartUnixNano+1, root.EndUnixNano),
 		FinalStatus: model.FinalStatusCompleted, Resource: resource,

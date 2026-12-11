@@ -56,7 +56,7 @@ func (r *engine) now() time.Time {
 }
 func (r *engine) config() config.Config { return r.cfg }
 func privacyKey(c config.Config) string {
-	return privacy.NewCollector("copilot", c.CaptureContent, c.MaxChars).Revision()
+	return privacy.NewCollector(c.Target, c.CaptureContent, c.MaxChars).Revision()
 }
 func (r *engine) notify() {
 	select {

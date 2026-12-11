@@ -21,10 +21,10 @@ func fixtureActivation(t *testing.T) (Config, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Config{Version: SchemaVersion, CLI: &captured, Harness: &captured, Environment: map[string]string{
+	c := Config{Version: SchemaVersion, Target: "copilot-cli", CLI: &captured, Environment: map[string]string{
 		"COPILOT_OTEL_ENABLED": "true", "COPILOT_OTEL_EXPORTER_TYPE": "otlp-http",
 		"COPILOT_OTEL_FILE_EXPORTER_PATH":            "",
-		"OTEL_EXPORTER_OTLP_ENDPOINT":                "https://127.0.0.1:14318/agents/copilot",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":                "https://127.0.0.1:14318/agents/copilot-cli",
 		"OTEL_EXPORTER_OTLP_PROTOCOL":                "http/json",
 		"OTEL_EXPORTER_OTLP_CERTIFICATE":             filepath.Join(t.TempDir(), "ca.pem"),
 		"OTEL_EXPORTER_OTLP_HEADERS":                 "Authorization=Bearer%20synthetic-local-ingress",
@@ -145,9 +145,15 @@ func TestActivationRejectsUnsafeOrUnboundedConfiguration(t *testing.T) {
 	c, path := fixtureActivation(t)
 	for _, mutate := range []func(*Config){
 		func(c *Config) { c.Version = 99 },
+		func(c *Config) { c.Target = "copilot" },
+		func(c *Config) { c.Target = "copilot-vscode" },
+		func(c *Config) { c.Harness = c.CLI },
 		func(c *Config) { c.Environment["LD_PRELOAD"] = "unrelated" },
 		func(c *Config) { c.Environment["OTEL_EXPORTER_OTLP_HEADERS"] = "private\ninjected" },
 		func(c *Config) { c.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://remote.invalid" },
+		func(c *Config) {
+			c.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://127.0.0.1:14318/agents/copilot-vscode"
+		},
 		func(c *Config) { c.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://127.0.0.1:14318" },
 		func(c *Config) { c.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://user:secret@127.0.0.1:14318" },
 	} {
@@ -213,7 +219,7 @@ func TestMissingActivationPreservesBusinessLaunchWithoutInjection(t *testing.T) 
 	if got := launch(path, "cli", nil, parent, &warning, run, c.CLI.Path); got != 23 || !called {
 		t.Fatal("missing config blocked CLI")
 	}
-	receipt := map[string]any{"version": 2, "activationVersion": 1, "activationFile": path, "harnessCommand": c.Harness.Path}
+	receipt := map[string]any{"version": 2, "target": "copilot-vscode", "activationVersion": 1, "activationFile": path, "harnessCommand": c.CLI.Path}
 	body, _ := json.Marshal(receipt)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "registration.json"), body, 0600); err != nil {
 		t.Fatal(err)

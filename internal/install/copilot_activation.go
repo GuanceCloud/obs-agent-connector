@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/activation"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 )
 
@@ -18,15 +19,15 @@ const copilotScopedActivationVersion = 1
 const copilotHarnessRuntimeKey = "chat.agentHost.copilot.runtimePath"
 const copilotHarnessTitleKey = "chat.agentHost.experimental.titleGeneration"
 
-func copilotActivationPath(home string) string {
-	return filepath.Join(agentfiles.Directory(home, "copilot"), "activation.json")
+func copilotActivationPath(home, target string) string {
+	return filepath.Join(agentfiles.Directory(home, target), "activation.json")
 }
-func copilotRuntimeShimPath(home, goos string) string {
+func copilotRuntimeShimPath(home, goos, target string) string {
 	name := activation.RuntimeShimName
 	if goos == "windows" {
 		name += ".exe"
 	}
-	return filepath.Join(agentfiles.Directory(home, "copilot"), name)
+	return filepath.Join(agentfiles.Directory(home, target), name)
 }
 
 func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, settings []string) (*activation.Target, *activation.Target, error) {
@@ -43,26 +44,33 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 		}
 	}
 
-	cli := strings.TrimSpace(o.CLICommand)
-	explicitCLI := cli != "" || old.CLI != nil || strings.TrimSpace(os.Getenv("COPILOT_BINARY")) != ""
-	if (o.NoConfig || cli == "") && old.CLI != nil {
-		cli = old.CLI.Path
-	}
-	if cli == "" {
-		if value := strings.TrimSpace(os.Getenv("COPILOT_BINARY")); value != "" {
-			if path, err := exec.LookPath(value); err == nil {
+	cli := ""
+	explicitCLI := false
+	if o.Target == copilottarget.CLI {
+		cli = strings.TrimSpace(o.CLICommand)
+		explicitCLI = cli != "" || old.CLI != nil || strings.TrimSpace(os.Getenv("COPILOT_BINARY")) != ""
+		if (o.NoConfig || cli == "") && old.CLI != nil {
+			cli = old.CLI.Path
+		}
+		if cli == "" {
+			if value := strings.TrimSpace(os.Getenv("COPILOT_BINARY")); value != "" {
+				if path, err := exec.LookPath(value); err == nil {
+					cli = path
+				}
+			} else if path, err := exec.LookPath("copilot"); err == nil {
 				cli = path
 			}
-		} else if path, err := exec.LookPath("copilot"); err == nil {
-			cli = path
 		}
 	}
-	harness := strings.TrimSpace(o.HarnessCommand)
-	if o.NoConfig && old.Harness != nil {
-		harness = old.Harness.Path
-	}
-	if harness == "" && len(settings) > 0 {
-		harness = discoverCopilotHarnessRuntime(o.Home, o.GOOS, settings, previous)
+	harness := ""
+	if o.Target == copilottarget.VSCode {
+		harness = strings.TrimSpace(o.HarnessCommand)
+		if o.NoConfig && old.Harness != nil {
+			harness = old.Harness.Path
+		}
+		if harness == "" && len(settings) > 0 {
+			harness = discoverCopilotHarnessRuntime(o.Home, o.GOOS, settings, previous)
+		}
 	}
 	capture := func(path string) (*activation.Target, error) {
 		if path == "" {
@@ -97,7 +105,7 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 			return nil, nil, errors.New("Copilot CLI on Windows requires a native executable (.exe); .cmd and .bat launchers are not supported")
 		}
 		// PATH can contain an npm batch wrapper. Do not register a launcher
-		// that CreateProcess cannot execute; an available Harness still works.
+		// that CreateProcess cannot execute.
 		c = nil
 	}
 	h, err := capture(harness)
@@ -108,10 +116,14 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 		return nil, nil, errors.New("Copilot Harness on Windows requires its native runtime executable (.exe); .cmd and .bat launchers are not supported")
 	}
 	if c == nil && h == nil {
-		if o.GOOS == "windows" {
-			return nil, nil, errors.New("no native Copilot CLI or Harness executable was found; specify a Windows .exe rather than a .cmd or .bat launcher")
+		label := "Copilot CLI"
+		if o.Target == copilottarget.VSCode {
+			label = "Copilot Harness runtime"
 		}
-		return nil, nil, errors.New("no Copilot CLI or native Harness runtime was found; specify its executable path")
+		if o.GOOS == "windows" {
+			return nil, nil, fmt.Errorf("no native %s executable was found; specify a Windows .exe rather than a .cmd or .bat launcher", label)
+		}
+		return nil, nil, fmt.Errorf("no %s executable was found; specify its executable path", label)
 	}
 	return c, h, nil
 }
@@ -278,13 +290,13 @@ func removeCopilotScopedFiles(home string, reg copilotRegistration) error {
 		if path == "" {
 			continue
 		}
-		if filepath.Clean(path) != copilotActivationPath(home) && filepath.Clean(path) != copilotRuntimeShimPath(home, "windows") && filepath.Clean(path) != copilotRuntimeShimPath(home, "linux") {
+		if filepath.Clean(path) != copilotActivationPath(home, reg.Target) && filepath.Clean(path) != copilotRuntimeShimPath(home, "windows", reg.Target) && filepath.Clean(path) != copilotRuntimeShimPath(home, "linux", reg.Target) {
 			failures = append(failures, errors.New("Copilot activation receipt contains a path outside its managed directory"))
 			continue
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			if path == reg.RuntimeShimFile {
-				failures = append(failures, fmt.Errorf("remove Copilot runtime shim; close VS Code and retry remove copilot: %w", err))
+				failures = append(failures, fmt.Errorf("remove Copilot runtime shim; close VS Code and retry remove %s: %w", reg.Target, err))
 			} else {
 				failures = append(failures, fmt.Errorf("remove Copilot private activation: %w", err))
 			}
@@ -294,6 +306,9 @@ func removeCopilotScopedFiles(home string, reg copilotRegistration) error {
 }
 
 func copilotScopedSettingsFiles(o CopilotOptions, home, goos string, previous copilotRegistration) []string {
+	if o.Target != copilottarget.VSCode {
+		return nil
+	}
 	if o.VSCodeSettingsFiles != nil {
 		return o.VSCodeSettingsFiles
 	}
@@ -332,7 +347,7 @@ func scopedCopilotEnvironment(values map[string]string, capture bool) map[string
 func refreshCopilotScopedActivation(o CopilotOptions, home, goos string, reg copilotRegistration, environment map[string]string) error {
 	current, err := activation.Load(reg.ActivationFile)
 	if err != nil {
-		return errors.New("Copilot scoped activation is unavailable; run install copilot explicitly")
+		return fmt.Errorf("Copilot scoped activation is unavailable; run install %s explicitly", o.Target)
 	}
 	settings := []string{}
 	for _, entry := range reg.Settings {
@@ -342,7 +357,7 @@ func refreshCopilotScopedActivation(o CopilotOptions, home, goos string, reg cop
 	if err != nil {
 		return err
 	}
-	current.Version, current.CLI, current.Harness, current.Environment = activation.SchemaVersion, cli, harness, environment
+	current.Version, current.Target, current.CLI, current.Harness, current.Environment = activation.SchemaVersion, o.Target, cli, harness, environment
 	reg.CLICommand, reg.HarnessCommand = "", ""
 	if cli != nil {
 		reg.CLICommand = cli.Path
@@ -352,8 +367,8 @@ func refreshCopilotScopedActivation(o CopilotOptions, home, goos string, reg cop
 	}
 
 	if harness != nil {
-		if reg.RuntimeShimFile != copilotRuntimeShimPath(home, goos) {
-			return errors.New("Copilot runtime shim receipt is invalid; run install copilot explicitly")
+		if reg.RuntimeShimFile != copilotRuntimeShimPath(home, goos, reg.Target) {
+			return fmt.Errorf("Copilot runtime shim receipt is invalid; run install %s explicitly", o.Target)
 		}
 		if err := copyExecutable(reg.Executable, reg.RuntimeShimFile); err != nil {
 			return err
@@ -362,17 +377,20 @@ func refreshCopilotScopedActivation(o CopilotOptions, home, goos string, reg cop
 	if err := writeCopilotScopedActivation(reg.ActivationFile, current); err != nil {
 		return err
 	}
-	return writeJSONAtomic(copilotRegistrationPath(home), reg)
+	return writeJSONAtomic(copilotRegistrationPath(home, reg.Target), reg)
 }
 
-func validateCopilotActivationReceipt(home string, reg copilotRegistration) error {
+func validateCopilotActivationReceipt(home, target string, reg copilotRegistration) error {
+	if reg.Version != 0 && reg.Target != target {
+		return errors.New("Copilot receipt belongs to a different target")
+	}
 	if reg.ActivationVersion != 0 && reg.ActivationVersion != copilotScopedActivationVersion {
 		return errors.New("unsupported Copilot scoped activation receipt")
 	}
-	if reg.ActivationFile != "" && filepath.Clean(reg.ActivationFile) != copilotActivationPath(home) {
+	if reg.ActivationFile != "" && filepath.Clean(reg.ActivationFile) != copilotActivationPath(home, reg.Target) {
 		return errors.New("Copilot activation receipt points outside its managed directory")
 	}
-	if reg.RuntimeShimFile != "" && filepath.Clean(reg.RuntimeShimFile) != copilotRuntimeShimPath(home, "windows") && filepath.Clean(reg.RuntimeShimFile) != copilotRuntimeShimPath(home, "linux") {
+	if reg.RuntimeShimFile != "" && filepath.Clean(reg.RuntimeShimFile) != copilotRuntimeShimPath(home, "windows", reg.Target) && filepath.Clean(reg.RuntimeShimFile) != copilotRuntimeShimPath(home, "linux", reg.Target) {
 		return errors.New("Copilot runtime shim receipt points outside its managed directory")
 	}
 	return nil

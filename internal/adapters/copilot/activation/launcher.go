@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 )
 
 // ChildEnvironment never changes os.Environ or the calling Shell. Descendants
@@ -84,15 +86,23 @@ func launch(path, surface string, args, inherited []string, stderr io.Writer, ex
 	var target *Target
 	switch surface {
 	case "cli":
+		if c.Target != copilottarget.CLI {
+			fmt.Fprintln(stderr, "Copilot integration target does not match the CLI entry point")
+			return 1
+		}
 		target = c.CLI
 	case "harness":
+		if c.Target != copilottarget.VSCode {
+			fmt.Fprintln(stderr, "Copilot integration target does not match the VS Code entry point")
+			return 1
+		}
 		target = c.Harness
 	default:
 		fmt.Fprintln(stderr, "invalid Copilot launch surface")
 		return 1
 	}
 	if target == nil {
-		fmt.Fprintln(stderr, "this Copilot entry point is not configured; reinstall copilot")
+		fmt.Fprintln(stderr, "this Copilot entry point is not configured; reinstall", c.Target)
 		return 1
 	}
 	if isSelfTarget(target.Path) {
@@ -103,7 +113,7 @@ func launch(path, surface string, args, inherited []string, stderr io.Writer, ex
 	if c.Environment["COPILOT_OTEL_ENABLED"] == "true" {
 		digest, err := targetDigest(target.Path)
 		if err != nil || digest != target.SHA256 {
-			fmt.Fprintln(stderr, "Copilot executable changed or could not be verified; starting without injected connector settings. Run install copilot to refresh its activation.")
+			fmt.Fprintln(stderr, "Copilot executable changed or could not be verified; starting without injected connector settings. Run update "+c.Target+" to refresh its activation.")
 		} else {
 			env, err = ChildEnvironment(inherited, c.Environment)
 			if err != nil {
@@ -179,6 +189,7 @@ func recordedFallback(activationPath, surface string) string {
 	}
 	var receipt struct {
 		Version           int
+		Target            string
 		ActivationVersion int
 		ActivationFile    string
 		CLICommand        string
@@ -188,7 +199,13 @@ func recordedFallback(activationPath, surface string) string {
 		return ""
 	}
 	if surface == "cli" {
+		if receipt.Target != copilottarget.CLI {
+			return ""
+		}
 		return receipt.CLICommand
+	}
+	if receipt.Target != copilottarget.VSCode {
+		return ""
 	}
 	return receipt.HarnessCommand
 }

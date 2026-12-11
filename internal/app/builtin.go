@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
 	sharedreceiver "github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
@@ -36,8 +37,9 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 		if err == nil {
 			printSingleDetail("Note", "Start a new Antigravity session or restart the client to load the hooks.")
 		}
-	case "copilot":
+	case copilottarget.CLI, copilottarget.VSCode:
 		result, installErr := installCopilotAdapter(telemetryinstall.CopilotOptions{
+			Target:              p.Name,
 			StartSharedReceiver: startCopilotReceiver,
 			CodexOptions: telemetryinstall.CodexOptions{
 				SourceExecutable: executable, DestinationExecutable: executable,
@@ -49,20 +51,17 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 		})
 		err = installErr
 		if err == nil {
-			printSingleDetail("Activation", "A managed launch function injects telemetry settings only into the selected Copilot process. The parent shell environment is preserved.")
+			printSingleDetail("Activation", "A managed launcher injects telemetry settings only into the selected Copilot process. The parent shell environment is preserved.")
 			printSingleDetail("Boundary", "Tools, MCP servers, and child Agents may inherit the Copilot process environment.")
-			printSingleDetail("Scope", "GitHub Copilot CLI and the VS Code Copilot Harness; legacy Local is not supported.")
+			printSingleDetail("Scope", copilottarget.DisplayName(p.Name))
 			if result.ReceiverStarted {
 				printSingleDetail("Receiver", "Using the shared user service; pending telemetry stays in bounded memory only.")
 			}
 
-			if result.CLISettingsFile != "" {
-				printSingleDetail("CLI settings", result.CLISettingsFile)
-			}
 			if len(result.CLIProfileFiles) > 0 {
 				printSingleDetail("CLI", "After installation or update, open a new terminal window or tab, then run copilot.")
 				printSingleDetail("CLI note", "Close existing terminals after removal; their loaded launch function remains until the shell exits.")
-			} else {
+			} else if p.Name == copilottarget.CLI {
 				printSingleDetail("CLI", "No supported CLI launch function was configured for this installation.")
 			}
 			if result.HarnessCommand != "" && len(result.VSCodeSettingsFiles) > 0 {
@@ -71,7 +70,7 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 					printSingleDetail("VS Code titles", "Install defaults an unset chat.agentHost.experimental.titleGeneration to activeAgent; existing choices are preserved. Set utility to restore utility naming; separate title Sessions and Token usage may reappear. This application-level preference affects new Harness Sessions, including other providers, not Copilot CLI.")
 				}
 			}
-			if len(result.VSCodeSettingsFiles) == 0 {
+			if p.Name == copilottarget.VSCode && len(result.VSCodeSettingsFiles) == 0 {
 				printSingleDetail("VS Code", "No matching native runtime and user settings were configured; rerun installation after initializing a supported VS Code installation.")
 			}
 		}
@@ -293,16 +292,16 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 }
 
 func syncBuiltinRuntime(p agent.Definition) error {
-	if p.Name == "copilot" {
-		if err := telemetryinstall.ReconcileCopilotSettings("", startCopilotReceiver); err != nil {
-			return fmt.Errorf("Copilot config was saved, but its managed VS Code settings could not be synchronized: %w", err)
+	if copilottarget.Valid(p.Name) {
+		if err := telemetryinstall.ReconcileCopilotSettings("", p.Name, startCopilotReceiver); err != nil {
+			return fmt.Errorf("Copilot config was saved, but its managed activation settings could not be synchronized: %w", err)
 		}
 	}
 	return nil
 }
 
 func removeBuiltinAdapter(p agent.Definition, home string, options telemetryinstall.RemoveOptions) error {
-	if p.Name == "copilot" {
+	if copilottarget.Valid(p.Name) {
 		options.SharedReceiverReconcile = startCopilotReceiver
 	}
 	if options.KeepClaudeLedger {

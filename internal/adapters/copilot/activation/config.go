@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 )
 
 const SchemaVersion = 1
@@ -25,6 +27,7 @@ type Target struct {
 }
 type Config struct {
 	Version     int               `json:"version"`
+	Target      string            `json:"target"`
 	CLI         *Target           `json:"cli,omitempty"`
 	Harness     *Target           `json:"harness,omitempty"`
 	Environment map[string]string `json:"environment"`
@@ -92,10 +95,13 @@ var allowedEnvironment = map[string]bool{
 
 func (c Config) Validate() error {
 	if c.Version != SchemaVersion {
-		return errors.New("unsupported Copilot activation version; reinstall copilot")
+		return errors.New("unsupported Copilot activation version; reinstall the selected integration")
 	}
-	if c.CLI == nil && c.Harness == nil {
-		return errors.New("Copilot activation has no configured executable")
+	if !copilottarget.Valid(c.Target) {
+		return errors.New("Copilot activation requires an explicit integration target")
+	}
+	if (c.Target == copilottarget.CLI && (c.CLI == nil || c.Harness != nil)) || (c.Target == copilottarget.VSCode && (c.Harness == nil || c.CLI != nil)) {
+		return errors.New("Copilot executable does not match its integration target")
 	}
 	for _, t := range []*Target{c.CLI, c.Harness} {
 		if t != nil {
@@ -116,6 +122,9 @@ func (c Config) Validate() error {
 		u, err := url.Parse(c.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"])
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 			return errors.New("Copilot activation requires a local HTTPS OTLP endpoint")
+		}
+		if strings.TrimSuffix(u.Path, "/") != "/agents/"+c.Target {
+			return errors.New("Copilot activation endpoint does not match its integration target")
 		}
 		host := u.Hostname()
 		if host != "localhost" {
@@ -138,7 +147,7 @@ func Load(path string) (Config, error) {
 	var c Config
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > MaxConfigBytes {
-		return c, errors.New("Copilot activation is unavailable; reinstall copilot or open a new terminal after removal")
+		return c, errors.New("Copilot activation is unavailable; reinstall the selected integration or open a new terminal after removal")
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return c, errors.New("Copilot activation must be private to its owner")

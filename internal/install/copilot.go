@@ -3,16 +3,18 @@ package install
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
 )
 
 type CopilotOptions struct {
+	Target string
 	CodexOptions
-	CopilotHome              string
 	VSCodeSettingsFiles      []string
 	GOOS                     string
 	CLIProfileFiles          []string
@@ -23,10 +25,10 @@ type CopilotOptions struct {
 }
 
 type CopilotResult struct {
+	Target              string
 	Executable          string
 	ConfigFile          string
 	CLIActivationFile   string
-	CLISettingsFile     string
 	ReceiverStarted     bool
 	CLIProfileFiles     []string
 	CLICommand          string
@@ -51,12 +53,12 @@ type copilotManagedSettings struct {
 }
 
 type copilotRegistration struct {
+	Target               string                   `json:"target"`
 	Version              int                      `json:"version"`
 	ConfigFile           string                   `json:"configFile"`
 	Executable           string                   `json:"executable"`
 	Settings             []copilotManagedSettings `json:"settings,omitempty"`
 	Profiles             []copilotManagedProfile  `json:"profiles,omitempty"`
-	CLISettings          *copilotManagedSettings  `json:"cliSettings,omitempty"`
 	SharedReceiverConfig string                   `json:"sharedReceiverConfig,omitempty"`
 	ActivationVersion    int                      `json:"activationVersion,omitempty"`
 	ActivationFile       string                   `json:"activationFile,omitempty"`
@@ -65,13 +67,16 @@ type copilotRegistration struct {
 	HarnessCommand       string                   `json:"harnessCommand,omitempty"`
 }
 
-func copilotRegistrationPath(home string) string {
-	return filepath.Join(agentfiles.Directory(home, "copilot"), "registration.json")
+func copilotRegistrationPath(home, target string) string {
+	return filepath.Join(agentfiles.Directory(home, target), "registration.json")
 }
 
-func readCopilotRegistration(home string) (copilotRegistration, error) {
+func readCopilotRegistration(home, target string) (copilotRegistration, error) {
 	var value copilotRegistration
-	body, err := os.ReadFile(copilotRegistrationPath(home))
+	if !copilottarget.Valid(target) {
+		return value, errors.New("a Copilot CLI or VS Code target is required")
+	}
+	body, err := os.ReadFile(copilotRegistrationPath(home, target))
 	if os.IsNotExist(err) {
 		return value, nil
 	}
@@ -83,6 +88,9 @@ func readCopilotRegistration(home string) (copilotRegistration, error) {
 	}
 	if value.Version != 2 {
 		return value, fmt.Errorf("unsupported Copilot registration version %d", value.Version)
+	}
+	if value.Target != target {
+		return value, errors.New("Copilot registration belongs to a different target")
 	}
 	return value, nil
 }

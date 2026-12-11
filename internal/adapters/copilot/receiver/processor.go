@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
@@ -52,7 +53,10 @@ type ProcessorStats struct {
 	Identities       int    `json:"identities"`
 }
 
-func NewProcessor(configFile string) (*Processor, error) {
+func NewProcessor(targetName, configFile string) (*Processor, error) {
+	if !target.Valid(targetName) {
+		return nil, errors.New("unsupported Copilot processor target")
+	}
 	file, err := os.Open(configFile)
 	if err != nil {
 		return nil, errors.New("cannot read Copilot processor configuration")
@@ -69,7 +73,7 @@ func NewProcessor(configFile string) (*Processor, error) {
 	if json.Unmarshal(body, &object) != nil || object == nil {
 		return nil, errors.New("invalid Copilot processor configuration")
 	}
-	cfg := config.Resolve(config.ResolveOptions{ConfigFile: configFile, ConfigJSON: body, Env: map[string]string{}})
+	cfg := config.Resolve(config.ResolveOptions{Target: targetName, ConfigFile: configFile, ConfigJSON: body, Env: map[string]string{}})
 	if !cfg.Enabled {
 		return nil, ErrProcessorClosed
 	}
@@ -109,6 +113,9 @@ func processorUploadURLsValid(cfg config.Config) bool {
 }
 
 func newProcessor(o processorOptions, start bool) *Processor {
+	if !target.Valid(o.Config.Target) {
+		o.Config.Enabled = false
+	}
 	if o.MemoryMaxBytes <= 0 {
 		o.MemoryMaxBytes = 16 << 20
 	}
@@ -202,7 +209,7 @@ func (p *Processor) Process(ctx context.Context, signal, contentType string, bod
 	if err != nil {
 		return err
 	}
-	collector := privacy.NewCollector("copilot", cfg.CaptureContent, p.engine.cfg.MaxChars)
+	collector := privacy.NewCollector(cfg.Target, cfg.CaptureContent, p.engine.cfg.MaxChars)
 	for i := range records {
 		suppressDisabledCategories(records[i].Attributes, collector)
 	}
@@ -418,7 +425,7 @@ func (r *engine) decorateEmbeddedTurn(turn *model.Turn) {
 		turn.ParentToolCallID = parent.CallID
 	}
 	r.stateMu.Unlock()
-	sum := sha256.Sum256([]byte("copilot/invocation/" + top))
+	sum := sha256.Sum256([]byte(r.cfg.Target + "/invocation/" + top))
 	turn.TraceID = hex.EncodeToString(sum[:16])
 	turn.ExtraAttributes["copilot.native.trace_id"] = source
 }

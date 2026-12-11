@@ -10,7 +10,8 @@ Supported Agents:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
-- `copilot`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
 - `dsh`
@@ -29,7 +30,7 @@ Supported Agents:
 Notes:
 
 - `qoder` automatically detects global vs CN layouts
-- Windows currently supports `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
+- Windows currently supports `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
 
 ## Install obs-agent-connector
 
@@ -254,7 +255,7 @@ Notes:
 - `list` prints the current managed `gtrace.json` values
 - `edit` merges the supplied values into the existing config and rewrites the file
 - built-in adapters write `~/.obs-agent-connector/<agent>/gtrace.json`; an existing Agent-local config is used as the migration source when necessary
-- supported Agents: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
+- supported Agents: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` and `openclaw` are not supported by this command
 
 ## `discover`
@@ -461,7 +462,7 @@ Parameters:
 Notes:
 
 - these commands update the Agent runtime config in place
-- currently supported: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
+- currently supported: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` is not supported because its runtime config is YAML, not the JSON `enabled` structure handled by this CLI
 
 ## `remove`
@@ -538,7 +539,8 @@ Supported Agents on Windows:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
-- `copilot`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
 - `dsh`
@@ -561,11 +563,18 @@ Notes:
 
 ## GitHub Copilot Notes
 
-Use `copilot` for GitHub Copilot CLI and the new VS Code Copilot Harness. The old Local harness is excluded. Installation adds a marked CLI launch function to supported Shell profiles and configures the Copilot-specific Harness runtime path when a compatible native runtime is found. These launchers enable native HTTPS OTLP only in the selected Copilot child process; loading a profile does not export OTel to the parent Shell or editor. Tools, MCP servers and child Agents can still inherit the Copilot environment.
+Use `copilot-cli` for GitHub Copilot CLI and `copilot-vscode` for the new VS Code Copilot Harness. The old Local harness is excluded. Each target has separate configuration, upload credentials, Agent identity, enabled state and reported `agent_runtime`. Install only the target you need, or install both:
 
-The shared receiver starts automatically on demand and adapts the native telemetry to GTrace. No collection Hook, native JSONL reader or durable telemetry queue is installed. Installation also merges personal `telemetry.captureContent` and applies the native content capture mode when launching the runtime.
+```bash
+obs-agent-connector install copilot-cli
+obs-agent-connector install copilot-vscode
+```
 
-Open a new terminal window or tab for the CLI; restarting Copilot in the same terminal does not load the launch function. Fully quit and reopen VS Code for the Harness runtime-path change. Updates preserve GTrace and user settings while refreshing generated launchers and target fingerprints. Retired collectors and Shell-wide activation require one explicit `install copilot` migration. Removal restores still-owned settings and unregisters only Copilot; close old terminals to unload their function and previously exported variables.
+The CLI target adds a marked launch function to supported Shell profiles. The VS Code target configures its Copilot-specific native runtime path and defaults an unset title strategy to `activeAgent`; it does not edit Shell profiles. Neither target modifies `~/.copilot/settings.json`. These launchers enable native HTTPS OTLP and content capture only in their selected child process, followed by each adapter's privacy policy. Explicit personal or enterprise privacy restrictions are respected and can prevent native body export even with connector `preview` or `full`. The parent Shell and editor receive no connector exporter environment; descendant tools, MCP servers and Agents can still inherit the Copilot environment.
+
+Both targets share one receiver process and port, with independent `/agents/copilot-cli` and `/agents/copilot-vscode` routes. The receiver starts automatically on demand and adapts native telemetry to GTrace. No collection Hook, native JSONL reader or durable telemetry queue is installed.
+
+Open a new terminal window or tab for the CLI; restarting Copilot in the same terminal does not load the launch function. Fully quit and reopen VS Code for the Harness runtime-path change. Updates preserve each target's GTrace and user settings while refreshing generated launchers and target fingerprints. Removal restores only the selected target's still-owned product entries and unregisters only its receiver consumer. The other target keeps working. Close old terminals after CLI removal to unload their function.
 
 See [Copilot setup and validation](product-research/copilot.md) for target selection, recovery, resource limits and pending platform/GUI acceptance, and [Shared OTLP receiver](receiver.md) for listener configuration and service lifecycle.
 

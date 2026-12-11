@@ -23,7 +23,7 @@ func TestCopilotWindowsRejectsExplicitBatchTargets(t *testing.T) {
 					}
 				}
 				t.Setenv("COPILOT_BINARY", "")
-				options := CopilotOptions{CodexOptions: CodexOptions{Home: home}, GOOS: "windows", CLICommand: native, HarnessCommand: native}
+				options := CopilotOptions{Target: "copilot-cli", CodexOptions: CodexOptions{Home: home}, GOOS: "windows", CLICommand: native, HarnessCommand: native}
 				switch selection {
 				case "option":
 					options.CLICommand = batch
@@ -31,6 +31,7 @@ func TestCopilotWindowsRejectsExplicitBatchTargets(t *testing.T) {
 					options.CLICommand = ""
 					t.Setenv("COPILOT_BINARY", batch)
 				case "harness":
+					options.Target = "copilot-vscode"
 					options.HarnessCommand = batch
 				}
 				if _, _, err := prepareCopilotTargets(options, copilotRegistration{}, nil); err == nil || !strings.Contains(err.Error(), "native") || !strings.Contains(err.Error(), ".cmd and .bat") {
@@ -59,11 +60,12 @@ func TestCopilotWindowsPathBatchDoesNotDisableNativeHarness(t *testing.T) {
 	}
 	t.Setenv("PATH", home)
 	t.Setenv("COPILOT_BINARY", "")
-	options := CopilotOptions{CodexOptions: CodexOptions{Home: home}, GOOS: "windows", HarnessCommand: native}
+	options := CopilotOptions{Target: "copilot-vscode", CodexOptions: CodexOptions{Home: home}, GOOS: "windows", HarnessCommand: native}
 	cli, harness, err := prepareCopilotTargets(options, copilotRegistration{}, nil)
 	if err != nil || cli != nil || harness == nil || harness.Path != native {
 		t.Fatal("PATH batch wrapper blocked an available native Harness", cli, harness, err)
 	}
+	options.Target = "copilot-cli"
 	options.HarnessCommand = ""
 	t.Setenv("COPILOT_VSCODE_APP", filepath.Join(home, "missing-editor"))
 	if _, _, err := prepareCopilotTargets(options, copilotRegistration{}, nil); err == nil || !strings.Contains(err.Error(), "Windows .exe") {
@@ -78,9 +80,9 @@ func TestCopilotNonWindowsScriptTargetsRemainSupported(t *testing.T) {
 	if err := os.Chmod(script, 0700); err != nil {
 		t.Fatal(err)
 	}
-	options := CopilotOptions{CodexOptions: CodexOptions{Home: home}, GOOS: "linux", CLICommand: script, HarnessCommand: script}
+	options := CopilotOptions{Target: "copilot-cli", CodexOptions: CodexOptions{Home: home}, GOOS: "linux", CLICommand: script, HarnessCommand: script}
 	cli, harness, err := prepareCopilotTargets(options, copilotRegistration{}, nil)
-	if err != nil || cli == nil || harness == nil || cli.Path != script || harness.Path != script {
+	if err != nil || cli == nil || harness != nil || cli.Path != script {
 		t.Fatal("Windows batch restriction affected non-Windows script targets", err)
 	}
 }

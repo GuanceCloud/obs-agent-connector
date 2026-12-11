@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/config"
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/proto"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
 )
@@ -45,6 +46,9 @@ func nativeRequest(includeChat bool) []byte {
 
 func openTest(t *testing.T, o processorOptions) *engine {
 	t.Helper()
+	if o.Config.Target == "" {
+		o.Config.Target = target.CLI
+	}
 	o.Config.Enabled = true
 	o.SettleDelay = -1
 	r := newProcessor(o, false).engine
@@ -78,7 +82,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 func fakeConfig() config.Config {
-	return config.Config{Transport: transport.Config{Endpoint: "http://localhost.invalid", TracePath: "v1/traces", MetricsPath: "v1/metrics"}}
+	return config.Config{Target: target.CLI, Transport: transport.Config{Endpoint: "http://localhost.invalid", TracePath: "v1/traces", MetricsPath: "v1/metrics"}}
 }
 
 func TestMemoryProtobufDedupAndNoRestartRecovery(t *testing.T) {
