@@ -345,7 +345,7 @@ func TestCopilotSharedExpiredTLSRefusesMismatchedCAKeyOrCustomPaths(t *testing.T
 					t.Fatal(err)
 				}
 				config, _, _ := readJSONObjectIfExists(r.ConfigFile)
-				objectValue(config["sharedReceiver"])["caFile"] = filepath.Join(customDir, "ca.pem")
+				objectValue(config["receiver"])["caFile"] = filepath.Join(customDir, "ca.pem")
 				if err := writeJSONAtomic(r.ConfigFile, config); err != nil {
 					t.Fatal(err)
 				}
@@ -518,7 +518,7 @@ func TestCopilotSharedEnableUsesCommonIngressChangedWhileDisabled(t *testing.T) 
 		t.Fatal(err)
 	}
 	current, _, _ := readJSONObjectIfExists(r.ConfigFile)
-	if firstJSONObjectString(objectValue(current["sharedReceiver"]), "endpoint") != "https://127.0.0.1:24321/agents/copilot" {
+	if firstJSONObjectString(objectValue(current["receiver"]), "endpoint") != "https://127.0.0.1:24321/agents/copilot" {
 		t.Fatal("enable retained the endpoint from before the common receiver change")
 	}
 	registration, _ := readCopilotRegistration(o.Home)

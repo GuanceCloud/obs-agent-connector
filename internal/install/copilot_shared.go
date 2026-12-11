@@ -61,9 +61,10 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 			return CopilotResult{}, err
 		}
 	}
+	metadata := copilotReceiverReference(next)
 	receiverPath := options.SharedReceiverConfigFile
 	if receiverPath == "" {
-		receiverPath = firstJSONObjectString(objectValue(next["sharedReceiver"]), "configFile")
+		receiverPath = firstJSONObjectString(metadata, "configFile")
 	}
 	if receiverPath == "" {
 		receiverPath = previous.SharedReceiverConfig
@@ -111,10 +112,11 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		if rcfg.TLSCertFile == "" || rcfg.TLSKeyFile == "" || rcfg.AuthToken == "" {
 			return CopilotResult{}, errors.New("Copilot shared TLS configuration is incomplete; run install copilot explicitly")
 		}
-		if _, _, err := prepareCopilotSharedTLS(receiverPath, &rcfg, false, firstJSONObjectString(objectValue(next["sharedReceiver"]), "caFile")); err != nil {
+		caPath, _, err := prepareCopilotSharedTLS(receiverPath, &rcfg, false, firstJSONObjectString(metadata, "caFile"))
+		if err != nil {
 			return CopilotResult{}, err
 		}
-		transaction, err := snapshotCopilotFiles([]string{previous.ActivationFile, previous.RuntimeShimFile, copilotRegistrationPath(home)})
+		transaction, err := snapshotCopilotFiles([]string{configFile, previous.ActivationFile, previous.RuntimeShimFile, copilotRegistrationPath(home)})
 		if err != nil {
 			return CopilotResult{}, err
 		}
@@ -128,9 +130,16 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		if host == "" || host == "0.0.0.0" || host == "::" {
 			host = "127.0.0.1"
 		}
-		env := scopedCopilotEnvironment(copilotSharedEnvironment(rcfg, "https://"+net.JoinHostPort(host, port)+"/agents/copilot", firstJSONObjectString(objectValue(next["sharedReceiver"]), "caFile"), enabled), strings.ToLower(firstJSONObjectString(next, "captureContent", "capture_content")) != "none")
+		endpoint := "https://" + net.JoinHostPort(host, port) + "/agents/copilot"
+		env := scopedCopilotEnvironment(copilotSharedEnvironment(rcfg, endpoint, caPath, enabled), strings.ToLower(firstJSONObjectString(next, "captureContent", "capture_content")) != "none")
 		if err = refreshCopilotScopedActivation(options, home, goos, previous, env); err != nil {
 			return CopilotResult{}, errors.Join(err, transaction.restore())
+		}
+		metadata["configFile"], metadata["caFile"], metadata["endpoint"] = receiverPath, caPath, endpoint
+		if setCopilotReceiverReference(next, metadata) {
+			if err = writeJSONAtomic(configFile, next); err != nil {
+				return CopilotResult{}, errors.Join(err, transaction.restore())
+			}
 		}
 		if err = shared.SetConsumer(receiverPath, "copilot", configFile, enabled); err != nil {
 			return CopilotResult{}, errors.Join(err, transaction.restore())
@@ -146,7 +155,7 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		result.Configured = false
 		return result, nil
 	}
-	caPath, writes, err := prepareCopilotSharedTLS(receiverPath, &rcfg, true, firstJSONObjectString(objectValue(next["sharedReceiver"]), "caFile"))
+	caPath, writes, err := prepareCopilotSharedTLS(receiverPath, &rcfg, true, firstJSONObjectString(metadata, "caFile"))
 	if err != nil {
 		return CopilotResult{}, err
 	}
@@ -163,11 +172,9 @@ func InstallCopilot(options CopilotOptions) (CopilotResult, error) {
 		return CopilotResult{}, errors.New("Copilot automatic installation requires a shared listener reachable through loopback")
 	}
 	endpoint := "https://" + net.JoinHostPort(host, port) + "/agents/copilot"
-	next["sharedReceiver"] = map[string]any{"configFile": receiverPath, "caFile": caPath, "endpoint": endpoint}
+	metadata["configFile"], metadata["caFile"], metadata["endpoint"] = receiverPath, caPath, endpoint
+	setCopilotReceiverReference(next, metadata)
 	delete(next, "nativeFiles")
-	legacy := objectValue(next["receiver"])
-	legacy["enabled"] = false
-	next["receiver"] = legacy
 	managed := agentfiles.Directory(home, "copilot")
 	activationFile := copilotActivationPath(home)
 	settings := copilotScopedSettingsFiles(options, home, goos, previous)
@@ -549,7 +556,7 @@ func prepareCopilotSharedTLS(configPath string, c *shared.Config, renewOwned boo
 				ca = explicitCA[0]
 			}
 			if ca == "" {
-				return "", nil, errors.New("custom shared receiver TLS requires an explicit client CA in Copilot sharedReceiver.caFile; a server leaf certificate is not assumed to be a CA")
+				return "", nil, errors.New("custom shared receiver TLS requires an explicit client CA in Copilot receiver.caFile; a server leaf certificate is not assumed to be a CA")
 			}
 		}
 		caBody, err := os.ReadFile(ca)
@@ -735,7 +742,7 @@ func reconcileCopilotShared(home string, registration copilotRegistration, recon
 	if err != nil {
 		return err
 	}
-	metadata := objectValue(config["sharedReceiver"])
+	metadata := copilotReceiverReference(config)
 	ca := firstJSONObjectString(metadata, "caFile")
 	if enabled {
 		if rcfg.TLSCertFile == "" || rcfg.TLSKeyFile == "" || rcfg.AuthToken == "" {
@@ -762,9 +769,8 @@ func reconcileCopilotShared(home string, registration copilotRegistration, recon
 	}
 	endpoint := "https://" + net.JoinHostPort(host, port) + "/agents/copilot"
 	environment := scopedCopilotEnvironment(copilotSharedEnvironment(rcfg, endpoint, ca, enabled), strings.ToLower(firstJSONObjectString(config, "captureContent", "capture_content")) != "none")
-	if firstJSONObjectString(metadata, "endpoint") != endpoint || firstJSONObjectString(metadata, "caFile") != ca {
-		metadata["endpoint"], metadata["caFile"] = endpoint, ca
-		config["sharedReceiver"] = metadata
+	metadata["configFile"], metadata["endpoint"], metadata["caFile"] = registration.SharedReceiverConfig, endpoint, ca
+	if setCopilotReceiverReference(config, metadata) {
 		if err := writeJSONAtomic(registration.ConfigFile, config); err != nil {
 			return err
 		}
@@ -883,7 +889,7 @@ func SyncCopilotSharedReceiver(home, configFile, receiverConfigPath string) erro
 	if err != nil {
 		return err
 	}
-	metadata := objectValue(config["sharedReceiver"])
+	metadata := copilotReceiverReference(config)
 	ca, writes, err := prepareCopilotSharedTLS(receiverConfigPath, &cfg, false, firstJSONObjectString(metadata, "caFile"))
 	if err != nil {
 		return err
@@ -904,7 +910,7 @@ func SyncCopilotSharedReceiver(home, configFile, receiverConfigPath string) erro
 	metadata["configFile"] = receiverConfigPath
 	metadata["caFile"] = ca
 	metadata["endpoint"] = "https://" + net.JoinHostPort(host, port) + "/agents/copilot"
-	config["sharedReceiver"] = metadata
+	setCopilotReceiverReference(config, metadata)
 	if err := writeJSONAtomic(configFile, config); err != nil {
 		return err
 	}

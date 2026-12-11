@@ -185,6 +185,8 @@ The `copilot` target covers GitHub Copilot CLI and the new VS Code Copilot Harne
 
 Open a new terminal after CLI setup and fully quit/restart VS Code for the provider runtime-path change. The shared user service starts on demand. New installations use no collection Hooks, JSONL input or durable telemetry queue. Updates preserve GTrace and user settings with `--no-config`; retired collectors and Shell-wide activation require explicit migration through installation.
 
+Copilot's `gtrace.json` references the shared service through `receiver.configFile`, `receiver.caFile` and `receiver.endpoint`. Installation and updates migrate the former `sharedReceiver` name and discard the old private receiver's listener and token fields while preserving upload settings.
+
 The adapter normalizes terminal invocations and derives four metrics once from their spans. Diagnostic native metrics/logs are not duplicate Agent operations. Normal removal restores owned profile/product entries and unregisters only Copilot; failures retain retry metadata, and no original Copilot executable is removed.
 
 This is an unpublished development adapter. See [Copilot activation, recovery and validation](product-research/copilot.md) for target identity checks, customer-policy boundaries, local simulations and pending platform/GUI acceptance.

@@ -63,6 +63,16 @@ Completed native model spans provide the content actually exported by Copilot. A
 
 ## Upgrade, configuration and removal
 
+Copilot's `gtrace.json` uses `receiver` for its reference to the public shared service:
+
+| Field | Meaning |
+| --- | --- |
+| `receiver.configFile` | Absolute path to the shared receiver configuration |
+| `receiver.caFile` | Absolute path to the client trust file |
+| `receiver.endpoint` | Local HTTPS ingress URL ending in `/agents/copilot` |
+
+Installation and configuration-preserving updates migrate the former `sharedReceiver` name to `receiver` and remove retired private-listener fields such as `enabled`, `listen`, `token`, `certFile` and `keyFile`. A canonical `receiver` reference takes precedence when both names exist. Upload endpoints, headers, paths, identity, privacy options and unrelated fields remain unchanged unless installation explicitly overrides them. This reference does not start a Copilot-specific receiver; listener settings and ingress credentials remain owned by the shared service. Failed migrations restore the previous configuration. Already migrated configuration is not rewritten by an otherwise unchanged update.
+
 ```bash
 obs-agent-connector status copilot
 obs-agent-connector update copilot

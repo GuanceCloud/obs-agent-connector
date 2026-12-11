@@ -26,7 +26,7 @@ import (
 
 func copilotReceiverEnabled(config map[string]any) bool {
 	r, ok := config["receiver"].(map[string]any)
-	if !ok {
+	if !ok || isCopilotReceiverReference(r) {
 		return false
 	}
 	enabled, exists := r["enabled"].(bool)
@@ -47,6 +47,9 @@ func prepareCopilotReceiver(home string, config map[string]any, configure bool) 
 	r, ok := raw.(map[string]any)
 	if !ok {
 		return nil, errors.New("Copilot receiver must be an object")
+	}
+	if isCopilotReceiverReference(r) {
+		return nil, nil
 	}
 	if value, exists := r["enabled"]; exists {
 		if _, ok := value.(bool); !ok {

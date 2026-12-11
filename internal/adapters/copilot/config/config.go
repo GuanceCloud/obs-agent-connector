@@ -30,8 +30,8 @@ type Config struct {
 	Receiver           ReceiverConfig
 }
 
-// ReceiverConfig describes the connector-owned local endpoint. Its token is
-// independent from the upstream upload credentials.
+// ReceiverConfig describes the retired Copilot-specific local endpoint.
+// A shared receiver reference never enables this legacy collection path.
 type ReceiverConfig struct {
 	Enabled  bool
 	Listen   string
@@ -130,6 +130,9 @@ func Resolve(options ResolveOptions) Config {
 func resolveReceiver(value any, home string) ReceiverConfig {
 	values, ok := value.(map[string]any)
 	if !ok {
+		return ReceiverConfig{}
+	}
+	if _, reference := values["configFile"]; reference {
 		return ReceiverConfig{}
 	}
 	enabled, hasEnabled := boolean(values["enabled"])

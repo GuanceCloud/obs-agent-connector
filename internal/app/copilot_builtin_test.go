@@ -65,7 +65,7 @@ func TestCopilotBuiltinDispatchAndUpdatePreserveConfiguration(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if !strings.Contains(output, "copilot (reconcile built-in adapter)") || !strings.Contains(output, "will not be modified") || strings.Contains(output, "synthetic-app-secret") {
+	if !strings.Contains(output, "copilot (reconcile built-in adapter)") || !strings.Contains(output, "upload settings preserved; obsolete receiver metadata migrated when needed") || strings.Contains(output, "synthetic-app-secret") {
 		t.Fatalf("unexpected built-in update plan: %s", output)
 	}
 	if !bytes.Equal(configBefore, readCopilotAppTestFile(t, configFile)) || !bytes.Equal(installedSettings, readCopilotAppTestFile(t, settings)) {
