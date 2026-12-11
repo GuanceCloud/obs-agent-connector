@@ -72,6 +72,8 @@ The installer:
 - writes `~/.obs-agent-connector/config.json`
 - records the CLI download source plus shared `endpoint` and `x_token` defaults for later `discover`, `install`, `version`, and self-update operations
 
+The shared receiver starts only when explicitly enabled or required by an enabled integration. Installing a Hook-only Agent does not start it. Installer-based binary replacement and CLI self-update stop an existing managed receiver before replacing the executable, then reconcile it from preserved configuration. Connector-wide uninstall stops and unregisters the service before deleting the binary. See [Shared receiver service lifecycle](receiver.md#service-lifecycle).
+
 Example:
 
 ```bash

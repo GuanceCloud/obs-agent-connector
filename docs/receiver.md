@@ -215,5 +215,7 @@ Connector installation and self-update stop the managed receiver before replacin
 the binary, then restore it from its preserved configuration when enabled.
 Connector uninstall stops and unregisters the receiver before deleting the
 binary. `uninstall --keep-config` keeps configuration, not a running service or
-its startup registration. Removing one Agent does not decommission this shared
-service.
+its startup registration. Removing an Agent unregisters only that integration's
+consumer demand. Other enabled integrations or explicit manual demand keep the
+shared service running. When neither remains, the service stops and its startup
+registration is removed while the shared configuration is preserved.
