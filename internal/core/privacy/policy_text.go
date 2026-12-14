@@ -15,6 +15,9 @@ type textEdit struct {
 }
 
 func (w policyWalker) renderText(text, key string, path []string, legacy, configuredRules bool, maxChars int) rendered {
+	if w.requiredCredentials {
+		text = redactRequiredCredentials(text)
+	}
 	var edits []textEdit
 	configured := false
 	if configuredRules {

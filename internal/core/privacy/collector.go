@@ -3,6 +3,8 @@ package privacy
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -98,6 +100,11 @@ func (f TurnFindings) Attach(spans []model.Span) {
 // FilterTurn filters a normalized turn before its first serialization. Tool
 // content is addressed identically in tool spans and structured history.
 func (c Collector) FilterTurn(turn *model.Turn) TurnFindings {
+	// Exporters can filter value copies of one normalized turn concurrently.
+	// Allocate the fields this pass modifies instead of mutating shared slices.
+	turn.LLMCalls = slices.Clone(turn.LLMCalls)
+	turn.ToolCalls = slices.Clone(turn.ToolCalls)
+	turn.AssistantOutputs = slices.Clone(turn.AssistantOutputs)
 	var all TurnFindings
 	var root findingSet
 	c.messages(&turn.InputMessages, &turn.InputPreview, InputMessages, UserInput, &root)
@@ -111,7 +118,7 @@ func (c Collector) FilterTurn(turn *model.Turn) TurnFindings {
 	}
 	turn.Reason = c.text(AssistantOutput, "reason", reasonSource(turn.Reason, turn.CapturedReason), &root)
 	turn.CapturedReason = nil
-	c.extra(turn.ExtraAttributes, &root)
+	turn.ExtraAttributes = c.extra(turn.ExtraAttributes, &root)
 	all = append(all, root.items)
 	for index := range turn.LLMCalls {
 		call := &turn.LLMCalls[index]
@@ -120,7 +127,7 @@ func (c Collector) FilterTurn(turn *model.Turn) TurnFindings {
 		c.messages(&call.OutputMessages, &call.OutputPreview, OutputMessages, AssistantOutput, &found)
 		call.Reason = c.text(AssistantOutput, "reason", reasonSource(call.Reason, call.CapturedReason), &found)
 		call.CapturedReason = nil
-		c.extra(call.ExtraAttributes, &found)
+		call.ExtraAttributes = c.extra(call.ExtraAttributes, &found)
 		all = append(all, found.items)
 	}
 	for index := range turn.ToolCalls {
@@ -144,7 +151,7 @@ func (c Collector) FilterTurn(turn *model.Turn) TurnFindings {
 		tool.OutputPreview = c.preview(ToolResults, "output_preview", tool.OutputPreview, result, &found)
 		var skillFound findingSet
 		if tool.Skill != nil {
-			skill := tool.Skill
+			skill := *tool.Skill
 			if preparedArguments {
 				skill.Path = c.aliasText(ToolArguments, "gen_ai.skill.path", skill.Path, &skillFound)
 			} else {
@@ -154,6 +161,7 @@ func (c Collector) FilterTurn(turn *model.Turn) TurnFindings {
 			skill.InputPreview = c.text(ToolArguments, "gen_ai.skill.input_preview", skill.InputPreview, &skillFound)
 			skill.OutputPreview = c.text(ToolResults, "gen_ai.skill.output_preview", skill.OutputPreview, &skillFound)
 			skill.Reason = c.text(ToolResults, "reason", skill.Reason, &skillFound)
+			tool.Skill = &skill
 		}
 		c.add(&found, skillFound.items)
 		all = append(all, found.items)
@@ -171,10 +179,12 @@ func (c Collector) FilterTurn(turn *model.Turn) TurnFindings {
 	return all
 }
 
-func (c Collector) extra(attrs map[string]any, found *findingSet) {
+func (c Collector) extra(attrs map[string]any, found *findingSet) map[string]any {
 	if value, ok := attrs["grok.stop_reason"]; ok {
+		attrs = maps.Clone(attrs)
 		attrs["grok.stop_reason"] = c.value(AssistantOutput, "grok.stop_reason", value, found)
 	}
+	return attrs
 }
 
 func (c Collector) command(arguments any, original string, found *findingSet) string {
@@ -186,7 +196,7 @@ func (c Collector) command(arguments any, original string, found *findingSet) st
 		}
 	}
 	if object, ok := arguments.(map[string]any); ok {
-		for _, key := range []string{"command", "cmd", "script"} {
+		for _, key := range []string{"command", "cmd", "script", "CommandLine"} {
 			if command, exists := object[key]; exists {
 				return c.aliasText(ToolArguments, "tool_command", command, found)
 			}

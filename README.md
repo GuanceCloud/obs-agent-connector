@@ -6,7 +6,7 @@ The current stable release is [v0.1.30](https://github.com/GuanceCloud/obs-agent
 
 ## Features
 
-- Built-in telemetry adapters for Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy, with one binary and one version.
+- Built-in telemetry adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy, with one binary and one version.
 - External plugin installation through standard OSS or GitHub Release installers.
 - Local Agent discovery, installation, updates, status, configuration, enable/disable, and removal.
 - Shared endpoint and X-Token defaults, automatically generated Agent identities, and configuration-preserving plugin updates.
@@ -46,6 +46,7 @@ For a specific version or GitHub download source, see the [distribution guide](d
 
 | Agent | Plugin | macOS | Linux | Windows | Notes |
 | --- | --- | --- | --- | --- | --- |
+| `antigravity` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | One target for App 2.0, IDE, and CLI. Linux `agy 1.5.27` passed live loopback and Guance trace and metric verification. [Setup and limits](docs/product-research/antigravity.md) |
 | `claude` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop / SessionEnd Hook adapter |
 | `claude-desktop` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Machine Hooks for local Code and Cowork. Linux and Windows native validation is pending for the RC. |
 | `codebuddy` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Stop / SessionEnd Hook plus native `index.json` replay; Linux x64 is product-validated |
@@ -76,6 +77,7 @@ obs-agent-connector agents                 # List supported Agents and platforms
 obs-agent-connector discover               # Detect Agents and install missing plugins
 obs-agent-connector discover -u            # Sync all detected plugins
 obs-agent-connector install codex          # Install one Agent integration
+obs-agent-connector install antigravity     # Register the shared Antigravity hooks
 obs-agent-connector install claude-desktop  # Register machine Hooks
 obs-agent-connector install omp
 obs-agent-connector install pi
@@ -99,7 +101,7 @@ Claude Desktop machine Hook installation requires administrator authorization th
 sudo on macOS and Linux or UAC on Windows.
 [Claude Desktop setup](docs/plugins.md#claude-desktop)
 
-Built-in adapters store their runtime files under `~/.obs-agent-connector/<agent>/`. External installers own their runtime configuration. Removing a built-in adapter clears its connector-owned files. Claude Desktop machine removal keeps per-user configuration and shared upload state. Use `--purge-config` to remove legacy Agent-local configuration and `uninstall --keep-config` to keep connector-managed configuration during uninstall.
+Built-in adapters store their runtime files under `~/.obs-agent-connector/<agent>/`. External installers own their runtime configuration. Removing a built-in adapter clears its connector-owned files. Antigravity removal keeps its managed configuration and upload state by default. Claude Desktop machine removal keeps per-user configuration and shared upload state. Use `--purge-config` to remove retained Antigravity data or legacy Agent-local configuration and `uninstall --keep-config` to keep connector-managed configuration during uninstall.
 
 After migrating WorkBuddy from the external plugin, restart WorkBuddy to load the managed Hooks. See [WorkBuddy migration](docs/product-research/workbuddy.md). OMP uses a bundled native extension and the built-in Go collector; see [OMP setup and limitations](docs/product-research/omp.md).
 

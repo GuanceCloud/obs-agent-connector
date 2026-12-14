@@ -73,10 +73,13 @@ func remove(args []string) error {
 		}
 		if keepClaudeLedger {
 			rows = append(rows, [2]string{"Managed Files", "remove legacy telemetry settings and Hook logs"})
-		} else if p.IsBuiltin() {
+		} else if p.IsBuiltin() && (!p.KeepConfigOnRemove || *purgeConfig) {
 			rows = append(rows, [2]string{"Managed Files", "remove ~/.obs-agent-connector/" + p.Name})
 		}
 		configMode := "legacy and external config kept"
+		if p.KeepConfigOnRemove {
+			configMode = "managed config and upload state kept"
+		}
 		if *purgeConfig {
 			for _, path := range p.ConfigFiles {
 				rows = append(rows, [2]string{"Config", path})

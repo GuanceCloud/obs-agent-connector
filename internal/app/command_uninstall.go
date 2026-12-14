@@ -56,7 +56,7 @@ func uninstallConnector(args []string) error {
 	if *keepConfig {
 		managedFilesMode = "Keep managed config and remove Hooks, logs, and state."
 	}
-	rows = append(rows, [2]string{"Built-in Agents", "Clean up current-user integrations for claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. " + managedFilesMode})
+	rows = append(rows, [2]string{"Built-in Agents", "Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. " + managedFilesMode})
 	if removeDesktopMachine {
 		rows = append(rows, managedDesktopPlan(desktopPaths)...)
 	}
@@ -111,7 +111,7 @@ func uninstallConnector(args []string) error {
 		}
 	}
 
-	for _, adapter := range []string{desktop.Name, "claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
+	for _, adapter := range []string{desktop.Name, "antigravity", "claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
 		selected := agent.ResolveForRemove([]agent.Definition{agent.Get(adapter)})
 		if len(selected) == 0 {
 			continue

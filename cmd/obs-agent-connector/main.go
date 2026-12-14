@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity"
 	claudehook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/hook"
 	codebuddyhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codebuddy/hook"
 	codexhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/hook"
@@ -41,6 +42,8 @@ func main() {
 			os.Exit(cursorhook.RunCLI(os.Args[3:]))
 		case "dcode":
 			os.Exit(dcodehook.RunCLI(os.Args[3:]))
+		case "antigravity":
+			os.Exit(antigravity.RunCLI(os.Args[3:]))
 		case "grok":
 			os.Exit(grokhook.RunCLI(os.Args[3:]))
 		case "kiro":

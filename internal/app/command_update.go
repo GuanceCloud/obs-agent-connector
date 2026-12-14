@@ -29,6 +29,7 @@ func updatePlugins(args []string) error {
 	staticBaseFlag := fs.String("static-base", "", "Installer script and plugin package base URL. OSS paths use the agent_plugins directory")
 	yes := fs.Bool("yes", false, "Skip confirmation")
 	dryRun := fs.Bool("dry-run", false, "Print commands without updating")
+	noConfig := fs.Bool("no-config", true, "Preserve existing Agent configuration")
 
 	target := ""
 	flagArgs := args
@@ -41,6 +42,9 @@ func updatePlugins(args []string) error {
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unrecognized update arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if !*noConfig {
+		return fmt.Errorf("update always preserves Agent configuration")
 	}
 	machine, err := managedDesktopTarget(target)
 	if err != nil {

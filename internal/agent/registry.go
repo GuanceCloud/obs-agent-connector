@@ -8,6 +8,7 @@ import (
 )
 
 var definitions = map[string]Definition{
+	"antigravity":    antigravityPlugin(),
 	"qwenwork-cn":    qwenWorkPlugin(),
 	"claude":         claudePlugin(),
 	"claude-desktop": claudeDesktopPlugin(),
