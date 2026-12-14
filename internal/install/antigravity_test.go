@@ -145,15 +145,18 @@ func TestAntigravityInstallRefusesInvalidHooks(t *testing.T) {
 }
 
 func TestAntigravityStatePurgeDoesNotTraverseSymlinks(t *testing.T) {
+	const private = ".obs-agent-connector-antigravity"
 	queueFile := "event-" + strings.Repeat("a", 32) + ".json"
 	for _, test := range []struct {
 		name, artifact, outside string
 		dir, defaultState       bool
 	}{
 		{name: "state root", artifact: ".", outside: filepath.Join("queue", queueFile), dir: true},
-		{name: "queue directory", artifact: "queue", outside: queueFile, dir: true},
-		{name: "upload checkpoint directory", artifact: filepath.Join("uploads", strings.Repeat("a", 64)), outside: "traces.json", dir: true},
-		{name: "queue file", artifact: filepath.Join("queue", queueFile), outside: "unrelated.json"},
+		{name: "nested ancestor", artifact: "intermediate", outside: filepath.Join("state", private, "queue", queueFile), dir: true},
+		{name: "private directory", artifact: private, outside: filepath.Join("queue", queueFile), dir: true},
+		{name: "queue directory", artifact: filepath.Join(private, "queue"), outside: queueFile, dir: true},
+		{name: "upload checkpoint directory", artifact: filepath.Join(private, "uploads", strings.Repeat("a", 64)), outside: "traces.json", dir: true},
+		{name: "queue file", artifact: filepath.Join(private, "queue", queueFile), outside: "unrelated.json"},
 		{name: "default interrupted write", artifact: filepath.Join("journal", ".tmp-192361"), outside: "unrelated.json", defaultState: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -171,6 +174,9 @@ func TestAntigravityStatePurgeDoesNotTraverseSymlinks(t *testing.T) {
 				t.Fatal(err)
 			}
 			linkPath := filepath.Join(stateDir, test.artifact)
+			if test.artifact == "intermediate" {
+				stateDir = filepath.Join(linkPath, "state")
+			}
 			if err := os.MkdirAll(filepath.Dir(linkPath), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +193,11 @@ func TestAntigravityStatePurgeDoesNotTraverseSymlinks(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeJSONAtomic(config, map[string]string{"stateDir": stateDir}); err != nil {
+			settings := map[string]string{}
+			if !test.defaultState {
+				settings["stateDir"] = stateDir
+			}
+			if err := writeJSONAtomic(config, settings); err != nil {
 				t.Fatal(err)
 			}
 			result, err := RemoveAdapter("antigravity", home, RemoveOptions{PurgeState: true, PurgeManaged: true})

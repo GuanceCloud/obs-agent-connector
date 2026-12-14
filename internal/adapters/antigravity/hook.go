@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"sort"
 	"strings"
 	"time"
 
@@ -77,9 +76,8 @@ func RunCLIWithOptions(args []string, options RunOptions) int {
 		return 0
 	}
 	if invocation.worker != "" {
-		if err := runWorker(cfg, invocation.worker, options); err != nil {
-			appendLog(cfg, "worker deferred", map[string]any{"outcome": diagnosticOutcome(err)})
-		}
+		// Jobs log their own outcomes. A worker can both skip and exhaust work.
+		_ = runWorker(cfg, invocation.worker, options)
 		return 0
 	}
 	if body == nil && inputErr == nil {
@@ -195,21 +193,21 @@ func startWorker(root, id string) error {
 
 func runWorker(cfg Config, id string, options RunOptions) error {
 	s := localStore{root: cfg.StateDir}
-	// Snapshot retained work before processing the requested event so a failed
-	// export is retried by a later worker, rather than repeatedly in this one.
+	// Snapshot the order only. The attempt count is read under the lock.
+	// Exclude the requested ID so one worker never attempts a job twice.
 	pending := s.pendingJobs()
 	_, err := s.job(id)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		logJob(cfg, queuedEvent{}, "job unavailable", err)
 		return err
 	}
 	var result error
 	if err == nil {
 		result = processJob(s, cfg, id, options)
 	}
-	// Retry the least recently attempted jobs. Independent turns can progress
-	// within a conversation, and each attempt still holds the conversation lock.
-	sort.SliceStable(pending, func(i, j int) bool { return pending[i].retryOrder < pending[j].retryOrder })
-	retried := 0
+	// The snapshot is in enqueue order. Busy conversations and Stops still
+	// awaiting idle evidence do not use either retained attempt.
+	attempts := 0
 	for _, prior := range pending {
 		if prior.id == id {
 			continue
@@ -217,13 +215,16 @@ func runWorker(cfg Config, id string, options RunOptions) error {
 		attempted, err := attemptJob(s, cfg, prior.id, 0, options)
 		result = errors.Join(result, err)
 		if attempted {
-			retried++
+			attempts++
 		}
-		if retried == 2 {
+		if attempts == 2 {
 			break
 		}
 	}
-	_ = s.prune()
+	if err := s.prune(); err != nil {
+		appendLog(cfg, "state cleanup failed", map[string]any{"outcome": diagnosticOutcome(err)})
+		return errors.Join(result, err)
+	}
 	return result
 }
 
@@ -236,12 +237,27 @@ func shortHash(value string) string {
 	return hash[:min(len(hash), 12)]
 }
 
+func logJob(cfg Config, job queuedEvent, message string, err error) {
+	fields := map[string]any{"outcome": diagnosticOutcome(err)}
+	if job.SessionID != "" {
+		fields["session_id_hash"] = shortHash(job.SessionID)
+	}
+	if job.TurnID != "" {
+		fields["turn_id_hash"] = shortHash(job.TurnID)
+	}
+	appendLog(cfg, message, fields)
+}
+
 func diagnosticOutcome(err error) string {
 	switch {
+	case err == nil:
+		return "cleanup_only"
 	case errors.Is(err, errBusy):
 		return "busy"
 	case errors.Is(err, errSize):
 		return "size_limit"
+	case errors.Is(err, errAwaitIdle):
+		return "waiting_for_idle"
 	case errors.Is(err, errPending):
 		return "pending_transcript"
 	case errors.Is(err, errUpload):

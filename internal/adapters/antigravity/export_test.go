@@ -298,7 +298,7 @@ func TestConcurrentDuplicateStopsAndStaleClaim(t *testing.T) {
 	h := newHarness(t, r.URL, nil)
 	path := useFixture(t, "single-turn", "antigravity")
 	manager := state.Manager{Root: filepath.Join(h.config.StateDir, "uploads"), Now: func() time.Time {
-		return time.Now().Add(-time.Second)
+		return time.Now().Add(-time.Hour)
 	}}
 	stale, err := manager.Claim(fixtureSession, "turn:0", "synthetic-stale")
 	if err != nil || stale == nil {
@@ -410,9 +410,7 @@ func TestMetricsOnlyRetrySurvivesMissingTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := runWorker(cfg, id, RunOptions{SkipWait: true}); err != nil {
-		t.Fatal(err)
-	}
+	invokeWorker(t, h, id)
 	after := r.snapshot()
 	if len(after) != 3 || after[2].path != "/v1/metrics" ||
 		after[2].status != http.StatusOK || !bytes.Equal(after[2].body, first[1].body) {
@@ -432,6 +430,9 @@ func TestMetricsOnlyRetrySurvivesMissingTranscript(t *testing.T) {
 		}},
 		{"signal upload failed", map[string]any{
 			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "signal": "metrics", "status": http.StatusServiceUnavailable,
+		}},
+		{"job retry pending", map[string]any{
+			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "outcome": "upload_failed",
 		}},
 		{hooklog.UploadedMetrics, map[string]any{
 			"session_id_hash": sessionHash, "turn_id_hash": turnHash, "status": http.StatusOK, "bytes": len(after[2].body),

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sort"
@@ -23,6 +24,9 @@ const (
 )
 
 var errPending = errors.New("Antigravity transcript has no stable terminal turn")
+
+// A normal non-idle Stop needs another event, even on a stable transcript.
+var errAwaitIdle = fmt.Errorf("waiting for idle Stop: %w", errPending)
 
 type transcriptStep struct {
 	Index            int
@@ -362,7 +366,7 @@ func waitForTurn(store localStore, job queuedEvent, collector privacy.Collector,
 			// The journal is bounded and can fail independently of queueing.
 			// Replay may still find a later Stop for this turn in the queue.
 			for _, prior := range store.pendingJobs() {
-				if prior.SessionID == job.SessionID && prior.TranscriptPath == job.TranscriptPath && prior.Event.Event == stop {
+				if prior.Failures < maxJobFailures && prior.SessionID == job.SessionID && prior.TranscriptPath == job.TranscriptPath && prior.Event.Event == stop {
 					events = append(events, prior.Event)
 				}
 			}
@@ -373,8 +377,22 @@ func waitForTurn(store localStore, job queuedEvent, collector privacy.Collector,
 		}
 		return normalizeTurn(job, window, events, collector)
 	}
-	if options.SkipWait {
-		return replay()
+	// A normal non-idle Stop is not a failed attempt. Check for newer
+	// evidence without spending a transcript timeout on every waiting job.
+	// A candidate export still has to pass the usual stability checks.
+	waiting := false
+	switch job.Event.Termination {
+	case "", "NO_TOOL_CALL", "TERMINAL_STEP_TYPE", "INJECTED_RESPONSE":
+		waiting = job.TurnID == "" && job.Event.FullyIdle != nil && !*job.Event.FullyIdle
+	}
+	if waiting || options.SkipWait {
+		turn, ok, err := replay()
+		if waiting && (errors.Is(err, os.ErrNotExist) || errors.Is(err, errPending)) {
+			return model.Turn{}, false, errAwaitIdle
+		}
+		if options.SkipWait {
+			return turn, ok, err
+		}
 	}
 
 	poll, maxWait := options.PollEvery, options.MaxWait
@@ -402,6 +420,9 @@ func waitForTurn(store localStore, job queuedEvent, collector privacy.Collector,
 		}
 		if stable >= 2 {
 			turn, ok, err := replay()
+			if errors.Is(err, errAwaitIdle) {
+				return model.Turn{}, false, err
+			}
 			if !errors.Is(err, errPending) && !errors.Is(err, os.ErrNotExist) {
 				if err != nil {
 					return model.Turn{}, false, err

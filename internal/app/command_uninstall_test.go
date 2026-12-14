@@ -320,7 +320,8 @@ func TestAntigravityUninstallAndPurge(t *testing.T) {
 				"ingest.lock", "locks/aa.lock", "journal/" + hash + ".jsonl",
 				"queue/event-" + hash[:32] + ".json", "metrics/" + hash + ".pb",
 				"uploads/" + hash + "/claim.json", "uploads/" + hash + "/traces.json",
-				"uploads/" + hash + "/metrics.json", "uploads/" + hash + "/completed.json.tmp",
+				"uploads/" + hash + "/metrics.json", "uploads/" + hash + "/completed.json",
+				"uploads/" + hash + "/completed.json.tmp", "uploads/" + hash + "/metrics.json.tmp", "uploads/" + hash + "/traces.json.tmp",
 			}
 			interruptedWrites := []string{"journal/.tmp-192361", "queue/.tmp-47472", "metrics/.tmp-68191"}
 			if test.state {
@@ -346,13 +347,15 @@ func TestAntigravityUninstallAndPurge(t *testing.T) {
 					ignored := filepath.Join(home, "ignored-state")
 					config[camel] = ignored
 					kept[filepath.Join(ignored, "ingest.lock")] = ""
+					kept[filepath.Join(ignored, ".obs-agent-connector-antigravity", "ingest.lock")] = ""
 				} else {
 					config[snake] = " "
 				}
-				for _, name := range stateFiles {
-					path := filepath.Join(custom, filepath.FromSlash(name))
-					files[path] = ""
-					absent = append(absent, path)
+				private := filepath.Join(custom, ".obs-agent-connector-antigravity")
+				absent = append(absent, private)
+				for _, name := range append(stateFiles, interruptedWrites...) {
+					files[filepath.Join(private, filepath.FromSlash(name))] = ""
+					kept[filepath.Join(custom, filepath.FromSlash(name))] = ""
 				}
 				for _, name := range []string{
 					"notes.txt", "queue/other-job.json", "metrics/other.pb",
@@ -363,7 +366,6 @@ func TestAntigravityUninstallAndPurge(t *testing.T) {
 				for _, name := range interruptedWrites {
 					kept[filepath.Join(custom, filepath.FromSlash(name))] = "unidentified temporary fixture"
 				}
-				absent = append(absent, filepath.Join(custom, "locks"))
 			}
 			body, err := json.Marshal(config)
 			if err != nil {

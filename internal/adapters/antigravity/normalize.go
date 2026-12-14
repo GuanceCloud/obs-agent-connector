@@ -66,19 +66,23 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 		return model.Turn{}, false, nil
 	}
 	evidence := evidenceFor(job, window, records)
+	pending := errPending
+	if evidence.nonIdle {
+		pending = errAwaitIdle
+	}
 	if evidence.continued {
-		return model.Turn{}, false, errPending
+		return model.Turn{}, false, pending
 	}
 	work, planners := workSteps(window.steps)
 	if len(work) == 0 {
 		if strings.HasPrefix(strings.TrimSpace(prompt), "/") {
 			return model.Turn{}, false, nil
 		}
-		return model.Turn{}, false, errPending
+		return model.Turn{}, false, pending
 	}
 	last := work[len(work)-1]
 	if !last.terminal() {
-		return model.Turn{}, false, errPending
+		return model.Turn{}, false, pending
 	}
 	lastPlannerPosition := -1
 	if len(planners) > 0 {
@@ -88,7 +92,7 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 		// A later planner response proves control returned from an intermediate tool.
 		if !step.terminal() && (step.Type == "PLANNER_RESPONSE" ||
 			step.Type == "GENERIC" && position > lastPlannerPosition) {
-			return model.Turn{}, false, errPending
+			return model.Turn{}, false, pending
 		}
 	}
 	if len(planners) == 0 && !last.failed() {
@@ -96,11 +100,11 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 	}
 	if last.Type == "PLANNER_RESPONSE" && len(last.Tools) > 0 &&
 		evidence.terminal.Termination == "NO_TOOL_CALL" {
-		return model.Turn{}, false, errPending
+		return model.Turn{}, false, pending
 	}
 	final, errorType, reason, capturedReason := terminalStatus(last, planners, evidence.terminal, collector)
 	if final == model.FinalStatusUnset || (errorType == "" && evidence.nonIdle) {
-		return model.Turn{}, false, errPending
+		return model.Turn{}, false, pending
 	}
 
 	start := turnStart(window.user.At, work, evidence)

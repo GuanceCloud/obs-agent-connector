@@ -208,7 +208,7 @@ func TestDefaultConfigAndGTracePaths(t *testing.T) {
 	if !cfg.Enabled || cfg.Transport.Endpoint != "https://collector.invalid" ||
 		cfg.Transport.TracePath != "/v1/write/otel-llm" || cfg.Transport.MetricsPath != "v1/write/otel-metrics" ||
 		cfg.Transport.Headers["X-Token"] != "fixture-config-token" || cfg.Resource["agent_name"] != "Fixture Agent" ||
-		cfg.Resource["agent_runtime"] != agentName || cfg.StateDir != filepath.Join(h.home, "fixture-state") ||
+		cfg.Resource["agent_runtime"] != agentName || cfg.StateDir != filepath.Join(h.home, "fixture-state", privateStateDir) ||
 		cfg.CaptureContent != "full" || cfg.MaxChars != 1259 {
 		t.Fatal("managed config or GTrace defaults did not resolve")
 	}

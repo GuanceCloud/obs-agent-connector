@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ const (
 	maxRecordBytes  = 32 << 10
 	maxMetricBytes  = 4 << 20
 	maxStateFiles   = 128
+	maxJobFailures  = 2
 	storeTTL        = 48 * time.Hour
 	ingestWait      = 150 * time.Millisecond
 	stateTempPrefix = ".tmp-"
@@ -37,7 +39,8 @@ type queuedEvent struct {
 	TranscriptPath string       `json:"transcript_path"`
 	Event          journalEvent `json:"event"`
 	TurnID         string       `json:"turn_id,omitempty"`
-	LastAttempt    int64        `json:"last_attempt,omitempty"`
+	Failures       uint8        `json:"failures"`
+	LastAttempt    int64        `json:"last_attempt,omitempty"` // Legacy queue records only.
 }
 
 type localStore struct {
@@ -90,7 +93,10 @@ func (s localStore) journalPath(sessionID string) string {
 }
 
 func appendJournal(path string, body []byte) error {
-	info, err := os.Stat(path)
+	if err := checkStateFile(path); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return writeBounded(path, body)
@@ -124,7 +130,11 @@ func appendJournal(path string, body []byte) error {
 }
 
 func (s localStore) events(sessionID, transcript string) ([]journalEvent, error) {
-	body, err := readRegularFile(s.journalPath(sessionID), maxJournalBytes)
+	path := s.journalPath(sessionID)
+	if err := checkStateFile(path); err != nil {
+		return nil, err
+	}
+	body, err := readRegularFile(path, maxJournalBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -149,7 +159,8 @@ func (s localStore) jobPath(id string) (string, error) {
 	if !isJobFile(id) {
 		return "", errQueue
 	}
-	return filepath.Join(s.root, "queue", id), nil
+	path := filepath.Join(s.root, "queue", id)
+	return path, checkStateFile(path)
 }
 
 func isJobFile(name string) bool {
@@ -176,12 +187,19 @@ func (s localStore) job(id string) (queuedEvent, error) {
 		return queuedEvent{}, err
 	}
 	var entry queuedEvent
-	if json.Unmarshal(body, &entry) != nil || safeIdentity(entry.SessionID) != entry.SessionID || entry.SessionID == "" ||
+	if json.Unmarshal(body, &entry) != nil || entry.Failures > maxJobFailures ||
+		safeIdentity(entry.SessionID) != entry.SessionID || entry.SessionID == "" ||
 		!filepath.IsAbs(entry.TranscriptPath) || entry.Event.Transcript != digest(entry.TranscriptPath) ||
 		(entry.Event.Event != stop && entry.Event.Event != preInvocation) || entry.Event.At <= 0 ||
 		(entry.TurnID != "" && !validTurnID(entry.TurnID)) {
 		return queuedEvent{}, errQueue
 	}
+	// Older workers wrote last_attempt on failure. Without that evidence
+	// give a legacy record its first attempt, regardless of age or binding.
+	if entry.LastAttempt > 0 && entry.Failures == 0 {
+		entry.Failures = 1
+	}
+	entry.LastAttempt = 0
 	return entry, nil
 }
 
@@ -199,8 +217,7 @@ func (s localStore) saveJob(id string, entry queuedEvent) error {
 	if err != nil {
 		return err
 	}
-	// Keep the original enqueue time for retention, even when binding a turn
-	// or moving an attempted job back in the retry order.
+	// Turn binding and failure accounting must preserve the original enqueue time.
 	return atomicWriteAt(path, marshalJob(entry), info.ModTime())
 }
 
@@ -221,10 +238,64 @@ func (s localStore) removeJob(id string) error {
 	return removeFile(path)
 }
 
+// The conversation lock serializes snapshot users. Keep the snapshot while
+// another queued copy of the turn needs it, and always retain signal markers.
+func (s localStore) discardJob(id string, job queuedEvent) error {
+	if err := s.removeJob(id); err != nil {
+		return err
+	}
+	sharedJournal := false
+	for _, other := range s.pendingJobs() {
+		if other.SessionID != job.SessionID || other.Failures == maxJobFailures {
+			continue
+		}
+		sharedJournal = true
+		// A job must bind its turn before staging or resuming metrics.
+		// A transcript path alone spans multiple independent turns.
+		if other.TurnID == job.TurnID {
+			return nil
+		}
+	}
+	var result error
+	if job.TurnID != "" {
+		key := digest(job.SessionID + "\x00" + job.TurnID)
+		result = errors.Join(s.removeMetrics(key), pruneStateDir(filepath.Join(s.root, "uploads", key)))
+	}
+	if sharedJournal {
+		return result
+	}
+	return errors.Join(result, s.removeLoneEvent(job))
+}
+
+// Hooks can append before their worker runs. Drop a journal only if its
+// entire contents are the discarded event, with ingestion excluded.
+func (s localStore) removeLoneEvent(job queuedEvent) error {
+	unlock, err := s.ingestLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	path := s.journalPath(job.SessionID)
+	if err := checkStateFile(path); err != nil {
+		return err
+	}
+	body, err := readRegularFile(path, maxRecordBytes)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errSize) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	event, err := encodeEvent(job.Event)
+	if err == nil && bytes.Equal(body, event) {
+		return removeFile(path)
+	}
+	return err
+}
+
 type pendingJob struct {
 	id string
 	queuedEvent
-	retryOrder int64
 }
 
 // pendingJobs returns valid retained entries in their original enqueue order.
@@ -240,7 +311,7 @@ func (s localStore) pendingJobs() []pendingJob {
 		}
 		job, err := s.job(file.name)
 		if err == nil {
-			jobs = append(jobs, pendingJob{file.name, job, max(file.modified.UnixNano(), job.LastAttempt)})
+			jobs = append(jobs, pendingJob{file.name, job})
 		}
 	}
 	return jobs
@@ -271,6 +342,14 @@ func (s localStore) metricPath(key string) string {
 	return filepath.Join(s.root, "metrics", key+".pb")
 }
 
+func (s localStore) removeMetrics(key string) error {
+	path := s.metricPath(key)
+	if err := checkStateFile(path); err != nil {
+		return err
+	}
+	return removeFile(path)
+}
+
 func (s localStore) stageMetrics(key string, body []byte) error {
 	if len(body) > maxMetricBytes {
 		return errSize
@@ -284,6 +363,9 @@ func (s localStore) stageMetrics(key string, body []byte) error {
 }
 
 func writeBounded(path string, body []byte) error {
+	if err := checkStateFile(path); err != nil {
+		return err
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -299,17 +381,31 @@ type retainedFile struct {
 	modified time.Time
 }
 
-func orderedFiles(dir, suffix string) ([]retainedFile, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+// Only exact adapter names inside a private directory participate in
+// selection, age or capacity limits. CreateTemp adds a decimal suffix.
+func isStateTemp(name string) bool {
+	suffix, ok := strings.CutPrefix(name, stateTempPrefix)
+	return ok && suffix != "" && strings.Trim(suffix, "0123456789") == ""
+}
+
+func isStateFile(name, suffix string) bool {
+	switch suffix {
+	case ".json":
+		return isJobFile(name)
+	case ".pb", ".jsonl":
+		return hexFileName(name, suffix, 64)
 	}
+	return false
+}
+
+func orderedFiles(dir, suffix string) ([]retainedFile, error) {
+	entries, err := readStateDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	files := make([]retainedFile, 0, len(entries))
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), suffix) && !strings.HasPrefix(entry.Name(), stateTempPrefix) {
+		if !isStateFile(entry.Name(), suffix) && !isStateTemp(entry.Name()) {
 			continue
 		}
 		info, err := entry.Info()
@@ -342,7 +438,7 @@ func pruneFiles(dir, suffix, keep string, limit int) error {
 		if file.name == keep {
 			continue
 		}
-		if strings.HasPrefix(file.name, stateTempPrefix) || time.Since(file.modified) > storeTTL {
+		if isStateTemp(file.name) || time.Since(file.modified) > storeTTL {
 			if err := removeFile(filepath.Join(dir, file.name)); err != nil {
 				return err
 			}
@@ -388,7 +484,54 @@ func atomicWriteAt(path string, body []byte, modified time.Time) error {
 	return os.Rename(file.Name(), path)
 }
 
+// Check each existing component before opening, creating or pruning state.
+// A link in an ancestor can redirect even an otherwise regular leaf file.
+func checkStateDir(path string) error {
+	parent := filepath.Dir(path)
+	if parent == path {
+		return nil
+	}
+	// macOS provides these system aliases for temporary directories.
+	if runtime.GOOS == "darwin" && (path == "/var" || path == "/tmp") {
+		return nil
+	}
+	if err := checkStateDir(parent); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errFile
+	}
+	return nil
+}
+
+func checkStateFile(path string) error {
+	if err := checkStateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errFile
+	}
+	return nil
+}
+
 func takeLock(path string, wait time.Duration) (func(), error) {
+	if err := checkStateFile(path); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}

@@ -15,6 +15,10 @@ import (
 
 const agentName = "antigravity"
 
+// The built-in state directory is already private. Configured locations may
+// also hold another adapter's state.Manager ledger and recovery files.
+const privateStateDir = ".obs-agent-connector-antigravity"
+
 type Config struct {
 	Enabled        bool
 	Transport      transport.Config
@@ -125,7 +129,7 @@ func ResolveConfig(options ConfigOptions) (Config, error) {
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(root, dir)
 		}
-		cfg.StateDir = filepath.Clean(dir)
+		cfg.StateDir = filepath.Join(dir, privateStateDir)
 	}
 	cfg.Resource = runtimeResource(raw.Resource)
 	return cfg, nil

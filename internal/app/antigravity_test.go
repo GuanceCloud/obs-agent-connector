@@ -11,9 +11,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity"
+	claudeconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/config"
+	claudehook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/hook"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/agentfiles"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/transport"
+	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
 func TestAntigravityLifecycle(t *testing.T) {
@@ -159,4 +164,94 @@ func TestAntigravityLifecycle(t *testing.T) {
 	if err != nil || len(hooks) != 1 || hooks["orca-status"] == nil {
 		t.Fatal("purge changed unrelated hooks")
 	}
+}
+
+func TestAntigravityPurgePreservesClaudeReplay(t *testing.T) {
+	home := t.TempDir()
+	isolateUninstall(t, home, filepath.Join(home, "connector"))
+	var traces, metrics atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/traces":
+			traces.Add(1)
+		case "/v1/metrics":
+			metrics.Add(1)
+		default:
+			t.Error("unexpected path")
+		}
+	}))
+	defer server.Close()
+	shared := filepath.Join(home, "shared")
+	transcript := filepath.Join(home, "claude.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"type":"user","uuid":"turn-1","timestamp":"2026-06-16T01:00:00Z","message":{"content":"fixture"}}
+{"type":"assistant","timestamp":"2026-06-16T01:00:01Z","message":{"id":"msg-1","model":"test","stop_reason":"end_turn","content":[{"type":"text","text":"answer"}],"usage":{"input_tokens":4,"output_tokens":5}}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := claudehook.RunOptions{
+		Config: &claudeconfig.Config{Enabled: true, StateDir: shared, HookLogFile: filepath.Join(home, "claude.log"), CaptureContent: "none",
+			Transport: transport.Config{Endpoint: server.URL, TracePath: "v1/traces", MetricsPath: "v1/metrics", Timeout: time.Second}},
+		Payload: map[string]any{"session_id": "sibling", "transcript_path": transcript, "hook_event_name": "Stop"}, SkipWait: true,
+	}
+	replay := func() {
+		t.Helper()
+		if err := claudehook.RunWithOptions(opts); err != nil {
+			t.Fatal(err)
+		}
+		if traces.Load() != 1 || metrics.Load() != 1 {
+			t.Errorf("Claude requests: traces=%d metrics=%d, want one each", traces.Load(), metrics.Load())
+		}
+	}
+	replay()
+	replay()
+	files, err := filepath.Glob(filepath.Join(shared, "uploads", "*", "*.json"))
+	if err != nil || len(files) != 3 {
+		t.Fatalf("Claude ledger: %d markers, %v", len(files), err)
+	}
+	before := map[string][]byte{}
+	for _, file := range files {
+		before[file], err = os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := install([]string{"antigravity", "--yes", "--endpoint", server.URL, "--x-token", "agent_fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	config := agentfiles.ConfigPath(home, "antigravity")
+	if err := os.WriteFile(config, []byte(`{"state_dir":"~/shared","enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	input, _ := json.Marshal(map[string]any{"conversationId": "fixture", "transcriptPath": filepath.Join(home, "fixture.jsonl"), "terminationReason": "NO_TOOL_CALL"})
+	antigravity.RunCLIWithOptions([]string{"Stop"}, antigravity.RunOptions{Input: bytes.NewReader(input), Output: &bytes.Buffer{}, StartWorker: func(_, job string) error { id = job; return nil }})
+	if id == "" {
+		t.Fatal("missing Antigravity job")
+	}
+	cfg, err := antigravity.ResolveConfig(antigravity.ConfigOptions{Home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := filepath.Join(cfg.StateDir, "queue", id)
+	if err := remove([]string{"antigravity", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(job); err != nil {
+		t.Fatal("ordinary remove lost Antigravity state")
+	}
+	if err := telemetryinstall.InstallAntigravity(telemetryinstall.CodexOptions{Home: home, SourceExecutable: filepath.Join(home, "connector"), NoConfig: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := remove([]string{"antigravity", "--purge-config", "--yes"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(job); !errors.Is(err, os.ErrNotExist) {
+		t.Error("purge left Antigravity job")
+	}
+	for file, want := range before {
+		if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("purge changed Claude %s", filepath.Base(file))
+		}
+	}
+	replay()
 }

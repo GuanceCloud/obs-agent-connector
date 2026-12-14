@@ -30,37 +30,80 @@ func processJob(store localStore, cfg Config, id string, options RunOptions) err
 	return err
 }
 
-func attemptJob(store localStore, cfg Config, id string, wait time.Duration, options RunOptions) (attempted bool, result error) {
+func attemptJob(store localStore, cfg Config, id string, wait time.Duration, options RunOptions) (bool, error) {
 	job, err := store.job(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
+		logJob(cfg, job, "job unavailable", err)
 		return false, err
 	}
 	// Serialize workers for a conversation through replay and the core claim.
 	// This also prevents two processes from reclaiming the same stale lock.
 	unlock, err := store.workLock(digest(job.SessionID), wait)
 	if err != nil {
+		logJob(cfg, job, "job skipped", err)
 		return false, err
 	}
 	defer unlock()
-	job, err = store.job(id)
+	// Another worker may have made the first attempt while we waited.
+	current, err := store.job(id)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
+	if err == nil && current.SessionID != job.SessionID {
+		err = errQueue
+	}
 	if err != nil {
+		logJob(cfg, job, "job unavailable", err)
 		return false, err
 	}
-	defer func() {
-		if result != nil {
-			job.LastAttempt = time.Now().UnixNano()
-			if err := store.saveJob(id, job); err != nil && !errors.Is(err, os.ErrNotExist) {
-				result = errors.Join(result, err)
-			}
+	job = current
+	if job.Failures == maxJobFailures {
+		// A previous cleanup failed. Do not export this job again.
+		return false, discardExhausted(store, cfg, id, job, nil)
+	}
+	err = exportJob(store, cfg, id, &job, options)
+	if errors.Is(err, errBusy) || errors.Is(err, errAwaitIdle) {
+		logJob(cfg, job, "job skipped", err)
+		return false, err
+	}
+	if err == nil {
+		cleanup := store.removeJob(id)
+		if job.TurnID != "" {
+			cleanup = errors.Join(cleanup, store.removeMetrics(digest(job.SessionID+"\x00"+job.TurnID)))
 		}
-	}()
-	return true, exportJob(store, cfg, id, &job, options)
+		if cleanup != nil {
+			logJob(cfg, job, "job cleanup failed", cleanup)
+		}
+		return true, cleanup
+	}
+
+	// Persist a real failure before releasing the conversation lock. An
+	// exhausted record can only retry cleanup if deletion is interrupted.
+	job.Failures++
+	saveErr := store.saveJob(id, job)
+	if saveErr != nil {
+		logJob(cfg, job, "job state save failed", saveErr)
+	}
+	if job.Failures == maxJobFailures {
+		return true, errors.Join(err, saveErr, discardExhausted(store, cfg, id, job, err))
+	}
+	if saveErr == nil {
+		logJob(cfg, job, "job retry pending", err)
+	}
+	return true, errors.Join(err, saveErr)
+}
+
+func discardExhausted(store localStore, cfg Config, id string, job queuedEvent, cause error) error {
+	if err := store.discardJob(id, job); err != nil {
+		logJob(cfg, job, "job exhausted", cause)
+		logJob(cfg, job, "job cleanup failed", err)
+		return err
+	}
+	logJob(cfg, job, "job discarded", cause)
+	return nil
 }
 
 func exportJob(store localStore, cfg Config, id string, job *queuedEvent, options RunOptions) error {
@@ -74,7 +117,7 @@ func exportJob(store localStore, cfg Config, id string, job *queuedEvent, option
 			return err
 		}
 		if !ok {
-			return store.removeJob(id)
+			return nil
 		}
 		job.TurnID = turn.TurnID
 		if err := store.saveJob(id, *job); err != nil {
@@ -83,11 +126,13 @@ func exportJob(store localStore, cfg Config, id string, job *queuedEvent, option
 	}
 
 	key := digest(job.SessionID + "\x00" + job.TurnID)
-	// The OS lock proves that no previous adapter worker owns this claim.
-	manager := state.Manager{Root: filepath.Join(cfg.StateDir, "uploads"), StaleAfter: time.Nanosecond}
+	manager := state.Manager{Root: filepath.Join(store.root, "uploads")}
+	if err := checkUploadDir(filepath.Join(manager.Root, key)); err != nil {
+		return err
+	}
 	claim, err := manager.Claim(job.SessionID, job.TurnID, key)
 	if errors.Is(err, state.ErrAlreadyCompleted) {
-		return errors.Join(store.removeJob(id), removeFile(store.metricPath(key)))
+		return nil
 	}
 	if err != nil {
 		return err
@@ -98,7 +143,9 @@ func exportJob(store localStore, cfg Config, id string, job *queuedEvent, option
 	complete := false
 	defer func() {
 		if !complete {
-			_ = claim.Release()
+			if releaseErr := claim.Release(); releaseErr != nil {
+				logJob(cfg, *job, "claim cleanup failed", releaseErr)
+			}
 		}
 	}()
 	traceDone := claim.SignalWasUploaded("traces")
@@ -109,6 +156,9 @@ func exportJob(store localStore, cfg Config, id string, job *queuedEvent, option
 	var spanCount int
 	metricCount := -1 // The original count is unavailable when retrying staged metrics.
 	if traceDone && !metricDone {
+		if err := checkStateFile(store.metricPath(key)); err != nil {
+			return err
+		}
 		metricBody, err = readRegularFile(store.metricPath(key), maxMetricBytes)
 		if errors.Is(err, os.ErrNotExist) || (err == nil && len(metricBody) == 0) {
 			// An accepted trace fixes the batch. A mutable transcript cannot
@@ -184,7 +234,7 @@ func exportJob(store localStore, cfg Config, id string, job *queuedEvent, option
 	}
 	complete = true
 	appendLog(cfg, "turn uploaded", turnFields)
-	return errors.Join(store.removeJob(id), removeFile(store.metricPath(key)))
+	return nil
 }
 
 func upload(cfg Config, client transport.Client, claim *state.Claim, identifiers map[string]any, signal string, payload []byte, count int) error {
