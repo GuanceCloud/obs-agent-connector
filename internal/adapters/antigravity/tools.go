@@ -16,11 +16,12 @@ import (
 const maxToolsPerPlanner = 256
 
 type toolRecord struct {
-	pre      journalEvent
-	post     journalEvent
-	id       string
-	name     string
-	conflict bool
+	pre            journalEvent
+	post           journalEvent
+	id             string
+	name           string
+	conflict       bool
+	conflictingIDs []string
 }
 
 func toolRecords(window turnWindow, events []journalEvent) map[int]toolRecord {
@@ -30,8 +31,12 @@ func toolRecords(window turnWindow, events []journalEvent) map[int]toolRecord {
 			continue
 		}
 		record := records[e.Step]
+		if record.id != "" && e.ToolID != "" && record.id != e.ToolID {
+			// Neither ID can safely identify another execution in this batch.
+			record.conflictingIDs = append(record.conflictingIDs, e.ToolID)
+			record.conflict = true
+		}
 		record.conflict = record.conflict || e.ToolConflict ||
-			(record.id != "" && e.ToolID != "" && record.id != e.ToolID) ||
 			(record.name != "" && e.ToolName != "" && record.name != e.ToolName)
 		record.id = firstText(record.id, e.ToolID)
 		record.name = firstText(record.name, e.ToolName)
@@ -71,17 +76,17 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		}
 	}
 	slices.Reverse(slots)
-	positional := cleanToolOrder(planner.Tools, slots)
+	ids := indexToolIDs(planner.Tools, slots)
+	positional := cleanToolOrder(planner.Tools, slots, ids)
 	parts := make([]any, len(planner.Tools))
-	usedIDs := make(map[string]bool)
 	var calls []model.ToolCall
 	for i, slot := range slots {
-		if slot.record.conflict {
+		if slot.record.conflict || ids[slot.record.id].conflict {
 			continue
 		}
 		ordinal := i
 		if !positional {
-			ordinal = matchingToolOrdinal(planner.Tools, slot.record)
+			ordinal = matchingToolOrdinal(planner.Tools, slots, slot.record, ids)
 		}
 		if ordinal < 0 || parts[ordinal] != nil {
 			continue
@@ -90,12 +95,15 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		id := firstText(slot.record.id, safeIdentity(spec.ID))
 		if id == "" && positional && spec.ID == "" {
 			id = strconv.Itoa(planner.Index) + ":" + strconv.Itoa(ordinal)
+			// A positional ID must never displace an observed ID, even a later one.
+			if _, reserved := ids[id]; reserved {
+				continue
+			}
 		}
 		name := safeIdentity(spec.Name)
-		if id == "" || name == "" || usedIDs[id] {
+		if id == "" || name == "" || ids[id].conflict {
 			continue
 		}
-		usedIDs[id] = true
 		tool := normalizeTool(call, spec, id, name, slot, collector)
 		calls = append(calls, tool)
 		parts[ordinal] = toolCallPart(name, id, tool.Arguments)
@@ -107,7 +115,11 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 			continue
 		}
 		if name := safeIdentity(spec.Name); name != "" {
-			parts[i] = toolCallPart(name, safeIdentity(spec.ID), spec.plannedArguments())
+			id := safeIdentity(spec.ID)
+			if ids[id].conflict {
+				id = ""
+			}
+			parts[i] = toolCallPart(name, id, spec.plannedArguments())
 		}
 	}
 	return calls, slices.DeleteFunc(parts, func(part any) bool { return part == nil })
@@ -146,38 +158,85 @@ func toolResultMessages(calls []model.ToolCall) any {
 	return messages
 }
 
-func cleanToolOrder(planned []toolSpec, slots []toolSlot) bool {
+type toolIDUse struct {
+	ordinal  int
+	planned  bool
+	hooked   bool
+	conflict bool
+}
+
+// Count each source separately. A planner request and its execution normally
+// share an ID. Two requests or two execution steps claiming it are ambiguous.
+func indexToolIDs(planned []toolSpec, slots []toolSlot) map[string]toolIDUse {
+	ids := make(map[string]toolIDUse)
+	for i, spec := range planned {
+		if id := safeIdentity(spec.ID); id != "" {
+			_, repeated := ids[id]
+			ids[id] = toolIDUse{ordinal: i, planned: true, conflict: repeated}
+		}
+	}
+	for _, slot := range slots {
+		record := slot.record
+		for _, id := range record.conflictingIDs {
+			use := ids[id]
+			use.conflict = true
+			ids[id] = use
+		}
+		if record.id == "" {
+			continue
+		}
+		use := ids[record.id]
+		use.conflict = use.conflict || use.hooked || record.conflict ||
+			(use.planned && record.name != "" && planned[use.ordinal].Name != record.name)
+		use.hooked = true
+		ids[record.id] = use
+	}
+	return ids
+}
+
+func cleanToolOrder(planned []toolSpec, slots []toolSlot, ids map[string]toolIDUse) bool {
 	if len(planned) != len(slots) {
 		return false
 	}
-	ids := make(map[string]bool)
 	for i, slot := range slots {
 		record := slot.record
-		if record.conflict || (record.name != "" && planned[i].Name != record.name) ||
-			(record.id != "" && planned[i].ID != "" && planned[i].ID != record.id) ||
-			(record.id != "" && ids[record.id]) {
+		if record.name != "" && planned[i].Name != record.name {
 			return false
 		}
-		ids[record.id] = true
+		use := ids[record.id]
+		if record.id == "" || use.conflict {
+			continue
+		}
+		// A unique hook ID can prove a different order even if the
+		// request at this position did not include an ID.
+		if (use.planned && use.ordinal != i) || (!use.planned && planned[i].ID != "") {
+			return false
+		}
 	}
 	return true
 }
 
-func matchingToolOrdinal(planned []toolSpec, record toolRecord) int {
+func matchingToolOrdinal(planned []toolSpec, slots []toolSlot, record toolRecord, ids map[string]toolIDUse) int {
 	if record.id == "" {
 		return -1
 	}
+	if use := ids[record.id]; use.planned {
+		return use.ordinal
+	}
+	// Name-only matching requires one candidate on both sides.
+	for _, slot := range slots {
+		other := slot.record
+		if other.name == record.name && other.id != record.id && !ids[other.id].planned {
+			return -1
+		}
+	}
 	match := -1
 	for i, spec := range planned {
-		if spec.ID != "" && spec.ID == record.id && (record.name == "" || spec.Name == record.name) {
-			return i
-		}
 		if record.name != "" && spec.ID == "" && spec.Name == record.name {
 			if match >= 0 {
-				match = -2
-			} else if match != -2 {
-				match = i
+				return -1
 			}
+			match = i
 		}
 	}
 	return match
