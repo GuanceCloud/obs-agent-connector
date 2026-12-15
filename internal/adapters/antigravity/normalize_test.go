@@ -3,10 +3,12 @@ package antigravity
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,67 @@ import (
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/state"
 )
+
+func TestLLMToolMessagesAcrossBatches(t *testing.T) {
+	r := newReceiver(t)
+	h := newHarness(t, r.URL, nil)
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	writeSteps(t, path, baseUser("Check both files."),
+		basePlanner(1, "DONE", map[string]any{"tool_calls": []any{
+			map[string]any{"name": "read_file", "args": map[string]any{"Path": "/a"}},
+			map[string]any{"name": "read_file"},
+		}}),
+		map[string]any{"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "First file"},
+		map[string]any{"step_index": 3, "type": "GENERIC", "status": "DONE", "content": "Second file"},
+		basePlanner(4, "DONE", map[string]any{"content": "Checking now.", "tool_calls": []any{
+			map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "check"}},
+		}}),
+		map[string]any{"step_index": 5, "type": "GENERIC", "status": "DONE", "content": "Passed"},
+		basePlanner(6, "DONE", map[string]any{"content": "All done."}),
+	)
+	h.hook(t, path, preToolUse, 300, map[string]any{"stepIdx": 3, "toolCall": map[string]any{
+		"id": "native-b", "name": "read_file", "args": map[string]any{"Path": "/b"},
+	}})
+	if err := processJob(h.store, h.config, h.stop(t, path, 1000, "NO_TOOL_CALL"), RunOptions{SkipWait: true}); err != nil {
+		t.Fatal(err)
+	}
+	wire := r.snapshot()
+	if len(wire) != 2 {
+		t.Fatalf("expected traces and metrics, got %d requests", len(wire))
+	}
+	spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+	if len(spans) != 8 || spans[1].Name != "llm" || spans[2].Name != "llm" || spans[3].Name != "llm" {
+		t.Fatal("expected one LLM per planner and one tool per execution")
+	}
+	for _, check := range []struct {
+		index          int
+		side, messages string
+	}{
+		{1, "output", `[{"role":"assistant","parts":[
+			{"type":"tool_call","id":"1:0","name":"read_file","arguments":{"Path":"/a"}},
+			{"type":"tool_call","id":"native-b","name":"read_file","arguments":{"Path":"/b"}}]}]`},
+		{2, "input", `[{"role":"tool","name":"read_file","parts":[{"type":"tool_call_response","id":"1:0","response":"First file"}]},
+			{"role":"tool","name":"read_file","parts":[{"type":"tool_call_response","id":"native-b","response":"Second file"}]}]`},
+		{2, "output", `[{"role":"assistant","parts":[{"type":"text","content":"Checking now."},
+			{"type":"tool_call","id":"4:0","name":"run_command","arguments":{"CommandLine":"check"}}]}]`},
+		{3, "input", `[{"role":"tool","name":"run_command","parts":[{"type":"tool_call_response","id":"4:0","response":"Passed"}]}]`},
+	} {
+		attrs := spans[check.index].Attributes
+		messages := stringAttr(attrs, "gen_ai."+check.side+".messages")
+		var got, want []any
+		if json.Unmarshal([]byte(messages), &got) != nil || json.Unmarshal([]byte(check.messages), &want) != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("LLM %d %s messages = %s, want %s", check.index, check.side, messages, check.messages)
+		}
+		if preview := stringAttr(attrs, check.side+"_preview"); preview == "" || preview != messages ||
+			stringAttr(attrs, "gtrace.observation."+check.side) != preview {
+			t.Errorf("LLM %d %s preview does not match exported messages", check.index, check.side)
+		}
+	}
+	if stringAttr(spans[1].Attributes, "output_kind") != "tool_call" || stringAttr(spans[2].Attributes, "output_kind") != "tool_call" ||
+		stringAttr(spans[1].Attributes, "input_preview") != "Check both files." || stringAttr(spans[3].Attributes, "output_preview") != "All done." {
+		t.Fatal("unexpected LLM output kind or plain text preview")
+	}
+}
 
 func TestToolJournalCorrelationAndDeterministicFallback(t *testing.T) {
 	for _, withJournal := range []bool{true, false} {
@@ -243,7 +306,7 @@ func TestToolFallbackRequiresCleanCounts(t *testing.T) {
 		basePlanner(1, "DONE", map[string]any{"tool_calls": []any{
 			map[string]any{"name": "read_file"}, map[string]any{"name": "run_command"},
 		}}),
-		map[string]any{"step_index": 2, "type": "GENERIC", "status": "DONE"},
+		map[string]any{"step_index": 2, "type": "GENERIC", "status": "DONE", "content": "Unmatched result"},
 		basePlanner(3, "DONE", map[string]any{"content": "Finished."}),
 	)
 	id := h.stop(t, path, 1000, "NO_TOOL_CALL")
@@ -254,10 +317,16 @@ func TestToolFallbackRequiresCleanCounts(t *testing.T) {
 	if len(wire) != 2 {
 		t.Fatalf("expected a trace and metrics; got %d requests", len(wire))
 	}
-	for _, span := range traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans {
+	spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+	for _, span := range spans {
 		if strings.HasPrefix(span.Name, "tool:") {
 			t.Fatal("mismatched tool/result counts generated a fallback tool ID")
 		}
+	}
+	output := stringAttr(spanNamed(t, spans, "llm").Attributes, "gen_ai.output.messages")
+	if !strings.Contains(output, "read_file") || !strings.Contains(output, "run_command") ||
+		strings.Contains(output, `"id"`) || bytes.Contains(wire[0].body, []byte("Unmatched result")) {
+		t.Fatal("unmatched requests should retain only the observed planner data")
 	}
 }
 

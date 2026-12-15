@@ -52,9 +52,9 @@ type toolSlot struct {
 	nextAt int64
 }
 
-func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcriptStep, records map[int]toolRecord, collector privacy.Collector) []model.ToolCall {
+func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcriptStep, records map[int]toolRecord, collector privacy.Collector) ([]model.ToolCall, []any) {
 	if len(planner.Tools) == 0 || len(planner.Tools) > maxToolsPerPlanner {
-		return nil
+		return nil, nil
 	}
 	var slots []toolSlot
 	nextAt := int64(0)
@@ -62,7 +62,7 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		step := steps[i]
 		if step.Type == "GENERIC" {
 			if len(slots) == maxToolsPerPlanner {
-				return nil
+				return nil, nil
 			}
 			slots = append(slots, toolSlot{step: step, record: records[step.Index], nextAt: nextAt})
 		}
@@ -72,7 +72,7 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 	}
 	slices.Reverse(slots)
 	positional := cleanToolOrder(planner.Tools, slots)
-	used := make(map[int]bool)
+	parts := make([]any, len(planner.Tools))
 	usedIDs := make(map[string]bool)
 	var calls []model.ToolCall
 	for i, slot := range slots {
@@ -83,7 +83,7 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		if !positional {
 			ordinal = matchingToolOrdinal(planner.Tools, slot.record)
 		}
-		if ordinal < 0 || used[ordinal] {
+		if ordinal < 0 || parts[ordinal] != nil {
 			continue
 		}
 		spec := planner.Tools[ordinal]
@@ -95,11 +95,55 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		if id == "" || name == "" || usedIDs[id] {
 			continue
 		}
-		used[ordinal] = true
 		usedIDs[id] = true
-		calls = append(calls, normalizeTool(call, spec, id, name, slot, collector))
+		tool := normalizeTool(call, spec, id, name, slot, collector)
+		calls = append(calls, tool)
+		parts[ordinal] = toolCallPart(name, id, tool.Arguments)
 	}
-	return calls
+	// Preserve planner order even if executions were reordered or never observed.
+	// Unmatched requests have no inferred ID, execution span or response.
+	for i, spec := range planner.Tools {
+		if parts[i] != nil {
+			continue
+		}
+		if name := safeIdentity(spec.Name); name != "" {
+			parts[i] = toolCallPart(name, safeIdentity(spec.ID), spec.plannedArguments())
+		}
+	}
+	return calls, slices.DeleteFunc(parts, func(part any) bool { return part == nil })
+}
+
+func (spec toolSpec) plannedArguments() any {
+	if args := argumentObject(spec.Args); args != nil {
+		return args
+	}
+	return nil
+}
+
+func toolCallPart(name, id string, arguments any) map[string]any {
+	part := map[string]any{"type": "tool_call", "name": name}
+	if id != "" {
+		part["id"] = id
+	}
+	if arguments != nil {
+		part["arguments"] = arguments
+	}
+	return part
+}
+
+func toolResultMessages(calls []model.ToolCall) any {
+	var messages []any
+	for _, tool := range calls {
+		if tool.Result == nil || tool.Result == "" {
+			continue
+		}
+		part := map[string]any{"type": "tool_call_response", "id": tool.CallID, "response": tool.Result}
+		messages = append(messages, map[string]any{"role": "tool", "name": tool.Name, "parts": []any{part}})
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	return messages
 }
 
 func cleanToolOrder(planned []toolSpec, slots []toolSlot) bool {
@@ -143,12 +187,8 @@ func normalizeTool(call model.LLMCall, spec toolSpec, id, name string, slot tool
 	record, result := slot.record, slot.step
 	before := collector.OpenJournal(record.pre.Content, nil, journalFields)
 	after := collector.OpenJournal(record.post.Content, nil, journalFields)
-	var arguments any
-	plannedArgs := argumentObject(spec.Args)
-	if plannedArgs != nil {
-		arguments = plannedArgs
-	}
-	skillName, skillPath, pathFromTranscript := skillEvidence(name, plannedArgs)
+	arguments := spec.plannedArguments()
+	skillName, skillPath, pathFromTranscript := skillEvidence(name, argumentObject(arguments))
 	for _, event := range []struct {
 		record  journalEvent
 		content privacy.JournalContent

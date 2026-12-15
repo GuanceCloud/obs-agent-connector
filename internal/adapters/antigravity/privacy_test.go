@@ -73,6 +73,16 @@ func TestRedactionBeforeLimitsAndCaptureModes(t *testing.T) {
 				t.Fatalf("preview length = %d, want %d", len(preview), test.wantLength)
 			}
 			if test.mode == "none" {
+				for _, span := range spans {
+					if span.Name != "llm" {
+						continue
+					}
+					for _, key := range []string{"gen_ai.input.messages", "gen_ai.output.messages", "input_preview", "output_preview", "gtrace.observation.input", "gtrace.observation.output"} {
+						if stringAttr(span.Attributes, key) != "" {
+							t.Fatalf("disabled capture emitted LLM %s", key)
+						}
+					}
+				}
 				for _, element := range []string{"reason", "error.message", "tool_command", "gen_ai.tool.call.arguments"} {
 					if stringAttr(tool.Attributes, element) != "" || attribute(tool.Attributes, element).KVListValue != nil ||
 						attribute(tool.Attributes, element).ArrayValue != nil {
@@ -86,6 +96,30 @@ func TestRedactionBeforeLimitsAndCaptureModes(t *testing.T) {
 				t.Fatal("safe command was not exported after journal replay")
 			}
 		})
+	}
+}
+
+func TestLLMToolMessagesHonorToolPrivacy(t *testing.T) {
+	r := newReceiver(t)
+	h := newHarness(t, r.URL, nil)
+	writeFixture(t, filepath.Join(h.home, agentfiles.RootDirectoryName, "config.json"), []byte(`{
+		"privacy":{"agents":{"antigravity":{"categories":{"toolArguments":false,"toolResults":false}}}}
+	}`))
+	path := useFixture(t, "tool-turn", "antigravity")
+	if err := processJob(h.store, h.config, h.stop(t, path, 3000, "NO_TOOL_CALL"), RunOptions{SkipWait: true}); err != nil {
+		t.Fatal(err)
+	}
+	wire := r.snapshot()
+	if len(wire) != 2 {
+		t.Fatalf("expected traces and metrics, got %d requests", len(wire))
+	}
+	spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+	if len(spans) != 8 || stringAttr(spans[1].Attributes, "input_preview") == "" || stringAttr(spans[2].Attributes, "output_preview") == "" {
+		t.Fatal("tool privacy suppressed unrelated user or assistant text")
+	}
+	if stringAttr(spans[1].Attributes, "gen_ai.output.messages") != "" || stringAttr(spans[2].Attributes, "gen_ai.input.messages") != "" ||
+		bytes.Contains(wire[0].body, []byte("fixture-check")) || bytes.Contains(wire[0].body, []byte("Synthetic skill instructions.")) {
+		t.Fatal("disabled tool content reached OTLP")
 	}
 }
 
