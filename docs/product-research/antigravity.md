@@ -21,6 +21,7 @@ Invocation and tool hooks record timing and call IDs. At `Stop`, the connector r
 
 - **Prompts** start with explicit `USER_INPUT`. The connector extracts the text inside `<USER_REQUEST>` and ignores checkpoints and system messages.
 - **Tokens** are counted per model call. Input is `input_tokens + cache_read_tokens`. The connector counts `output_tokens` once, including reasoning.
+- **LLM messages** start with the user prompt. Each `PLANNER_RESPONSE` produces one LLM span whose output includes any text and all tool requests from that step. The next LLM span takes the matched results from that batch as input. Several consecutive tools can share one LLM call.
 - **Tool calls** use hook IDs when available. The connector assigns fallback IDs only when planned calls and results align. The LLM span ends by the time the first tool starts, even if `PostInvocation` arrives later.
 - **Command failures** include nonzero `run_command` exit codes even when the transcript reports `GENERIC:DONE`.
 - **Skill spans** require a `read_file` call with one unambiguous absolute path to `SKILL.md`. Subagent calls appear as tool spans.

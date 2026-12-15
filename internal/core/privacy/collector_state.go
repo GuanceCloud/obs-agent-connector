@@ -3,6 +3,7 @@ package privacy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"reflect"
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
@@ -11,16 +12,25 @@ import (
 // Prepared is a policy-filtered source value and its safe findings. A journal
 // stores the revision separately and only exposes its values on a match.
 type Prepared struct {
-	Path     string `json:"path,omitempty"`
-	revision string
-	Observed bool      `json:"observed,omitempty"`
-	Value    any       `json:"value,omitempty"`
-	Findings []Finding `json:"findings,omitempty"`
+	// ExactArguments is local to preparation. A restored value alone cannot
+	// prove that no rule matched or that the original was complete.
+	ExactArguments bool   `json:"-"`
+	Path           string `json:"path,omitempty"`
+	revision       string
+	Observed       bool      `json:"observed,omitempty"`
+	Value          any       `json:"value,omitempty"`
+	Findings       []Finding `json:"findings,omitempty"`
 }
 
 func (c Collector) Prepare(category Category, path string, value any) Prepared {
-	safe, findings := c.Policy.applyContent(c.Mode, category, path, value, queueLimit(c.MaxChars), contentOptions{legacy: true, positions: preserveArrayPositions, filterAttachments: true})
-	return Prepared{Path: path, Observed: SourceObserved(value), Value: safe, Findings: findings}
+	options := contentOptions{legacy: true, positions: preserveArrayPositions, filterAttachments: true}
+	var edited bool
+	if category == ToolArguments {
+		options.editMatched = &edited
+	}
+	safe, findings := c.Policy.applyContent(c.Mode, category, path, value, queueLimit(c.MaxChars), options)
+	exact := category == ToolArguments && safe != nil && !edited && reflect.DeepEqual(value, safe)
+	return Prepared{Path: path, Observed: SourceObserved(value), Value: safe, Findings: findings, ExactArguments: exact}
 }
 
 // Field identifies where an event field will appear in the collector.
@@ -146,19 +156,57 @@ func (c Collector) ReuseTurn(turn *model.Turn, revision string, findings TurnFin
 }
 
 type QueuedTurn struct {
-	PrivacyRevision string       `json:"privacy_revision,omitempty"`
-	PrivacyFindings TurnFindings `json:"privacy_findings,omitempty"`
+	PrivacyRevision     string       `json:"privacy_revision,omitempty"`
+	PrivacyFindings     TurnFindings `json:"privacy_findings,omitempty"`
+	PreviewRulesApplied bool         `json:"preview_rules_applied,omitempty"`
 }
 
 func (q *QueuedTurn) Protect(c Collector, turn *model.Turn) {
 	q.PrivacyRevision = c.Revision()
 	q.PrivacyFindings = c.FilterTurn(turn)
+	q.PreviewRulesApplied = true
 }
 
 func (q *QueuedTurn) Current(c Collector, turn *model.Turn) TurnFindings {
+	if !q.PreviewRulesApplied && q.PrivacyRevision == c.Revision() {
+		c.clearLegacyPreviews(turn)
+	}
 	q.PrivacyFindings = c.ReuseTurn(turn, q.PrivacyRevision, q.PrivacyFindings)
 	q.PrivacyRevision = c.Revision()
+	q.PreviewRulesApplied = true
 	return q.PrivacyFindings
+}
+
+// Older queues skipped preview rules only when the fallback text category
+// was disabled. Cached previews may already be flattened, so a pattern
+// cannot be reliably reapplied. Omit only the affected derived copies.
+func (c Collector) clearLegacyPreviews(turn *model.Turn) {
+	affected := func(category Category, field string) bool {
+		if c.Policy.Allows(c.Mode, category) {
+			return false
+		}
+		for _, rule := range c.Policy.rules {
+			if rule.configured && len(rule.path) > 0 && rule.action != "keep" && rule.matches("", []string{field}) {
+				return true
+			}
+		}
+		return false
+	}
+	if affected(UserInput, "input_preview") {
+		turn.InputPreview = ""
+		for i := range turn.LLMCalls {
+			turn.LLMCalls[i].InputPreview = ""
+		}
+	}
+	if affected(AssistantOutput, "output_preview") {
+		turn.OutputPreview = ""
+		for i := range turn.LLMCalls {
+			turn.LLMCalls[i].OutputPreview = ""
+		}
+		for i := range turn.AssistantOutputs {
+			turn.AssistantOutputs[i].OutputPreview = ""
+		}
+	}
 }
 
 // PromptDigest correlates journal boundaries with agent-owned transcripts

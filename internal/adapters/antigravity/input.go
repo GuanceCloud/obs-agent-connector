@@ -70,6 +70,7 @@ type journalEvent struct {
 	Step              int                    `json:"step,omitempty"`
 	ToolID            string                 `json:"tool_id,omitempty"`
 	ToolName          string                 `json:"tool_name,omitempty"`
+	ToolArgsExact     bool                   `json:"tool_args_exact,omitempty"`
 	SkillName         string                 `json:"skill_name,omitempty"`
 	SkillPathObserved bool                   `json:"skill_path_observed,omitempty"`
 	ToolConflict      bool                   `json:"tool_identity_unusable,omitempty"`
@@ -95,11 +96,17 @@ func readHookBody(r io.Reader) ([]byte, error) {
 	return body, nil
 }
 
-func parseHookInput(body []byte, event, home string) (hookInput, error) {
-	var in hookInput
+// Preserve numeric argument identity across hooks, transcripts and journals.
+// Converting through float64 can collapse distinct integer arguments.
+func decodeJSON(body []byte, dst any) bool {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
-	if decoder.Decode(&in) != nil || decoder.Decode(new(any)) != io.EOF {
+	return decoder.Decode(dst) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
+func parseHookInput(body []byte, event, home string) (hookInput, error) {
+	var in hookInput
+	if !decodeJSON(body, &in) {
 		return hookInput{}, errHookInput
 	}
 	if event != "" {
@@ -160,6 +167,9 @@ func makeJournalEvent(in hookInput, collector privacy.Collector, now time.Time) 
 			if args := argumentObject(in.Tool.Args); args != nil {
 				fields["args"] = args
 				e.SkillName, _, e.SkillPathObserved = skillEvidence(e.ToolName, args)
+			} else if in.Tool.Args != nil {
+				// Record only the presence of malformed arguments.
+				fields["args"] = nil
 			}
 		}
 		if e.Event == postToolUse && strings.TrimSpace(in.Error) != "" {
@@ -180,6 +190,7 @@ func makeJournalEvent(in hookInput, collector privacy.Collector, now time.Time) 
 		collector.MaxChars = min(collector.MaxChars, maxJournalText)
 		e.Content = collector.ProtectJournal(fields, journalFields)
 		e.Content.Revision = revision
+		e.ToolArgsExact = e.Content.Fields["args"].ExactArguments
 	}
 	return e
 }

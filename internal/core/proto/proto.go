@@ -207,8 +207,11 @@ func encodeKeyValue(w *writer, value otlp.KeyValue) {
 }
 
 func encodeAnyValue(w *writer, value otlp.AnyValue) {
+	// AnyValue is a oneof. Even default scalar values need a field tag.
 	if value.StringValue != nil {
-		w.string(1, *value.StringValue)
+		w.tag(1, wireLengthDelimited)
+		w.varint(uint64(len(*value.StringValue)))
+		w.buf = append(w.buf, *value.StringValue...)
 	}
 	if value.BoolValue != nil {
 		w.tag(2, wireVarint)
@@ -219,10 +222,12 @@ func encodeAnyValue(w *writer, value otlp.AnyValue) {
 		}
 	}
 	if value.IntValue != nil {
-		w.uint64(3, uint64(*value.IntValue))
+		w.tag(3, wireVarint)
+		w.varint(uint64(*value.IntValue))
 	}
 	if value.DoubleValue != nil {
-		w.double(4, *value.DoubleValue)
+		w.tag(4, wireFixed64)
+		w.buf = binary.LittleEndian.AppendUint64(w.buf, math.Float64bits(*value.DoubleValue))
 	}
 	if value.ArrayValue != nil {
 		arrayValue := *value.ArrayValue

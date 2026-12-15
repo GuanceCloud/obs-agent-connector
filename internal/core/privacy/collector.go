@@ -215,14 +215,20 @@ func (c Collector) preview(category Category, path, original string, safe any, f
 
 // A derived copy inherits the transformation from its source. Only rules
 // selecting the copy's path are eligible for additional edits.
-func (c Collector) aliasText(category Category, path string, value any, found *findingSet) string {
-	alias := c
-	alias.Policy.rules = []rule{}
+func (c Collector) aliasRules(path string) []rule {
+	segments := strings.Split(path, ".")
+	rules := []rule{}
 	for _, item := range c.Policy.rules {
-		if item.configured && len(item.path) > 0 && item.matches("", strings.Split(path, ".")) {
-			alias.Policy.rules = append(alias.Policy.rules, item)
+		if item.configured && len(item.path) > 0 && item.matches("", segments) {
+			rules = append(rules, item)
 		}
 	}
+	return rules
+}
+
+func (c Collector) aliasText(category Category, path string, value any, found *findingSet) string {
+	alias := c
+	alias.Policy.rules = c.aliasRules(path)
 	if value == "" {
 		return ""
 	}
@@ -230,6 +236,79 @@ func (c Collector) aliasText(category Category, path string, value any, found *f
 	c.add(found, findings)
 	text, _ := safe.(string)
 	return text
+}
+
+// Structured previews can retain tool parts when their text category is off.
+// Keep the origin of each visible part separate from the rendered field.
+type previewSource struct {
+	category Category
+	part     map[string]any
+}
+
+func (c Collector) structuredPreview(path string, value any, sources []previewSource, found *findingSet) string {
+	text := FormatPreview(value, c.MaxChars)
+	if text == "" {
+		return ""
+	}
+	// Render the already filtered preview as one string. Passing a tool
+	// category to ApplyObserved can reparse JSON and skip field-level edits.
+	w := policyWalker{rules: c.aliasRules(path), rootLength: 1}
+	var full string
+	for _, r := range w.rules {
+		if r.riskType == "" {
+			continue
+		}
+		matches := [][]int{{0, len(text)}}
+		if r.pattern != nil {
+			matches = r.pattern.FindAllStringIndex(text, -1)
+		}
+		if len(matches) == 0 {
+			continue
+		}
+		// Match offsets refer to the clipped preview. Locate parts in the
+		// full filtered representation so the last part can be cut short.
+		if full == "" {
+			full = FormatPreview(value, 0)
+		}
+		offset := 0
+		for _, source := range sources {
+			part := FormatPreview(source.part, 0)
+			index := strings.Index(full[offset:], part)
+			if index < 0 {
+				break
+			}
+			start := offset + index
+			offset = start + len(part)
+			for len(matches) > 0 && matches[0][1] <= start {
+				matches = matches[1:]
+			}
+			if len(matches) == 0 {
+				break
+			}
+			if matches[0][0] < offset {
+				found.add(Finding{RuleID: r.id, RiskType: r.riskType, Category: source.category, FieldPath: path})
+			}
+		}
+	}
+	safe, _ := w.render(text, "", []string{path}, 0, false, c.MaxChars).value.(string)
+	return safe
+}
+
+func messageField(part map[string]any, category Category) (Category, string, string) {
+	switch part["type"] {
+	case "tool_call", "tool_use":
+		return ToolArguments, "arguments", Arguments
+	case "tool_result", "tool_call_response":
+		for _, key := range []string{"response", "result", "output"} {
+			if _, exists := part[key]; exists {
+				return ToolResults, key, Result
+			}
+		}
+		return ToolResults, "content", Result
+	case "image", "image_url", "input_image", "attachment", "file", "audio":
+		category = Attachments
+	}
+	return category, "content", ""
 }
 
 func (c Collector) messages(value *any, preview *string, path string, fallback Category, found *findingSet) {
@@ -253,6 +332,8 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 	reasoningBudget := queueLimit(c.MaxChars)
 	var filtered []any
 	var safeText []string
+	var sources []previewSource
+	structuredOnly := originalPreview != "" && !plain && !c.Policy.Allows(c.Mode, fallback)
 	for index, item := range messages {
 		message, ok := item.(map[string]any)
 		if !ok {
@@ -276,30 +357,15 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 			if !ok {
 				continue
 			}
-			partCategory, key := category, "content"
-			partPath := path + "." + strconv.Itoa(index) + ".parts." + strconv.Itoa(partIndex) + "."
-			canonical := partPath
-			switch part["type"] {
-			case "tool_call", "tool_use":
-				partCategory, key, canonical = ToolArguments, "arguments", Arguments
-			case "tool_result", "tool_call_response":
-				partCategory, canonical = ToolResults, Result
-				for _, candidate := range []string{"response", "result", "output"} {
-					if _, exists := part[candidate]; exists {
-						key = candidate
-						break
-					}
-				}
-			case "image", "image_url", "input_image", "attachment", "file", "audio":
-				partCategory = Attachments
-			}
-			if canonical == partPath {
-				canonical += key
+			partCategory, key, canonical := messageField(part, category)
+			partPath := path + "." + strconv.Itoa(index) + ".parts." + strconv.Itoa(partIndex) + "." + key
+			if canonical == "" {
+				canonical = partPath
 			}
 			raw := part[key]
-			safe := c.valueAt(partCategory, canonical, partPath+key, raw, found)
+			safe := c.valueAt(partCategory, canonical, partPath, raw, found)
 			if safe == nil {
-				if raw == nil && canonical != partPath+key && c.Policy.Allows(c.Mode, partCategory) {
+				if raw == nil && canonical != partPath && c.Policy.Allows(c.Mode, partCategory) {
 					kept = append(kept, part)
 				}
 				continue
@@ -321,6 +387,16 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 		joined, findings := c.Policy.FilterJoinedText(c.Mode, category, joinedPath, parts, kept, c.MaxChars)
 		c.add(found, findings)
 		kept = keepMessageParts(kept, joined)
+		if structuredOnly {
+			for _, item := range kept {
+				part := item.(map[string]any)
+				if previewUsesParts && part["type"] == "reasoning" {
+					continue
+				}
+				source, _, _ := messageField(part, category)
+				sources = append(sources, previewSource{source, part})
+			}
+		}
 		safeText = append(safeText, messageTextParts(kept)...)
 		if len(kept) != 0 {
 			copyMessage := copyFields(message)
@@ -339,11 +415,11 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 			derived = firstParts(withoutReasoning(filtered))
 		}
 
-		if c.Policy.Allows(c.Mode, fallback) {
-			*preview = c.preview(fallback, previewPath(path), originalPreview, derived, found)
-		} else if !plain && originalPreview != "" {
-			*preview = FormatPreview(derived, c.MaxChars)
+		if structuredOnly {
+			*preview = c.structuredPreview(previewPath(path), derived, sources, found)
+			return
 		}
+		*preview = c.preview(fallback, previewPath(path), originalPreview, derived, found)
 	}
 }
 

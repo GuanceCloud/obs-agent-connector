@@ -73,6 +73,16 @@ func TestRedactionBeforeLimitsAndCaptureModes(t *testing.T) {
 				t.Fatalf("preview length = %d, want %d", len(preview), test.wantLength)
 			}
 			if test.mode == "none" {
+				for _, span := range spans {
+					if span.Name != "llm" {
+						continue
+					}
+					for _, key := range []string{"gen_ai.input.messages", "gen_ai.output.messages", "input_preview", "output_preview", "gtrace.observation.input", "gtrace.observation.output"} {
+						if stringAttr(span.Attributes, key) != "" {
+							t.Fatalf("disabled capture emitted LLM %s", key)
+						}
+					}
+				}
 				for _, element := range []string{"reason", "error.message", "tool_command", "gen_ai.tool.call.arguments"} {
 					if stringAttr(tool.Attributes, element) != "" || attribute(tool.Attributes, element).KVListValue != nil ||
 						attribute(tool.Attributes, element).ArrayValue != nil {
@@ -84,6 +94,121 @@ func TestRedactionBeforeLimitsAndCaptureModes(t *testing.T) {
 				}
 			} else if stringAttr(tool.Attributes, "tool_command") != "run --api-key [REDACTED] Bearer [REDACTED]" {
 				t.Fatal("safe command was not exported after journal replay")
+			}
+		})
+	}
+}
+
+func TestLLMToolMessagesHonorToolPrivacy(t *testing.T) {
+	r := newReceiver(t)
+	h := newHarness(t, r.URL, nil)
+	writeFixture(t, filepath.Join(h.home, agentfiles.RootDirectoryName, "config.json"), []byte(`{
+		"privacy":{"agents":{"antigravity":{"categories":{"toolArguments":false,"toolResults":false}}}}
+	}`))
+	path := useFixture(t, "tool-turn", "antigravity")
+	if err := processJob(h.store, h.config, h.stop(t, path, 3000, "NO_TOOL_CALL"), RunOptions{SkipWait: true}); err != nil {
+		t.Fatal(err)
+	}
+	wire := r.snapshot()
+	if len(wire) != 2 {
+		t.Fatalf("expected traces and metrics, got %d requests", len(wire))
+	}
+	spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+	if len(spans) != 8 || stringAttr(spans[1].Attributes, "input_preview") == "" || stringAttr(spans[2].Attributes, "output_preview") == "" {
+		t.Fatal("tool privacy suppressed unrelated user or assistant text")
+	}
+	if stringAttr(spans[1].Attributes, "gen_ai.output.messages") != "" || stringAttr(spans[2].Attributes, "gen_ai.input.messages") != "" ||
+		bytes.Contains(wire[0].body, []byte("fixture-check")) || bytes.Contains(wire[0].body, []byte("Synthetic skill instructions.")) {
+		t.Fatal("disabled tool content reached OTLP")
+	}
+}
+
+func TestErrorOnlyToolDoesNotSupplyLLMInput(t *testing.T) {
+	const (
+		reason = "fixture-failure-detail"
+		result = "fixture-actual-result"
+		arg    = "fixture-path-argument"
+	)
+	for _, tc := range []struct {
+		name, mode    string
+		args, results bool
+	}{
+		{"preview", "preview", true, true},
+		{"full", "full", true, true},
+		{"no arguments", "preview", false, true},
+		{"no results", "preview", true, false},
+		{"no tool content", "preview", false, false},
+		{"none", "none", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newReceiver(t)
+			h := newHarness(t, r.URL, map[string]any{"captureContent": tc.mode})
+			if tc.mode != "none" {
+				categories := map[string]bool{"toolArguments": tc.args, "toolResults": tc.results}
+				writeJSONFixture(t, filepath.Join(h.home, agentfiles.RootDirectoryName, "config.json"),
+					map[string]any{"privacy": map[string]any{"defaults": map[string]any{"categories": categories}}})
+			}
+			request := func(id string) map[string]any {
+				return map[string]any{"id": id, "name": "read_file", "args": map[string]any{"Path": arg + id}}
+			}
+			path := filepath.Join(t.TempDir(), "transcript.jsonl")
+			writeSteps(t, path, baseUser("Check files."),
+				basePlanner(1, "DONE", map[string]any{"tool_calls": []any{request("a")}}),
+				map[string]any{"step_index": 2, "type": "GENERIC", "status": "ERROR", "error": reason},
+				basePlanner(3, "DONE", map[string]any{"content": "Trying again.", "tool_calls": []any{request("b"), request("c")}}),
+				map[string]any{"step_index": 4, "type": "GENERIC", "status": "ERROR", "error": reason},
+				map[string]any{"step_index": 5, "type": "GENERIC", "status": "DONE", "content": result},
+				basePlanner(6, "DONE", map[string]any{"content": "Finished."}),
+			)
+			if err := processJob(h.store, h.config, h.stop(t, path, 1000, "NO_TOOL_CALL"), RunOptions{SkipWait: true}); err != nil {
+				t.Fatal(err)
+			}
+			wire := r.snapshot()
+			if len(wire) != 2 {
+				t.Fatalf("expected traces and metrics, got %d requests", len(wire))
+			}
+			spans := traceRequest(t, wire[0]).ResourceSpans[0].ScopeSpans[0].Spans
+			if len(spans) != 8 || stringAttr(spans[0].Attributes, "status") != "ok" {
+				t.Fatal("recovered tool failures changed the turn")
+			}
+			for marker, allowed := range map[string]bool{arg: tc.args, reason: tc.results, result: tc.results} {
+				if bytes.Contains(wire[0].body, []byte(marker)) != allowed || bytes.Contains(wire[1].body, []byte(marker)) {
+					t.Fatalf("unexpected tool content visibility for %s", marker)
+				}
+			}
+			wantReason, wantInput := "", ""
+			if tc.results {
+				wantReason = reason
+				wantInput = `[{"name":"read_file","parts":[{"id":"c","response":"fixture-actual-result","type":"tool_call_response"}],"role":"tool"}]`
+			}
+			for i, id := range []string{"a", "b"} {
+				failed := spans[4+i]
+				if failed.Name != "tool:read_file" || stringAttr(failed.Attributes, "gen_ai.tool.call.id") != id ||
+					failed.Status.Code != 2 || stringAttr(failed.Attributes, "tool_result_status") != "error" ||
+					stringAttr(failed.Attributes, "error.type") != "tool_error" || stringAttr(failed.Attributes, "gen_ai.tool.call.result") != "" {
+					t.Fatalf("incorrect failure metadata for %s", id)
+				}
+				for _, key := range []string{"error.message", "reason", "output_preview", "gtrace.observation.output"} {
+					if stringAttr(failed.Attributes, key) != wantReason {
+						t.Errorf("unexpected failure detail in %s", key)
+					}
+				}
+			}
+			for _, key := range []string{"gen_ai.input.messages", "input_preview", "gtrace.observation.input"} {
+				if stringAttr(spans[2].Attributes, key) != "" {
+					t.Errorf("error-only batch fabricated %s", key)
+				}
+				if stringAttr(spans[3].Attributes, key) != wantInput {
+					t.Errorf("mixed batch must supply only the captured result in %s", key)
+				}
+			}
+			for _, key := range []string{"gen_ai.output.messages", "output_preview", "gtrace.observation.output"} {
+				first := stringAttr(spans[1].Attributes, key)
+				mixed := stringAttr(spans[2].Attributes, key)
+				if strings.Contains(first, arg+"a") != tc.args || strings.Contains(mixed, "Trying again.") != (tc.mode != "none") ||
+					strings.Contains(mixed, arg+"b") != tc.args || strings.Contains(mixed, arg+"c") != tc.args {
+					t.Errorf("incorrect text or tool arguments in %s", key)
+				}
 			}
 		})
 	}

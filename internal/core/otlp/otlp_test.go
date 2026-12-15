@@ -1,6 +1,8 @@
 package otlp
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
@@ -97,5 +99,27 @@ func TestMetricsToProtoRequestGroupsDataPointsByMetricIdentity(t *testing.T) {
 	sum := group.ScopeMetrics[0].Metrics[0].Sum
 	if sum == nil || len(sum.DataPoints) != 2 {
 		t.Fatalf("expected 2 datapoints in grouped sum metric, got %#v", sum)
+	}
+}
+
+func TestJSONNumberAttributeTypes(t *testing.T) {
+	large, zero := int64(9007199254740993), int64(0)
+	fraction, floatZero := 1.25, 0.0
+	overflow := "9223372036854775809"
+	for _, tc := range []struct {
+		number json.Number
+		want   AnyValue
+	}{
+		{"9007199254740993", AnyValue{IntValue: &large}},
+		{"0", AnyValue{IntValue: &zero}},
+		{"1.25", AnyValue{DoubleValue: &fraction}},
+		{"0.0", AnyValue{DoubleValue: &floatZero}},
+		{json.Number(overflow), AnyValue{StringValue: &overflow}},
+	} {
+		t.Run(string(tc.number), func(t *testing.T) {
+			if got := anyValue(tc.number); !reflect.DeepEqual(got, tc.want) {
+				t.Error("numeric attribute lost its type or precision")
+			}
+		})
 	}
 }

@@ -169,6 +169,7 @@ func (p Policy) apply(mode string, category Category, fieldPath string, value an
 }
 
 type contentOptions struct {
+	editMatched                       *bool
 	legacy, bridge, filterAttachments bool
 	positions                         arrayPositionMode
 	alias                             string
@@ -194,6 +195,7 @@ func (p Policy) applyContent(mode string, category Category, fieldPath string, v
 		walker.alias = strings.Split(options.alias, ".")
 	}
 	walker.requiredCredentials = p.requiredCredentials && legacy
+	walker.editMatched = options.editMatched
 	walker.filterAttachments = options.filterAttachments && category == ToolResults
 	walker.attachmentsAllowed = p.Allows(mode, Attachments)
 	if text, ok := value.(string); ok && (category == ToolArguments || walker.filterAttachments) {
@@ -267,6 +269,7 @@ func FormatPreview(value any, maxChars int) string {
 }
 
 type policyWalker struct {
+	editMatched         *bool
 	rules               []rule
 	category            Category
 	rootLength          int
@@ -292,6 +295,12 @@ func (w policyWalker) detect(value any, key string, path []string) bool {
 		return true
 	}
 	text, scalar := scalarText(value)
+	// A mask or replacement can produce the same bytes as the original.
+	// Such a field is still unsuitable for argument correlation.
+	if w.editMatched != nil && (secretKey.MatchString(key) && w.requiredCredentials ||
+		strings.Contains(text, "[REDACTED") || strings.Contains(text, "[TRUNCATED_")) {
+		*w.editMatched = true
+	}
 	configured := false
 	for _, rule := range w.rules {
 		if (rule.riskType == "" && !rule.configured) || !w.matches(rule, key, path) {
@@ -299,6 +308,9 @@ func (w policyWalker) detect(value any, key string, path []string) bool {
 		}
 		if rule.pattern != nil && (!scalar || !w.matchPattern(rule, text)) {
 			continue
+		}
+		if w.editMatched != nil && rule.action != "keep" {
+			*w.editMatched = true
 		}
 		configured = configured || rule.configured
 		if rule.riskType != "" {

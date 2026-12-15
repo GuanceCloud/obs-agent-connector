@@ -41,6 +41,7 @@ type transcriptStep struct {
 	Usage            model.Usage
 	Tools            []toolSpec
 	TruncatedContent bool
+	TruncatedTools   bool
 }
 
 type rawStep struct {
@@ -77,7 +78,7 @@ func readTranscript(path string) ([]transcriptStep, error) {
 			continue
 		}
 		var raw rawStep
-		if json.Unmarshal(line, &raw) != nil {
+		if !decodeJSON(line, &raw) {
 			partialTail = true
 			continue
 		}
@@ -124,7 +125,9 @@ func normalizeStep(raw rawStep) transcriptStep {
 	step := transcriptStep{
 		Index: *raw.Index, Type: raw.Type, Source: raw.Source, Status: raw.Status,
 		At: at, Model: safeIdentity(raw.Model), Content: raw.Content,
-		Error: errorText(raw.Error), ExitCode: exitCode, Tools: raw.Tools, TruncatedContent: truncatedContent(raw.TruncatedFields),
+		Error: errorText(raw.Error), ExitCode: exitCode, Tools: raw.Tools,
+		TruncatedContent: truncatedField(raw.TruncatedFields, "content"),
+		TruncatedTools:   truncatedField(raw.TruncatedFields, "tool_calls"),
 		Usage: model.Usage{
 			InputTokens: tokenCount(raw.Input) + cache, OutputTokens: tokenCount(raw.Output), CacheReadTokens: cache,
 		},
@@ -132,22 +135,24 @@ func normalizeStep(raw rawStep) transcriptStep {
 	return step
 }
 
-func truncatedContent(raw json.RawMessage) bool {
+func truncatedField(raw json.RawMessage, field string) bool {
 	if len(raw) == 0 {
 		return false
 	}
 	var names []string
-	if json.Unmarshal(raw, &names) == nil {
-		for _, name := range names {
-			if name == "content" {
-				return true
-			}
+	if json.Unmarshal(raw, &names) != nil {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return false
+		}
+		for name := range fields {
+			names = append(names, name)
 		}
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) == nil {
-		_, found := fields["content"]
-		return found
+	for _, name := range names {
+		if name == field || field == "tool_calls" && (strings.HasPrefix(name, field+".") || strings.HasPrefix(name, field+"[")) {
+			return true
+		}
 	}
 	return false
 }

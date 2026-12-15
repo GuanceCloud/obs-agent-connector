@@ -116,11 +116,12 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 		SessionID: job.SessionID, TurnID: window.id(), AgentRuntime: agentName,
 		StartUnixNano: start, FinalStatus: final, ErrorType: errorType, Reason: reason,
 		CapturedReason: capturedReason, ExtraAttributes: extra,
-		InputMessages: textMessage("user", prompt), InputPreview: prompt,
+		InputMessages: message("user", prompt), InputPreview: prompt,
 		InputLength: utf8.RuneCountInString(prompt),
 	}
 	invocations := invocationWindows(window, planners, evidence.events)
-	tools := toolRecords(window, evidence.events)
+	tools := toolRecords(window, evidence.events, collector.Revision())
+	var previousTools []model.ToolCall
 	cursor := start
 	for ordinal, planner := range planners {
 		step := planner.step
@@ -136,17 +137,29 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 		call := normalizeLLM(job.SessionID, step, invocation, callStart, nextTime(following), toolStart)
 		if ordinal == 0 {
 			call.InputMessages, call.InputPreview = turn.InputMessages, turn.InputPreview
+		} else {
+			call.InputMessages = toolResultMessages(previousTools)
+			call.InputPreview = privacy.CapturePreview(call.InputMessages, privacy.RawContent)
+		}
+		calls, toolParts := normalizeTools(step, call, group, tools, collector)
+		previousTools = calls
+		output, _ := step.Content.(string)
+		call.OutputMessages = message("assistant", output, toolParts...)
+		if len(toolParts) > 0 {
+			call.OutputKind = "tool_call"
+			call.OutputPreview = privacy.CapturePreview(call.OutputMessages, privacy.RawContent)
+		} else if strings.TrimSpace(output) != "" {
+			call.OutputKind, call.OutputPreview = "text", output
 		}
 		turn.LLMCalls = append(turn.LLMCalls, call)
 		cursor = call.EndUnixNano
-		calls := normalizeTools(step, call, group, tools, collector)
 		turn.ToolCalls = append(turn.ToolCalls, calls...)
 		for _, tool := range calls {
 			cursor = max(cursor, tool.EndUnixNano)
 		}
 		if ordinal == len(planners)-1 && step.Status == "DONE" && len(step.Tools) == 0 {
-			if output, _ := step.Content.(string); strings.TrimSpace(output) != "" {
-				turn.OutputMessages, turn.OutputPreview = textMessage("assistant", output), output
+			if strings.TrimSpace(output) != "" {
+				turn.OutputMessages, turn.OutputPreview = call.OutputMessages, output
 				turn.OutputLength = utf8.RuneCountInString(output)
 				turn.AssistantOutputs = []model.AssistantOutput{{
 					TriggeringLLMCall: call.CallID, StartUnixNano: call.EndUnixNano, EndUnixNano: call.EndUnixNano + minimumWindow,
@@ -341,13 +354,12 @@ func normalizeLLM(session string, step transcriptStep, invocation invocationWind
 	if end <= start {
 		end = start + minimumWindow
 	}
-	output, _ := step.Content.(string)
 	modelName := firstText(step.Model, invocation.pre.Model, invocation.post.Model)
 	call := model.LLMCall{
 		CallID:        "llm:" + session + ":" + strconv.Itoa(step.Index),
 		StartUnixNano: start, EndUnixNano: end,
 		Provider: providerForModel(modelName), RequestModel: modelName, ResponseModel: modelName,
-		OutputMessages: textMessage("assistant", output), OutputPreview: output, Usage: step.Usage,
+		Usage: step.Usage,
 	}
 	switch {
 	case step.cancelled():
@@ -360,19 +372,17 @@ func normalizeLLM(session string, step transcriptStep, invocation invocationWind
 	default:
 		call.FinishReasons = []string{"stop"}
 	}
-	if strings.TrimSpace(output) != "" {
-		call.OutputKind = "text"
-	}
 	return call
 }
 
-func textMessage(role, text string) any {
-	if strings.TrimSpace(text) == "" {
+func message(role, text string, parts ...any) any {
+	if strings.TrimSpace(text) != "" {
+		parts = append([]any{map[string]any{"type": "text", "content": text}}, parts...)
+	}
+	if len(parts) == 0 {
 		return nil
 	}
-	return []any{map[string]any{
-		"role": role, "parts": []any{map[string]any{"type": "text", "content": text}},
-	}}
+	return []any{map[string]any{"role": role, "parts": parts}}
 }
 
 func providerForModel(name string) string {
