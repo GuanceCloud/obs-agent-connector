@@ -21,6 +21,7 @@ type toolRecord struct {
 	id             string
 	name           string
 	conflict       bool
+	argsDigest     string
 	conflictingIDs []string
 }
 
@@ -31,6 +32,14 @@ func toolRecords(window turnWindow, events []journalEvent) map[int]toolRecord {
 			continue
 		}
 		record := records[e.Step]
+		// Older journals contain only policy-filtered arguments. They cannot
+		// establish equality, even if the rendered values happen to match.
+		if (e.ToolArgsDigest == "" && e.Content.Fields["args"].Observed) ||
+			(record.argsDigest != "" && e.ToolArgsDigest != "" && record.argsDigest != e.ToolArgsDigest) {
+			record.argsDigest = unusableArgs
+		} else if e.ToolArgsDigest != "" {
+			record.argsDigest = e.ToolArgsDigest
+		}
 		if record.id != "" && e.ToolID != "" && record.id != e.ToolID {
 			// Neither ID can safely identify another execution in this batch.
 			record.conflictingIDs = append(record.conflictingIDs, e.ToolID)
@@ -57,7 +66,7 @@ type toolSlot struct {
 	nextAt int64
 }
 
-func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcriptStep, records map[int]toolRecord, collector privacy.Collector) ([]model.ToolCall, []any) {
+func normalizeTools(session string, planner transcriptStep, call model.LLMCall, steps []transcriptStep, records map[int]toolRecord, collector privacy.Collector) ([]model.ToolCall, []any) {
 	if len(planner.Tools) == 0 || len(planner.Tools) > maxToolsPerPlanner {
 		return nil, nil
 	}
@@ -79,27 +88,39 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 
 	// Keep unusable names as unknown candidates without changing the transcript.
 	planned := slices.Clone(planner.Tools)
-	for i := range planned {
-		planned[i].Name = safeIdentity(planned[i].Name)
+	argKeys := make([]string, len(planned))
+	for i, spec := range planned {
+		planned[i].Name = safeIdentity(spec.Name)
+		argKeys[i] = toolArgsDigest(session, argumentObject(spec.Args), spec.Args != nil)
 	}
 	ids := indexToolIDs(planned, slots)
-	positional := cleanToolOrder(planned, slots, ids)
+	order := toolOrder(planned, slots, ids, argKeys)
 	parts := make([]any, len(planned))
 	var calls []model.ToolCall
 	for i, slot := range slots {
 		if slot.record.conflict || ids[slot.record.id].conflict {
 			continue
 		}
-		ordinal := i
-		if !positional {
+		ordinal := -1
+		switch {
+		case ids[slot.record.id].paired():
+			ordinal = ids[slot.record.id].ordinal
+		case planner.TruncatedTools:
+			continue
+		case order != nil:
+			ordinal = order[i]
+		default:
 			ordinal = matchingToolOrdinal(planned, slots, slot.record, ids)
+			if ordinal >= 0 && !compatibleArgs(argKeys[ordinal], slot.record.argsDigest) {
+				continue
+			}
 		}
 		if ordinal < 0 || parts[ordinal] != nil {
 			continue
 		}
 		spec := planned[ordinal]
 		id := firstText(slot.record.id, safeIdentity(spec.ID))
-		if id == "" && positional && spec.ID == "" {
+		if id == "" && order != nil && spec.ID == "" {
 			id = strconv.Itoa(planner.Index) + ":" + strconv.Itoa(ordinal)
 			// A positional ID must never displace an observed ID, even a later one.
 			if _, reserved := ids[id]; reserved {
@@ -112,7 +133,12 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		}
 		tool := normalizeTool(call, spec, id, name, slot, collector)
 		calls = append(calls, tool)
-		parts[ordinal] = toolCallPart(name, id, tool.Arguments)
+		// The model request and executed arguments can differ even with a shared ID.
+		request := spec.plannedArguments()
+		if request == nil {
+			request = tool.Arguments
+		}
+		parts[ordinal] = toolCallPart(name, id, request)
 	}
 	// Preserve planner order even if executions were reordered or never observed.
 	// Unmatched requests have no inferred ID, execution span or response.
@@ -150,7 +176,7 @@ func toolCallPart(name, id string, arguments any) map[string]any {
 func toolResultMessages(calls []model.ToolCall) any {
 	var messages []any
 	for _, tool := range calls {
-		if tool.Result == nil || tool.Result == "" {
+		if tool.Result == nil {
 			continue
 		}
 		part := map[string]any{"type": "tool_call_response", "id": tool.CallID, "response": tool.Result}
@@ -198,6 +224,95 @@ func indexToolIDs(planned []toolSpec, slots []toolSlot) map[string]toolIDUse {
 	return ids
 }
 
+const unusableArgs = "unusable"
+
+// Compare complete JSON objects before policy transformations or journal
+// clipping. Like prompt correlation, the local journal stores only a digest
+// for matching. Scope it to one session and never export it as a call ID.
+func toolArgsDigest(session string, args map[string]any, present bool) string {
+	if !present {
+		return ""
+	}
+	if args == nil {
+		return unusableArgs
+	}
+	body, err := json.Marshal(args)
+	if err != nil {
+		return unusableArgs
+	}
+	return digest(session + "\x00" + string(body))
+}
+
+func compatibleArgs(plan, hook string) bool {
+	return plan != unusableArgs && hook != unusableArgs && (plan == "" || hook == "" || plan == hook)
+}
+
+// A missing argument cannot rule out a candidate. A nameless hook
+// cannot use the tool name at its assumed position to narrow the search.
+func argumentOrdinal(planned []toolSpec, ids map[string]toolIDUse, keys []string, record toolRecord) int {
+	match := -1
+	for j, spec := range planned {
+		if record.name != "" && record.name != spec.Name || ids[strings.TrimSpace(spec.ID)].paired() {
+			continue
+		}
+		if !compatibleArgs(keys[j], record.argsDigest) {
+			continue
+		}
+		if match >= 0 {
+			return -1
+		}
+		match = j
+	}
+	return match
+}
+
+// Validate the entire mapping before attributing any execution. A unique
+// argument match may establish a permutation within a same-name batch.
+// An incomplete permutation must never consume another request's position.
+func toolOrder(planned []toolSpec, slots []toolSlot, ids map[string]toolIDUse, keys []string) []int {
+	if !cleanToolOrder(planned, slots, ids) {
+		return nil
+	}
+	order := make([]int, len(slots))
+	used := make([]bool, len(planned))
+	reordered := false
+	for i, slot := range slots {
+		record := slot.record
+		ordinal := i
+		if !ids[record.id].paired() {
+			if keys[i] == unusableArgs {
+				return nil
+			}
+			if record.argsDigest != "" {
+				ordinal = argumentOrdinal(planned, ids, keys, record)
+				if ordinal < 0 {
+					return nil
+				}
+			}
+		}
+		if ordinal != i {
+			id := strings.TrimSpace(planned[ordinal].ID)
+			if keys[ordinal] == "" || ids[id].conflict || ids[record.id].conflict || (id != "" && record.id != "") {
+				return nil
+			}
+			reordered = true
+		}
+		if used[ordinal] {
+			return nil
+		}
+		used[ordinal] = true
+		order[i] = ordinal
+	}
+	if reordered {
+		for i, slot := range slots {
+			if slot.record.argsDigest == "" || keys[order[i]] == "" {
+				order[i] = -1
+			}
+		}
+	}
+	return order
+}
+
 func cleanToolOrder(planned []toolSpec, slots []toolSlot, ids map[string]toolIDUse) bool {
 	if len(planned) != len(slots) {
 		return false
@@ -235,9 +350,6 @@ func (use toolIDUse) paired() bool {
 func matchingToolOrdinal(planned []toolSpec, slots []toolSlot, record toolRecord, ids map[string]toolIDUse) int {
 	if record.id == "" {
 		return -1
-	}
-	if use := ids[record.id]; use.paired() {
-		return use.ordinal
 	}
 	if record.name == "" {
 		return -1
@@ -389,7 +501,7 @@ func argumentObject(value any) map[string]any {
 	}
 	if text, ok := value.(string); ok {
 		var object map[string]any
-		if json.Unmarshal([]byte(text), &object) == nil {
+		if decodeJSON([]byte(text), &object) {
 			return object
 		}
 	}

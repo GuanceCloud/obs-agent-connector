@@ -146,7 +146,7 @@ func (s localStore) events(sessionID, transcript string) ([]journalEvent, error)
 	key := digest(transcript)
 	for scanner.Scan() {
 		var event journalEvent
-		if json.Unmarshal(scanner.Bytes(), &event) == nil && event.At > 0 &&
+		if decodeJSON(scanner.Bytes(), &event) && event.At > 0 &&
 			(event.Transcript == key || event.Transcript == "" && event.Event != stop) {
 			events = append(events, event)
 		}

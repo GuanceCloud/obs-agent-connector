@@ -141,7 +141,7 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 			call.InputMessages = toolResultMessages(previousTools)
 			call.InputPreview = privacy.CapturePreview(call.InputMessages, privacy.RawContent)
 		}
-		calls, toolParts := normalizeTools(step, call, group, tools, collector)
+		calls, toolParts := normalizeTools(job.SessionID, step, call, group, tools, collector)
 		previousTools = calls
 		output, _ := step.Content.(string)
 		call.OutputMessages = message("assistant", output, toolParts...)

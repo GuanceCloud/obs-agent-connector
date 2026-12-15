@@ -339,11 +339,13 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 			derived = firstParts(withoutReasoning(filtered))
 		}
 
-		if c.Policy.Allows(c.Mode, fallback) {
-			*preview = c.preview(fallback, previewPath(path), originalPreview, derived, found)
-		} else if !plain && originalPreview != "" {
-			*preview = FormatPreview(derived, c.MaxChars)
+		if !plain {
+			// Each retained part passed its own category check. The fallback
+			// text switch must not hide allowed tools or bypass preview rules.
+			// This changes only the local policy copy used for the derived text.
+			c.Policy.categories = nil
 		}
+		*preview = c.preview(fallback, previewPath(path), originalPreview, derived, found)
 	}
 }
 
