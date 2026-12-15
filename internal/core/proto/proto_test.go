@@ -2,6 +2,7 @@ package proto
 
 import (
 	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
@@ -198,4 +199,30 @@ func stringValue(value string) otlp.AnyValue {
 
 func floatPtr(value float64) *float64 {
 	return &value
+}
+
+func TestAnyValueOneofPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value otlp.AnyValue
+		wire  []byte
+	}{
+		{"unset", otlp.AnyValue{}, nil},
+		{"empty string", stringValue(""), []byte{0x0a, 0}},
+		{"false", otlp.AnyValue{BoolValue: new(bool)}, []byte{0x10, 0}},
+		{"integer zero", otlp.AnyValue{IntValue: new(int64)}, []byte{0x18, 0}},
+		{"double zero", otlp.AnyValue{DoubleValue: new(float64)}, []byte{0x21, 0, 0, 0, 0, 0, 0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w writer
+			encodeAnyValue(&w, tc.value)
+			if !bytes.Equal(w.bytes(), tc.wire) {
+				t.Errorf("encoded %x, want %x", w.bytes(), tc.wire)
+			}
+			got, err := decodeAnyValue(w.bytes())
+			if err != nil || !reflect.DeepEqual(got, tc.value) {
+				t.Error("round trip lost oneof presence")
+			}
+		})
+	}
 }

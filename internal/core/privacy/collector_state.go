@@ -3,6 +3,7 @@ package privacy
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"reflect"
 	"strings"
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
@@ -11,16 +12,25 @@ import (
 // Prepared is a policy-filtered source value and its safe findings. A journal
 // stores the revision separately and only exposes its values on a match.
 type Prepared struct {
-	Path     string `json:"path,omitempty"`
-	revision string
-	Observed bool      `json:"observed,omitempty"`
-	Value    any       `json:"value,omitempty"`
-	Findings []Finding `json:"findings,omitempty"`
+	// ExactArguments is local to preparation. A restored value alone cannot
+	// prove that no rule matched or that the original was complete.
+	ExactArguments bool   `json:"-"`
+	Path           string `json:"path,omitempty"`
+	revision       string
+	Observed       bool      `json:"observed,omitempty"`
+	Value          any       `json:"value,omitempty"`
+	Findings       []Finding `json:"findings,omitempty"`
 }
 
 func (c Collector) Prepare(category Category, path string, value any) Prepared {
-	safe, findings := c.Policy.applyContent(c.Mode, category, path, value, queueLimit(c.MaxChars), contentOptions{legacy: true, positions: preserveArrayPositions, filterAttachments: true})
-	return Prepared{Path: path, Observed: SourceObserved(value), Value: safe, Findings: findings}
+	options := contentOptions{legacy: true, positions: preserveArrayPositions, filterAttachments: true}
+	var edited bool
+	if category == ToolArguments {
+		options.editMatched = &edited
+	}
+	safe, findings := c.Policy.applyContent(c.Mode, category, path, value, queueLimit(c.MaxChars), options)
+	exact := category == ToolArguments && safe != nil && !edited && reflect.DeepEqual(value, safe)
+	return Prepared{Path: path, Observed: SourceObserved(value), Value: safe, Findings: findings, ExactArguments: exact}
 }
 
 // Field identifies where an event field will appear in the collector.

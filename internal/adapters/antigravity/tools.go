@@ -21,24 +21,23 @@ type toolRecord struct {
 	id             string
 	name           string
 	conflict       bool
-	argsDigest     string
+	argsKey        string
 	conflictingIDs []string
 }
 
-func toolRecords(window turnWindow, events []journalEvent) map[int]toolRecord {
+func toolRecords(window turnWindow, events []journalEvent, revision string) map[int]toolRecord {
 	records := make(map[int]toolRecord)
 	for _, e := range events {
 		if (e.Event != preToolUse && e.Event != postToolUse) || !window.containsIndex(e.Step) {
 			continue
 		}
 		record := records[e.Step]
-		// Older journals contain only policy-filtered arguments. They cannot
-		// establish equality, even if the rendered values happen to match.
-		if (e.ToolArgsDigest == "" && e.Content.Fields["args"].Observed) ||
-			(record.argsDigest != "" && e.ToolArgsDigest != "" && record.argsDigest != e.ToolArgsDigest) {
-			record.argsDigest = unusableArgs
-		} else if e.ToolArgsDigest != "" {
-			record.argsDigest = e.ToolArgsDigest
+		if key := e.argumentKey(revision); key != "" {
+			if record.argsKey != "" && record.argsKey != key {
+				record.argsKey = unusableArgs
+			} else {
+				record.argsKey = key
+			}
 		}
 		if record.id != "" && e.ToolID != "" && record.id != e.ToolID {
 			// Neither ID can safely identify another execution in this batch.
@@ -66,7 +65,7 @@ type toolSlot struct {
 	nextAt int64
 }
 
-func normalizeTools(session string, planner transcriptStep, call model.LLMCall, steps []transcriptStep, records map[int]toolRecord, collector privacy.Collector) ([]model.ToolCall, []any) {
+func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcriptStep, records map[int]toolRecord, collector privacy.Collector) ([]model.ToolCall, []any) {
 	if len(planner.Tools) == 0 || len(planner.Tools) > maxToolsPerPlanner {
 		return nil, nil
 	}
@@ -91,7 +90,7 @@ func normalizeTools(session string, planner transcriptStep, call model.LLMCall, 
 	argKeys := make([]string, len(planned))
 	for i, spec := range planned {
 		planned[i].Name = safeIdentity(spec.Name)
-		argKeys[i] = toolArgsDigest(session, argumentObject(spec.Args), spec.Args != nil)
+		argKeys[i] = spec.argumentKey(collector)
 	}
 	ids := indexToolIDs(planned, slots)
 	order := toolOrder(planned, slots, ids, argKeys)
@@ -111,7 +110,7 @@ func normalizeTools(session string, planner transcriptStep, call model.LLMCall, 
 			ordinal = order[i]
 		default:
 			ordinal = matchingToolOrdinal(planned, slots, slot.record, ids)
-			if ordinal >= 0 && !compatibleArgs(argKeys[ordinal], slot.record.argsDigest) {
+			if ordinal >= 0 && !compatibleArgs(argKeys[ordinal], slot.record.argsKey) {
 				continue
 			}
 		}
@@ -224,27 +223,64 @@ func indexToolIDs(planned []toolSpec, slots []toolSlot) map[string]toolIDUse {
 	return ids
 }
 
-const unusableArgs = "unusable"
+// Only a complete protected object may serve as an argument key. Keys
+// stay in memory for this batch. The journal never needs an argument hash.
+const (
+	unavailableArgs = "filtered"
+	unusableArgs    = "invalid"
+)
 
-// Compare complete JSON objects before policy transformations or journal
-// clipping. Like prompt correlation, the local journal stores only a digest
-// for matching. Scope it to one session and never export it as a call ID.
-func toolArgsDigest(session string, args map[string]any, present bool) string {
-	if !present {
-		return ""
-	}
-	if args == nil {
+func argumentKey(value any) string {
+	args, ok := value.(map[string]any)
+	if !ok || args == nil {
 		return unusableArgs
 	}
 	body, err := json.Marshal(args)
 	if err != nil {
 		return unusableArgs
 	}
-	return digest(session + "\x00" + string(body))
+	return string(body)
 }
 
+func (e journalEvent) argumentKey(revision string) string {
+	field, present := e.Content.Fields["args"]
+	if !present {
+		// Oversized records can lose the entire content block.
+		if e.ToolArgsExact || e.Content.Revision != "" && len(e.Content.Fields) == 0 {
+			return unavailableArgs
+		}
+		return ""
+	}
+	if !field.Observed {
+		return unusableArgs
+	}
+	if !e.ToolArgsExact || e.Content.Revision != revision {
+		return unavailableArgs
+	}
+	return argumentKey(field.Value)
+}
+
+func (spec toolSpec) argumentKey(c privacy.Collector) string {
+	if spec.Args == nil {
+		return ""
+	}
+	args := argumentObject(spec.Args)
+	if args == nil {
+		return unusableArgs
+	}
+	c.MaxChars = min(c.MaxChars, maxJournalText)
+	safe := c.Prepare(privacy.ToolArguments, privacy.Arguments, args)
+	if !safe.ExactArguments {
+		return unavailableArgs
+	}
+	return argumentKey(safe.Value)
+}
+
+// Used only after establishing an independent, unique name and native Hook
+// ID. A blocked argument cannot disprove such a match or establish one.
 func compatibleArgs(plan, hook string) bool {
-	return plan != unusableArgs && hook != unusableArgs && (plan == "" || hook == "" || plan == hook)
+	return plan != unusableArgs && hook != unusableArgs &&
+		(plan == "" || hook == "" || plan == unavailableArgs || hook == unavailableArgs || plan == hook)
 }
 
 // A missing argument cannot rule out a candidate. A nameless hook
@@ -255,7 +291,10 @@ func argumentOrdinal(planned []toolSpec, ids map[string]toolIDUse, keys []string
 		if record.name != "" && record.name != spec.Name || ids[strings.TrimSpace(spec.ID)].paired() {
 			continue
 		}
-		if !compatibleArgs(keys[j], record.argsDigest) {
+		if keys[j] == unavailableArgs || keys[j] == unusableArgs {
+			return -1
+		}
+		if keys[j] != "" && keys[j] != record.argsKey {
 			continue
 		}
 		if match >= 0 {
@@ -280,10 +319,10 @@ func toolOrder(planned []toolSpec, slots []toolSlot, ids map[string]toolIDUse, k
 		record := slot.record
 		ordinal := i
 		if !ids[record.id].paired() {
-			if keys[i] == unusableArgs {
+			if keys[i] == unusableArgs || record.argsKey == unavailableArgs || record.argsKey == unusableArgs {
 				return nil
 			}
-			if record.argsDigest != "" {
+			if record.argsKey != "" {
 				ordinal = argumentOrdinal(planned, ids, keys, record)
 				if ordinal < 0 {
 					return nil
@@ -305,7 +344,7 @@ func toolOrder(planned []toolSpec, slots []toolSlot, ids map[string]toolIDUse, k
 	}
 	if reordered {
 		for i, slot := range slots {
-			if slot.record.argsDigest == "" || keys[order[i]] == "" {
+			if slot.record.argsKey == "" || keys[order[i]] == "" {
 				order[i] = -1
 			}
 		}

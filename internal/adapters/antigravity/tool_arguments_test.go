@@ -50,13 +50,17 @@ func TestToolArgumentCorrelation(t *testing.T) {
 		{"conflicting IDs", plans, []evidence{{id: "x", path: "b"}, {id: "y", path: "a"}}, []string{"plan-a", "plan-b"}, nil, ""},
 		{"independent ID beside contradiction", append(plans, evidence{id: "ok", path: "c"}), []evidence{{path: "a", post: "b"}, {path: "b"}, {id: "ok", path: "c"}}, []string{"plan-a", "plan-b", "ok"}, []string{"", "", "ok"}, ""},
 		{"shared ID preserves separate planner arguments", plans, []evidence{{id: "plan-b", path: "c"}, {id: "plan-a", path: "a"}}, []string{"plan-a", "plan-b"}, []string{"plan-b", "plan-a"}, ""},
-		{"hidden arguments", plans, reversed, []string{"plan-a", "plan-b"}, []string{"plan-b", "plan-a"}, "disabled"},
-		{"masked arguments", plans, reversed, []string{"plan-a", "plan-b"}, []string{"plan-b", "plan-a"}, "masked"},
+		// A filtered Hook cannot establish the permutation. A hidden input
+		// fingerprint must not recover the former positional associations.
+		{"masked hook and unobserved neighbor", []evidence{{path: "a"}, {path: "b"}}, []evidence{{id: "native", path: "a"}, {}}, []string{"", ""}, nil, "masked"},
+		{"masked aligned shared IDs", plans, []evidence{{id: "plan-a", path: "a"}, {id: "plan-b", path: "b"}}, []string{"plan-a", "plan-b"}, []string{"plan-a", "plan-b"}, "masked"},
+		{"hidden arguments", plans, reversed, []string{"plan-a", "plan-b"}, nil, "disabled"},
+		{"masked arguments", plans, reversed, []string{"plan-a", "plan-b"}, nil, "masked"},
 		{"legacy journal without original evidence", plans, reversed, []string{"plan-a", "plan-b"}, nil, "legacy"},
 		{"both lists lack IDs", []evidence{{path: "a"}, {path: "b"}}, reversed, []string{"1:0", "1:1"}, []string{"1:1", "1:0"}, ""},
 		{"masked conflict", plans, []evidence{{path: "a"}, {path: "c"}}, []string{"plan-a", "plan-b"}, nil, "masked"},
 		{"clipped conflict", plans, []evidence{{path: "a"}, {path: "c"}}, []string{"plan-a", "plan-b"}, nil, "clipped"},
-		{"clipped journal", plans, reversed, []string{"plan-a", "plan-b"}, []string{"plan-b", "plan-a"}, "clipped"},
+		{"clipped journal", plans, reversed, []string{"plan-a", "plan-b"}, nil, "clipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newReceiver(t)
@@ -150,6 +154,7 @@ func TestToolArgumentCorrelation(t *testing.T) {
 					if err != nil || json.Unmarshal(body, &fields) != nil {
 						t.Fatal("invalid journal entry")
 					}
+					delete(fields, "tool_args_exact")
 					delete(fields, "tool_args_digest")
 					if err := json.NewEncoder(&legacy).Encode(fields); err != nil {
 						t.Fatal(err)

@@ -70,7 +70,7 @@ type journalEvent struct {
 	Step              int                    `json:"step,omitempty"`
 	ToolID            string                 `json:"tool_id,omitempty"`
 	ToolName          string                 `json:"tool_name,omitempty"`
-	ToolArgsDigest    string                 `json:"tool_args_digest,omitempty"`
+	ToolArgsExact     bool                   `json:"tool_args_exact,omitempty"`
 	SkillName         string                 `json:"skill_name,omitempty"`
 	SkillPathObserved bool                   `json:"skill_path_observed,omitempty"`
 	ToolConflict      bool                   `json:"tool_identity_unusable,omitempty"`
@@ -164,11 +164,12 @@ func makeJournalEvent(in hookInput, collector privacy.Collector, now time.Time) 
 		if in.Tool != nil {
 			e.ToolID, e.ToolName = safeIdentity(in.Tool.ID), safeIdentity(in.Tool.Name)
 			e.ToolConflict = (in.Tool.ID != "" && e.ToolID == "") || (in.Tool.Name != "" && e.ToolName == "")
-			args := argumentObject(in.Tool.Args)
-			e.ToolArgsDigest = toolArgsDigest(in.ConversationID, args, in.Tool.Args != nil)
-			if args != nil {
+			if args := argumentObject(in.Tool.Args); args != nil {
 				fields["args"] = args
 				e.SkillName, _, e.SkillPathObserved = skillEvidence(e.ToolName, args)
+			} else if in.Tool.Args != nil {
+				// Record only the presence of malformed arguments.
+				fields["args"] = nil
 			}
 		}
 		if e.Event == postToolUse && strings.TrimSpace(in.Error) != "" {
@@ -189,6 +190,7 @@ func makeJournalEvent(in hookInput, collector privacy.Collector, now time.Time) 
 		collector.MaxChars = min(collector.MaxChars, maxJournalText)
 		e.Content = collector.ProtectJournal(fields, journalFields)
 		e.Content.Revision = revision
+		e.ToolArgsExact = e.Content.Fields["args"].ExactArguments
 	}
 	return e
 }

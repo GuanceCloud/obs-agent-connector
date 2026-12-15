@@ -387,6 +387,19 @@ func anyValue(value any) AnyValue {
 	case int64:
 		v := current
 		return AnyValue{IntValue: &v}
+	case json.Number:
+		if v, err := current.Int64(); err == nil {
+			return AnyValue{IntValue: &v}
+		}
+		// Preserve integer literals outside the OTLP int64 range as text.
+		// Passing them through float64 can round them to a different value.
+		text := current.String()
+		if strings.ContainsAny(text, ".eE") {
+			if v, err := current.Float64(); err == nil {
+				return AnyValue{DoubleValue: &v}
+			}
+		}
+		return AnyValue{StringValue: &text}
 	case float64:
 		if current == float64(int64(current)) {
 			v := int64(current)

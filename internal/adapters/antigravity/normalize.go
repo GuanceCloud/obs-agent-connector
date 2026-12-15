@@ -120,7 +120,7 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 		InputLength: utf8.RuneCountInString(prompt),
 	}
 	invocations := invocationWindows(window, planners, evidence.events)
-	tools := toolRecords(window, evidence.events)
+	tools := toolRecords(window, evidence.events, collector.Revision())
 	var previousTools []model.ToolCall
 	cursor := start
 	for ordinal, planner := range planners {
@@ -141,7 +141,7 @@ func normalizeTurn(job queuedEvent, window turnWindow, records []journalEvent, c
 			call.InputMessages = toolResultMessages(previousTools)
 			call.InputPreview = privacy.CapturePreview(call.InputMessages, privacy.RawContent)
 		}
-		calls, toolParts := normalizeTools(job.SessionID, step, call, group, tools, collector)
+		calls, toolParts := normalizeTools(step, call, group, tools, collector)
 		previousTools = calls
 		output, _ := step.Content.(string)
 		call.OutputMessages = message("assistant", output, toolParts...)

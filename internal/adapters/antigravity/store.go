@@ -83,6 +83,7 @@ func encodeEvent(event journalEvent) ([]byte, error) {
 	}
 	if len(body)+1 > maxRecordBytes {
 		event.Content.Fields = nil
+		event.ToolArgsExact = false
 		body, err = json.Marshal(event)
 	}
 	return append(body, '\n'), err
