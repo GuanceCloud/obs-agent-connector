@@ -76,9 +76,15 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		}
 	}
 	slices.Reverse(slots)
-	ids := indexToolIDs(planner.Tools, slots)
-	positional := cleanToolOrder(planner.Tools, slots, ids)
-	parts := make([]any, len(planner.Tools))
+
+	// Keep unusable names as unknown candidates without changing the transcript.
+	planned := slices.Clone(planner.Tools)
+	for i := range planned {
+		planned[i].Name = safeIdentity(planned[i].Name)
+	}
+	ids := indexToolIDs(planned, slots)
+	positional := cleanToolOrder(planned, slots, ids)
+	parts := make([]any, len(planned))
 	var calls []model.ToolCall
 	for i, slot := range slots {
 		if slot.record.conflict || ids[slot.record.id].conflict {
@@ -86,12 +92,12 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 		}
 		ordinal := i
 		if !positional {
-			ordinal = matchingToolOrdinal(planner.Tools, slots, slot.record, ids)
+			ordinal = matchingToolOrdinal(planned, slots, slot.record, ids)
 		}
 		if ordinal < 0 || parts[ordinal] != nil {
 			continue
 		}
-		spec := planner.Tools[ordinal]
+		spec := planned[ordinal]
 		id := firstText(slot.record.id, safeIdentity(spec.ID))
 		if id == "" && positional && spec.ID == "" {
 			id = strconv.Itoa(planner.Index) + ":" + strconv.Itoa(ordinal)
@@ -100,7 +106,7 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 				continue
 			}
 		}
-		name := safeIdentity(spec.Name)
+		name := spec.Name
 		if id == "" || name == "" || ids[id].conflict {
 			continue
 		}
@@ -110,17 +116,15 @@ func normalizeTools(planner transcriptStep, call model.LLMCall, steps []transcri
 	}
 	// Preserve planner order even if executions were reordered or never observed.
 	// Unmatched requests have no inferred ID, execution span or response.
-	for i, spec := range planner.Tools {
-		if parts[i] != nil {
+	for i, spec := range planned {
+		if parts[i] != nil || spec.Name == "" {
 			continue
 		}
-		if name := safeIdentity(spec.Name); name != "" {
-			id := safeIdentity(spec.ID)
-			if ids[id].conflict {
-				id = ""
-			}
-			parts[i] = toolCallPart(name, id, spec.plannedArguments())
+		id := safeIdentity(spec.ID)
+		if ids[id].conflict {
+			id = ""
 		}
+		parts[i] = toolCallPart(spec.Name, id, spec.plannedArguments())
 	}
 	return calls, slices.DeleteFunc(parts, func(part any) bool { return part == nil })
 }
@@ -198,46 +202,73 @@ func cleanToolOrder(planned []toolSpec, slots []toolSlot, ids map[string]toolIDU
 	if len(planned) != len(slots) {
 		return false
 	}
+	completePlans, completeHooks, repeated := true, true, false
 	for i, slot := range slots {
-		record := slot.record
-		if record.name != "" && planned[i].Name != record.name {
+		spec, record := planned[i], slot.record
+		name, id := spec.Name, safeIdentity(spec.ID)
+		if record.conflict || name == "" || (spec.ID != "" && id == "") ||
+			(record.name != "" && record.name != name) {
 			return false
 		}
 		use := ids[record.id]
-		if record.id == "" || use.conflict {
-			continue
-		}
-		// A unique hook ID can prove a different order even if the
-		// request at this position did not include an ID.
-		if (use.planned && use.ordinal != i) || (!use.planned && planned[i].ID != "") {
+		// A cross-position claim contradicts the order even when the ID
+		// itself is ambiguous. Never disregard a conflicting hook pair.
+		if use.planned && (use.conflict || use.ordinal != i) {
 			return false
 		}
+		if record.id != "" && id != "" && record.id != id {
+			return false
+		}
+		completePlans = completePlans && id != ""
+		completeHooks = completeHooks && record.id != "" && record.name != ""
+		repeated = repeated || use.conflict || ids[id].conflict
 	}
-	return true
+	// Repetition confined to one complete, aligned list leaves its unique
+	// neighbors intact. A gap in that list makes positional inference unsafe.
+	return !repeated || completePlans || completeHooks
+}
+
+func (use toolIDUse) paired() bool {
+	return use.planned && use.hooked && !use.conflict
 }
 
 func matchingToolOrdinal(planned []toolSpec, slots []toolSlot, record toolRecord, ids map[string]toolIDUse) int {
 	if record.id == "" {
 		return -1
 	}
-	if use := ids[record.id]; use.planned {
+	if use := ids[record.id]; use.paired() {
 		return use.ordinal
 	}
-	// Name-only matching requires one candidate on both sides.
+	if record.name == "" {
+		return -1
+	}
+	// Only independent ID pairs can be excluded from the remaining
+	// candidates. A missing or contradictory hook cannot rule out a name.
 	for _, slot := range slots {
 		other := slot.record
-		if other.name == record.name && other.id != record.id && !ids[other.id].planned {
+		use := ids[other.id]
+		if other.id == record.id || use.paired() {
+			continue
+		}
+		if other.conflict || other.name == "" || other.name == record.name {
 			return -1
 		}
 	}
 	match := -1
 	for i, spec := range planned {
-		if record.name != "" && spec.ID == "" && spec.Name == record.name {
-			if match >= 0 {
-				return -1
-			}
-			match = i
+		if ids[strings.TrimSpace(spec.ID)].paired() {
+			continue
 		}
+		if spec.Name == "" {
+			return -1
+		}
+		if spec.Name != record.name {
+			continue
+		}
+		if spec.ID != "" || match >= 0 {
+			return -1
+		}
+		match = i
 	}
 	return match
 }
