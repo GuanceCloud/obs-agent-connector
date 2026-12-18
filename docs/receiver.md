@@ -211,6 +211,17 @@ managed configuration. `status` is read-only. `receiver run --config <path>` run
 an enabled configuration in the foreground for diagnostics; it does not register
 a service.
 
+Automatic service registration records the connector configuration selected by
+`OBS_AGENT_CONNECTOR_CONFIG`, or `~/.obs-agent-connector/config.json` by default.
+Built-in adapters hosted by that receiver read their privacy policies from this
+file. The selected path is preserved across restarts and upgrades; setting a
+different value in a later terminal does not change the installed service's
+selection. Edit the selected file and use separate `privacy.agents` keys for
+different target policies. Other Agent processes keep their own configuration
+selection. For foreground diagnostics, `receiver run --config <receiver.json>
+--connector-config <connector.json>` selects a policy file only for that process;
+without the flag, the usual environment/default selection applies.
+
 Service reconciliation compares the service definition and executable content
 fingerprint with the installed record. When the definition is unchanged, an
 updated executable restarts the existing task without unregistering it or

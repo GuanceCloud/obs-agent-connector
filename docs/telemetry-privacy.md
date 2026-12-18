@@ -16,6 +16,8 @@ same built-in target share its policy.
 | `claude-desktop` | Claude Desktop uses the shared Claude collector for detected Desktop sessions and applies the Desktop override. A Claude Code session uses the `claude` override. |
 | `codebuddy` | The terminal worker reads JSONL or legacy indexed conversation files. It exports prompts, assistant text, tool calls, and results. These sources lack reliable Skill identity. |
 | `codex` | The terminal Hook reads rollout files, including recorded system and developer instructions, tool history, and associated subagent rollouts when available. Attachment rules cover supported tool-result content. Native external OTLP export has separate settings. |
+| `copilot-cli` | Native OTLP from GitHub Copilot CLI supplies the exported Agent, model, tool and content fields. The connector applies this target's policy in memory before GTrace export. |
+| `copilot-vscode` | Native OTLP from the new VS Code Copilot Harness uses the same adapter with an independent policy. The old Local harness is excluded. |
 | `cursor` | CLI and IDE Hooks supply prompts, responses or thought text, tools, and tool error details. Attachment content and provider system instructions are unavailable in the emitted spans. |
 | `dcode` | Hooks, transcripts, and optional read-only checkpoint enrichment supply prompts, assistant and tool content, and earlier recorded messages. Both serialized and display copies of LLM history use the filtered messages. Unrecorded provider instructions and provider exception details are unavailable. |
 | `grok` | Hooks, update and event files, and matching chat history supply prompts, assistant text, tools, errors, and Skill evidence. LLM history requires an exact call-count match. Grok's own External OpenTelemetry stream has separate settings. |
@@ -53,6 +55,19 @@ collects. Trace relationships, timing, usage, and existing identity and environm
 metadata such as usernames, work email addresses, hosts, working directories, and
 session IDs remain available. These settings apply to connector telemetry and its
 handoff data. Agent applications manage their own transcripts independently.
+
+Copilot's native records and bounded retry batches stay in memory; the connector
+does not write a telemetry journal or durable queue. Its associated user-task
+input cache retains only filtered, limited content and invalidates reuse when
+the policy revision changes. Copilot's own session files and independent
+exporters remain outside this policy. Personal or enterprise Copilot restrictions
+can prevent native body export; the connector does not recover omitted content.
+
+For Copilot, preserving LLM input means no replacement with the user task and
+no template extraction from model context. Configured capture, category,
+redaction and length limits still apply. These can remove or transform content;
+unaffected native value types, Trace/Span IDs, parent relationships, timing and
+Token usage are retained. See [Copilot boundaries](product-research/copilot.md#environment-and-privacy-boundaries).
 
 Claude Code and Claude Desktop read the transcript at turn completion. The
 policy applies to tool commands, error details, skill previews, and copies of
@@ -128,6 +143,25 @@ uses `[CONTACT]` for the same pattern in the content it still captures.
   }
 }
 ```
+
+Copilot targets use separate override keys even when both use the same receiver.
+For example, this configuration disables tool results by default, enables them
+for the CLI, and also disables assistant text and reasoning for VS Code:
+
+```json
+{
+  "privacy": {
+    "defaults": { "categories": { "toolResults": false } },
+    "agents": {
+      "copilot-cli": { "categories": { "toolResults": true } },
+      "copilot-vscode": { "categories": { "assistantOutput": false } }
+    }
+  }
+}
+```
+
+The shared defaults still apply to other built-in collectors. Each Copilot
+override affects only its named target; neither changes Copilot's own settings.
 
 Each new rule needs an `id`, an `action`, and one or both of `fieldPath` and
 `pattern`. A field path selects a content field. Dots separate path segments
@@ -257,6 +291,15 @@ rule ID, risk type, category, field path, trace ID, and span ID. Findings omit
 the matched values. Asterisks in a finding path represent nested keys and array
 indexes supplied by the captured content. Each span exports up to 32 distinct
 findings.
+
+Rules selecting `input_preview` or `output_preview` also apply when user or
+assistant text is disabled but independently enabled tool parts remain visible.
+Those preview findings use the originating `toolArguments` or `toolResults`
+category and the preview field path. They cover only parts rendered in that
+preview, including its length limit; hidden or disabled text does not create
+preview findings. Rules on source fields still check their enabled source
+content before clipping. GTrace observation copies use the filtered preview and
+cannot restore content removed by a preview rule.
 
 The connector retains the existing credential replacement defaults. Validate
 the platform's alert behavior with your rules before adopting an explicit

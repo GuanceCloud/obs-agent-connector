@@ -99,10 +99,14 @@ func TestProcessorCloseDuringUnsettledPrepareFlushesCompleteTrace(t *testing.T) 
 
 func TestProcessorCloseDrainsBeyondOneWorkerBudget(t *testing.T) {
 	const complete, incomplete = 65, 40
-	now := time.Now()
-	p, counts := shutdownProcessor(t, func() time.Time { return now })
+	// Workflow samples use real collection intervals, so the shutdown clock
+	// must advance while the worker drains more than one millisecond of work.
+	p, counts := shutdownProcessor(t, time.Now)
 	for i := 0; i < complete+incomplete; i++ {
-		packet, spans := processorJSON(t, nativeRequest(i < complete))
+		packet, spans := processorJSON(t, nativeRequest(true))
+		if i >= complete {
+			packet, spans = processorJSON(t, ancestrySubset(t, encoded(packet), 1))
+		}
 		for _, value := range spans {
 			value.(map[string]any)["traceId"] = fmt.Sprintf("%032x", i+1)
 		}

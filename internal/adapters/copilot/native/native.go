@@ -94,22 +94,13 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 	if internalInvocation(a) {
 		return model.Turn{}, false
 	}
-	if expected := tokenCount(a["github.copilot.turn_count"]); expected > 0 {
-		var calls int64
-		for _, child := range children {
-			if operation(child) == "chat" && child.StartUnixNano >= root.StartUnixNano && child.EndUnixNano <= root.EndUnixNano {
-				calls++
-			}
-		}
-		// The native counter is completion evidence, not the exported business
-		// call count. Include received internal chats here so excluding them
-		// below cannot leave an otherwise complete invocation pending forever.
-		if calls < expected {
-			// The root can become visible before its calls, or after a native
-			// write failure. Keep it pending rather than publish a complete tree.
-			return model.Turn{}, false
+	var receivedCalls int64
+	for _, child := range children {
+		if operation(child) == "chat" && child.StartUnixNano >= root.StartUnixNano && child.EndUnixNano <= root.EndUnixNano {
+			receivedCalls++
 		}
 	}
+	expectedCalls := tokenCount(a["github.copilot.turn_count"])
 	resource := map[string]any{}
 	for _, name := range []string{"service.name", "service.namespace", "service.version", "telemetry.sdk.name", "telemetry.sdk.version", "telemetry.sdk.language", "host.name", "host.id", "os.type", "deployment.environment", "deployment.environment.name"} {
 		if value := root.Resource[name]; value != nil {
@@ -124,7 +115,7 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 	resource["copilot.entrypoint"] = entrypoint
 	turn := model.Turn{
 		SessionID: stringValue(a["gen_ai.conversation.id"]), TurnID: root.SpanID,
-		TraceID: root.TraceID, RootSpanID: root.SpanID,
+		TraceID: root.TraceID, RootSpanID: root.SpanID, ParentSpanID: root.ParentSpanID,
 		AgentRuntime: options.Target, AgentName: first(stringValue(resource["agent_name"]), target.DisplayName(options.Target)),
 		AgentVersion:  first(stringValue(root.Resource["service.version"]), root.Scope.Version),
 		StartUnixNano: root.StartUnixNano, EndUnixNano: max(root.StartUnixNano+1, root.EndUnixNano),
@@ -133,6 +124,23 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 	}
 	if turn.SessionID == "" {
 		return model.Turn{}, false
+	}
+	turn.ExtraAttributes["copilot.native.received_model_calls"] = receivedCalls
+	turn.ExtraAttributes["copilot.native.model_calls.state"] = "unknown"
+	if expectedCalls > 0 {
+		turn.ExtraAttributes["github.copilot.turn_count"] = expectedCalls
+		turn.ExtraAttributes["copilot.native.model_calls.state"] = "matched"
+		if receivedCalls < expectedCalls {
+			// A native invocation can finish while its exporter omits a model
+			// call. Preserve the available evidence rather than invent that call
+			// or discard the entire completed invocation.
+			turn.ExtraAttributes["copilot.native.model_calls.state"] = "incomplete"
+			turn.ObservedContent = true
+		} else if receivedCalls > expectedCalls {
+			// Some native counters describe model rounds rather than physical
+			// attempts. Do not discard real retries or call this an exact total.
+			turn.ExtraAttributes["copilot.native.model_calls.state"] = "exceeds_counter"
+		}
 	}
 	if root.ParentSpanID != "" {
 		turn.ExtraAttributes["copilot.native.parent_span_id"] = root.ParentSpanID
@@ -147,8 +155,16 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		turn.Reason = "cancelled"
 		turn.ErrorType = ""
 	}
+	inputValue, inputSource := invocationInputValue(root)
 	var input inputNormalization
-	turn.InputMessages, turn.InputPreview, turn.InputLength, input = invocationInput(a["gen_ai.input.messages"], turn.SessionID, options)
+	turn.InputMessages, turn.InputPreview, turn.InputLength, input = invocationInput(inputValue, turn.SessionID, options)
+	setContentState(turn.ExtraAttributes, "input", inputValue, inputSource, options)
+	if inputSource == "native_event" {
+		turn.ExtraAttributes["copilot.input.native_state"] = contentState(a["gen_ai.input.messages"])
+	}
+	if trigger := invocationTrigger(root); trigger != "" {
+		turn.ExtraAttributes["copilot.invocation.trigger"] = trigger
+	}
 	turn.ExtraAttributes["copilot.input.normalization"] = input.state
 	if input.template != "" {
 		turn.ExtraAttributes["copilot.input.template"] = input.template
@@ -156,7 +172,8 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 	if input.reason != "" {
 		turn.ExtraAttributes["copilot.input.reason"] = input.reason
 	}
-	turn.OutputMessages, turn.OutputPreview, turn.OutputLength = content(a["gen_ai.output.messages"], options)
+	turn.OutputMessages, turn.OutputPreview, turn.OutputLength = invocationContent(a["gen_ai.output.messages"], options)
+	setContentState(turn.ExtraAttributes, "output", a["gen_ai.output.messages"], "native_invocation", options)
 	turn.ExtraAttributes["gen_ai.response.finish_reasons"] = reasons(a["gen_ai.response.finish_reasons"])
 	copyNativeContent(a, turn.ExtraAttributes, options)
 	for _, name := range []string{"gen_ai.provider.name", "gen_ai.request.model", "gen_ai.response.model", "gen_ai.agent.id", "gen_ai.agent.name", "gen_ai.agent.version", "github.copilot.agent.type"} {
@@ -180,6 +197,7 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		businessChildren = append(businessChildren, record)
 	}
 	toolTriggers := make(map[string]string)
+	var lastModelOutput any
 	for _, record := range businessChildren {
 		if record.StartUnixNano < root.StartUnixNano || record.EndUnixNano > turn.EndUnixNano {
 			// A span outside the explicit invocation window cannot safely be assigned.
@@ -200,9 +218,12 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 				Status: status, ErrorType: errorType, Reason: reason, Usage: usage(a),
 				ExtraAttributes: map[string]any{"copilot.native.span_id": record.SpanID},
 			}
+			preserveKnownZeroUsage(a, call.ExtraAttributes)
 			var inputLength, outputLength int
-			call.InputMessages, call.InputPreview, inputLength = content(a["gen_ai.input.messages"], options)
-			call.OutputMessages, call.OutputPreview, outputLength = content(a["gen_ai.output.messages"], options)
+			call.InputMessages, call.InputPreview, inputLength = modelContent(a["gen_ai.input.messages"], options)
+			call.OutputMessages, call.OutputPreview, outputLength = modelContent(a["gen_ai.output.messages"], options)
+			setContentState(call.ExtraAttributes, "input", a["gen_ai.input.messages"], "native_model_call", options)
+			setContentState(call.ExtraAttributes, "output", a["gen_ai.output.messages"], "native_model_call", options)
 			call.ExtraAttributes["input_length"], call.ExtraAttributes["output_length"] = inputLength, outputLength
 			copyNativeContent(a, call.ExtraAttributes, options)
 			for _, name := range []string{"gen_ai.request.temperature", "gen_ai.request.top_p", "gen_ai.request.max_tokens", "gen_ai.request.stop_sequences"} {
@@ -236,6 +257,7 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 				call.TTFTMs = seconds * 1000
 			}
 			turn.LLMCalls = append(turn.LLMCalls, call)
+			lastModelOutput = a["gen_ai.output.messages"]
 			addUsage(&turn.Usage, call.Usage)
 			for _, id := range toolCallIDs(decodeContent(a["gen_ai.output.messages"])) {
 				toolTriggers[id] = call.CallID
@@ -259,7 +281,7 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 					tool.OutputPreview = privacy.CapturePreview(result, options.MaxChars)
 				}
 				if obj, ok := args.(map[string]any); ok {
-					tool.Command = privacy.CapturePreview(first(stringValue(obj["command"]), stringValue(obj["cmd"]), stringValue(obj["script"])), options.MaxChars)
+					tool.Command = privacy.CapturePreview(first(stringValue(obj["command"]), stringValue(obj["cmd"]), stringValue(obj["script"]), stringValue(obj["CommandLine"])), options.MaxChars)
 				}
 			}
 			if parent, ok := all[record.TraceID+"/"+record.ParentSpanID]; ok && operation(parent) == "chat" {
@@ -311,9 +333,12 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 	}
 	if len(turn.LLMCalls) > 0 {
 		last := turn.LLMCalls[len(turn.LLMCalls)-1]
-		if turn.OutputLength == 0 && last.ExtraAttributes["output_length"] != nil {
-			turn.OutputMessages, turn.OutputPreview = last.OutputMessages, last.OutputPreview
-			turn.OutputLength = int(number(last.ExtraAttributes["output_length"]))
+		if contentState(a["gen_ai.output.messages"]) != "present" && contentState(lastModelOutput) == "present" {
+			// This is the last direct model call's actual output in this native
+			// invocation, not a reply borrowed from a later invocation or child.
+			turn.OutputMessages, turn.OutputPreview, turn.OutputLength = invocationContent(lastModelOutput, options)
+			setContentState(turn.ExtraAttributes, "output", lastModelOutput, "last_model_call", options)
+			turn.ExtraAttributes["copilot.output.native_state"] = contentState(a["gen_ai.output.messages"])
 		}
 		turn.ExtraAttributes["gen_ai.provider.name"] = first(last.Provider, stringValue(root.Attributes["gen_ai.provider.name"]))
 		turn.ExtraAttributes["gen_ai.request.model"] = first(last.RequestModel, stringValue(root.Attributes["gen_ai.request.model"]))
@@ -343,7 +368,7 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		// identify a tool. Preserve the evidence without inventing a tool parent.
 		turn.ExtraAttributes["copilot.skill.invoked"] = skillNames
 	}
-	return turn, len(turn.LLMCalls) > 0 || len(turn.ToolCalls) > 0 || turn.InputLength > 0 || turn.OutputLength > 0 || turn.ErrorType != "" || turn.FinalStatus == model.FinalStatusCancelled
+	return turn, turn.ObservedContent || len(turn.LLMCalls) > 0 || len(turn.ToolCalls) > 0 || turn.InputLength > 0 || turn.OutputLength > 0 || turn.ErrorType != "" || turn.FinalStatus == model.FinalStatusCancelled
 }
 
 func copyNativeContent(source, target map[string]any, options Options) {
@@ -618,7 +643,7 @@ func hasReason(attributes map[string]any, predicate func(string) bool) bool {
 
 func cancelled(value string) bool {
 	switch strings.ToLower(value) {
-	case "cancelled", "canceled", "user_cancel", "user_cancelled", "user_canceled", "aborted", "abort":
+	case "interrupted", "cancelled", "canceled", "user_cancel", "user_cancelled", "user_canceled", "aborted", "abort":
 		return true
 	}
 	return false

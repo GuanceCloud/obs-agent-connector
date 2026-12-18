@@ -135,8 +135,8 @@ func TestIndependentTargetsDoNotShareIdentityUploadsOrPrivacy(t *testing.T) {
 			}
 		})
 	}
-	if traceIDs[target.CLI] == "" || traceIDs[target.CLI] == traceIDs[target.VSCode] {
-		t.Fatal("identical native IDs from independent targets shared a cloud Trace ID")
+	if traceIDs[target.CLI] != testTrace || traceIDs[target.VSCode] != testTrace {
+		t.Fatal("target attribution rewrote an original native Trace ID")
 	}
 }
 

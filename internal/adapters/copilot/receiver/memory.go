@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,15 +38,20 @@ type traceBuffer struct {
 	Bytes            int64
 	Revision         uint64
 	First, Last, Due time.Time
+	UserInput        bool
 }
 type identity struct {
-	Hash          [32]byte
-	Parent, Owner string
-	Closed        bool
-	Invocation    bool
-	Tool          bool
-	CallID        string
-	Expires       time.Time
+	Hash            [32]byte
+	Parent, Owner   string
+	NormalizedTrace string
+	Context         bool
+	Closed          bool
+	Invocation      bool
+	Tool            bool
+	CallID          string
+	Expires         time.Time
+	RecordContext   *native.Record
+	ContextBytes    int64
 }
 type expiryItem struct {
 	ID string
@@ -74,16 +80,18 @@ type batch struct {
 	Deadline, Next               time.Time
 	Attempts                     [2]int
 	Done, Failed                 [2]bool
+	MetricsSampled               bool
 }
 
 func recordID(r native.Record) string { return r.TraceID + "/" + r.SpanID }
 func encoded(v any) []byte            { b, _ := json.Marshal(v); return b }
 func (r *engine) collectExpiredLocked(now time.Time) {
+	r.expireInteractionInputsLocked(now)
 	for r.expiry.Len() > 0 && !r.expiry[0].At.After(now) {
 		item := heap.Pop(&r.expiry).(expiryItem)
 		if s, ok := r.seen[item.ID]; ok && !s.Expires.IsZero() && !s.Expires.After(now) {
 			delete(r.seen, item.ID)
-			r.used -= identityBytes
+			r.used -= identityBytes + s.ContextBytes
 		}
 	}
 }
@@ -100,26 +108,78 @@ func (r *engine) retireLocked(id, owner string, now time.Time) {
 	}
 	r.seen[id] = s
 }
-func (r *engine) closedOwnerLocked(rec native.Record) string {
-	id := recordID(rec)
-	for depth := 0; depth < 128; depth++ {
-		s, ok := r.seen[id]
-		if !ok {
-			return ""
-		}
-		if s.Closed {
-			return s.Owner
-		}
-		if s.Invocation {
-			return ""
-		}
-		if s.Parent == "" {
-			return ""
-		}
-		id = rec.TraceID + "/" + s.Parent
+
+// makeRoomLocked reclaims optional interaction inputs before the oldest pending
+// native buffers. Stage validation and select enough victims before deleting
+// any: a rejected request must not destroy unrelated data. Queued uploads and
+// their closed deduplication identities are never eviction candidates.
+func (r *engine) makeRoomLocked(bytes int64, identities int, protected map[string]int64) bool {
+	fits := func(freed int64, removed int) bool {
+		return r.used+bytes-freed <= r.o.MemoryMaxBytes && len(r.seen)+identities-removed <= r.o.MaxIdentities
 	}
-	return ""
+	if fits(0, 0) {
+		return true
+	}
+	if bytes > r.o.MemoryMaxBytes || identities > r.o.MaxIdentities {
+		return false
+	}
+	cacheVictims, cacheFreed := r.interactionVictimsLocked(bytes)
+	if fits(cacheFreed, 0) {
+		for _, key := range cacheVictims {
+			r.deleteInteractionInputLocked(key)
+		}
+		return true
+	}
+	ids := make([]string, 0, len(r.traces))
+	for id := range r.traces {
+		if _, keep := protected[id]; !keep {
+			ids = append(ids, id)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := r.traces[ids[i]].First, r.traces[ids[j]].First
+		if !a.Equal(b) {
+			return a.Before(b)
+		}
+		return ids[i] < ids[j]
+	})
+	freed := cacheFreed
+	var removed int
+	for i, id := range ids {
+		t := r.traces[id]
+		freed += t.Bytes + traceBytes
+		for key := range t.Records {
+			if s, ok := r.seen[key]; ok && !s.Closed {
+				freed += identityBytes
+				removed++
+			}
+		}
+		if !fits(freed, removed) {
+			continue
+		}
+		for _, key := range cacheVictims {
+			r.deleteInteractionInputLocked(key)
+		}
+		for _, victim := range ids[:i+1] {
+			t := r.traces[victim]
+			for key := range t.Records {
+				if s, ok := r.seen[key]; ok && !s.Closed {
+					delete(r.seen, key)
+					r.used -= identityBytes
+				}
+			}
+			r.used -= t.Bytes + traceBytes
+			r.stats.DroppedSpans.Add(uint64(len(t.Records)))
+			r.stats.EvictedSpans.Add(uint64(len(t.Records)))
+			r.stats.EvictedTraces.Add(1)
+			delete(r.traces, victim)
+		}
+		r.lastError = "oldest pending native data evicted under capacity pressure"
+		return true
+	}
+	return false
 }
+
 func (r *engine) ingest(records []native.Record) (int, int, error) {
 	now := r.now()
 	r.stateMu.Lock()
@@ -155,10 +215,13 @@ func (r *engine) ingest(records []native.Record) (int, int, error) {
 		size := int64(len(body)) + 96
 		staged[id] = memoryRecord{Record: rec, At: now, Bytes: size}
 		hashes[id] = hash
-		added += size + identityBytes
-		traceAdded[rec.TraceID] += size
-		if _, ok := r.traces[rec.TraceID]; !ok {
-			newTraces[rec.TraceID] = true
+	}
+	for _, sr := range staged {
+		added += identityBytes
+		added += sr.Bytes
+		traceAdded[sr.Record.TraceID] += sr.Bytes
+		if _, ok := r.traces[sr.Record.TraceID]; !ok {
+			newTraces[sr.Record.TraceID] = true
 		}
 	}
 	for trace, n := range traceAdded {
@@ -170,21 +233,28 @@ func (r *engine) ingest(records []native.Record) (int, int, error) {
 		}
 	}
 	added += int64(len(newTraces)) * traceBytes
-	if r.used+added > r.o.MemoryMaxBytes || len(r.seen)+len(staged) > r.o.MaxIdentities {
+	allLate := len(staged) > 0
+	for _, sr := range staged {
+		parent := r.seen[sr.Record.TraceID+"/"+sr.Record.ParentSpanID]
+		if operation(sr.Record) == "invoke_agent" || parent.NormalizedTrace == "" {
+			allLate = false
+			break
+		}
+	}
+	// Late operations may append, but a large body from already reported work
+	// must not evict a different Session that is still awaiting its producer.
+	if allLate && r.used+added-r.interactionBytes > r.o.MemoryMaxBytes {
+		return 0, 0, ErrCapacity
+	}
+	if !r.makeRoomLocked(added, len(staged), traceAdded) {
 		return 0, 0, ErrCapacity
 	}
 	// Commit the entire request to memory only after every admission check.
 	for id, sr := range staged {
-		r.seen[id] = identity{Hash: hashes[id], Parent: sr.Record.ParentSpanID, Invocation: operation(sr.Record) == "invoke_agent", Tool: operation(sr.Record) == "execute_tool", CallID: clip(nativeString(sr.Record.Attributes["gen_ai.tool.call.id"]), 256)}
+		r.seen[id] = identity{Hash: hashes[id], Parent: sr.Record.ParentSpanID, Invocation: operation(sr.Record) == "invoke_agent", Tool: operation(sr.Record) == "execute_tool", Context: sr.Record.Name == "vscode.agent_host.session", CallID: clip(nativeString(sr.Record.Attributes["gen_ai.tool.call.id"]), 256)}
 		r.used += identityBytes
 	}
 	for id, sr := range staged {
-		if owner := r.closedOwnerLocked(sr.Record); owner != "" {
-			r.retireLocked(id, owner, now)
-			r.stats.DroppedSpans.Add(1)
-			r.stats.LateSpans.Add(1)
-			continue
-		}
 		t := r.traces[sr.Record.TraceID]
 		if t == nil {
 			t = &traceBuffer{Records: map[string]memoryRecord{}, First: now, Last: now}
@@ -192,6 +262,7 @@ func (r *engine) ingest(records []native.Record) (int, int, error) {
 			r.used += traceBytes
 		}
 		t.Records[id] = sr
+		t.UserInput = t.UserInput || recordHasUserInput(sr.Record)
 		t.Bytes += sr.Bytes
 		t.Revision++
 		if operation(sr.Record) != "" {
@@ -204,6 +275,9 @@ func (r *engine) ingest(records []native.Record) (int, int, error) {
 }
 
 func operation(rec native.Record) string {
+	if rec.Name == "vscode.agent_host.session" {
+		return ""
+	}
 	v, _ := rec.Attributes["gen_ai.operation.name"].(string)
 	return v
 }
@@ -242,24 +316,32 @@ func (r *engine) prepareOne() (bool, error) {
 	var revision uint64
 	var records []native.Record
 	var snapshot map[string]memoryRecord
+	var selected *traceBuffer
+	var expired bool
+	selectedUser := false
 	for id, t := range r.traces {
-		if !now.Before(t.Last.Add(r.o.IncompleteTTL)) {
-			r.dropTraceLocked(id, "incomplete native records expired", now)
-			r.stateMu.Unlock()
-			return true, nil
-		}
-		if t.Due.After(now) {
+		candidateExpired := !now.Before(t.Last.Add(r.o.IncompleteTTL))
+		if t.Due.After(now) && !candidateExpired {
 			continue
 		}
-		trace = id
-		revision = t.Revision
-		snapshot = make(map[string]memoryRecord, len(t.Records))
-		records = make([]native.Record, 0, len(t.Records))
-		for id, sr := range t.Records {
+		user := t.UserInput
+		if selected != nil {
+			if selectedUser && !user {
+				continue
+			}
+			if user == selectedUser && (t.First.After(selected.First) || t.First.Equal(selected.First) && id >= trace) {
+				continue
+			}
+		}
+		trace, selected, revision, expired, selectedUser = id, t, t.Revision, candidateExpired, user
+	}
+	if selected != nil {
+		snapshot = make(map[string]memoryRecord, len(selected.Records))
+		records = make([]native.Record, 0, len(selected.Records))
+		for id, sr := range selected.Records {
 			snapshot[id] = sr
 			records = append(records, sr.Record)
 		}
-		break
 	}
 	r.stateMu.Unlock()
 	if trace == "" {
@@ -267,10 +349,15 @@ func (r *engine) prepareOne() (bool, error) {
 	}
 	cfg := r.config()
 	maxChars := privacy.RawContent
+	records, cached := r.withNativeContext(records)
+	all := make(map[string]memoryRecord, len(records))
+	for _, rec := range records {
+		all[recordID(rec)] = memoryRecord{Record: rec}
+	}
 	turns, err := native.BuildTurns(records, native.Options{Target: cfg.Target, ResourceAttributes: cfg.ResourceAttributes, CaptureContent: cfg.CaptureContent, MaxChars: maxChars})
 	if err != nil {
 		r.stateMu.Lock()
-		if t := r.traces[trace]; t != nil && t.Revision == revision {
+		if t := r.traces[trace]; t == selected && t.Revision == revision {
 			r.dropTraceLocked(trace, "native normalization failed", now)
 		}
 		r.stateMu.Unlock()
@@ -278,36 +365,96 @@ func (r *engine) prepareOne() (bool, error) {
 	}
 	if len(turns) == 0 {
 		r.stateMu.Lock()
-		if t := r.traces[trace]; t != nil && t.Revision == revision {
-			t.Due = t.Last.Add(r.o.IncompleteTTL)
+		if t := r.traces[trace]; t == selected && t.Revision == revision {
+			if expired {
+				r.dropTraceLocked(trace, "incomplete native records expired", now)
+			} else {
+				t.Due = t.Last.Add(r.o.IncompleteTTL)
+
+			}
 		}
 		r.stateMu.Unlock()
 		return true, nil
 	}
-	turn := turns[0]
-	rootID := turn.TraceID + "/" + turn.RootSpanID
-	r.decorateEmbeddedTurn(&turn)
+	var turn model.Turn
+	var rootID string
+	var waitingUntil time.Time
+	for _, candidate := range turns {
+		id := candidate.TraceID + "/" + candidate.RootSpanID
+		var pending bool
+		for _, sr := range snapshot {
+			if invocationOwner(sr.Record, all) == id {
+				pending = true
+				break
+			}
+		}
+		if !pending {
+			continue
+		}
+		first := snapshot[id].At
+		if first.IsZero() {
+			first = selected.First
+		}
+		deadline := first.Add(r.o.AncestryWait)
+		if r.decorateEmbeddedTurn(&candidate, expired || !now.Before(deadline)) {
+			turn, rootID = candidate, id
+			break
+		}
+		if waitingUntil.IsZero() || deadline.Before(waitingUntil) {
+			waitingUntil = deadline
+		}
+	}
+	if rootID == "" {
+		r.stateMu.Lock()
+		if t := r.traces[trace]; t == selected && t.Revision == revision {
+			if expired || (!waitingUntil.IsZero() && !waitingUntil.After(now)) {
+				r.dropTraceLocked(trace, "invalid or incomplete native ancestry expired", now)
+			} else if waitingUntil.IsZero() {
+				t.Due = t.Last.Add(r.o.IncompleteTTL)
+			} else {
+				t.Due = waitingUntil
+			}
+		}
+		r.stateMu.Unlock()
+		return true, nil
+	}
+	annotateNativeInteraction(&turn, all[rootID].Record)
+	inputSource := interactionSource(turn)
 	collector := privacy.NewCollector(cfg.Target, cfg.CaptureContent, cfg.MaxChars)
 	protectExtraContent(&turn, collector)
-	found := collector.FilterTurn(&turn)
+	found := native.FilterTurn(collector, &turn)
+	markFilteredNotificationInput(&turn, all[rootID].Record)
+	markDisabledContent(&turn, collector)
+	received := snapshot[rootID].At
+	if received.IsZero() {
+		received = selected.First
+	}
+	interactionInput := r.associateInteractionInput(&turn, all[rootID].Record, collector, inputSource, received)
 	spans := (semantic.Builder{ScopeName: "obs-agent-connector/copilot", ScopeVersion: buildinfo.Version}).Build(turn)
 	stabilizeSpans(spans)
+	r.preserveNativeParents(spans, all)
 	found.Attach(spans)
-	b := &batch{ID: rootID, Privacy: privacyKey(cfg), TracePayload: proto.EncodeExportTraceServiceRequest(otlp.SpansToProtoRequest(spans)), MetricsPayload: proto.EncodeExportMetricsServiceRequest(otlp.MetricsToProtoRequest(metrics.Build(spans))), Deadline: now.Add(r.o.BatchTimeout), Next: now}
+	spans = r.unreportedSpans(spans, cached)
+	spanIDs := make([]string, 0, len(spans))
+	for _, span := range spans {
+		spanIDs = append(spanIDs, span.SpanID)
+	}
+	b := &batch{ID: rootID + "/" + digest(encoded(spanIDs)), Privacy: collector.Revision(), TracePayload: proto.EncodeExportTraceServiceRequest(otlp.SpansToProtoRequest(spans)), MetricsPayload: proto.EncodeExportMetricsServiceRequest(otlp.MetricsToProtoRequest(metrics.Build(spans))), Deadline: now.Add(r.o.BatchTimeout), Next: now}
 	owned := []string{}
 	var released int64
 	for id, sr := range snapshot {
-		if invocationOwner(sr.Record, snapshot) == rootID {
+		if invocationOwner(sr.Record, all) == rootID {
 			owned = append(owned, id)
 			released += sr.Bytes
 		}
 	}
 	b.SourceCount = len(owned)
 	b.Bytes = int64(len(b.TracePayload)+len(b.MetricsPayload)) + 256
+	contexts, contextBytes := r.nativeContexts(spans, all)
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
 	t := r.traces[trace]
-	if t == nil || t.Revision != revision {
+	if t != selected || t.Revision != revision {
 		return true, nil
 	}
 	for _, id := range owned {
@@ -317,13 +464,28 @@ func (r *engine) prepareOne() (bool, error) {
 	t.Bytes -= released
 	r.used -= released
 	t.Revision++
-	if r.used+b.Bytes > r.o.MemoryMaxBytes || len(spans) == 0 || b.SourceCount == 0 {
+	if len(spans) == 0 || b.SourceCount == 0 || b.Bytes > r.o.TraceMaxBytes || !r.makeRoomLocked(b.Bytes+contextBytes, 0, map[string]int64{trace: 0}) {
 		r.stats.DroppedSpans.Add(uint64(len(owned)))
 		r.stats.DroppedBatches.Add(1)
 		r.lastError = "memory budget prevented normalization; batch dropped"
 	} else {
 		r.batches[b.ID] = b
 		r.used += b.Bytes
+		// Cache only real output spans after the batch fits the queue. Raw
+		// parents that were filtered or refused cannot anchor later children.
+		for _, span := range spans {
+			id := trace + "/" + span.SpanID
+			if parent, ok := r.seen[id]; ok {
+				parent.NormalizedTrace = span.TraceID
+				if ctx := contexts[id]; ctx != nil && parent.RecordContext == nil {
+					parent.RecordContext = ctx
+					parent.ContextBytes = int64(len(encoded(ctx))) + 96
+					r.used += parent.ContextBytes
+				}
+				r.seen[id] = parent
+			}
+		}
+		r.rememberInteractionInputLocked(turn, interactionInput, now)
 	}
 	// Session anchors and plans above an invocation carry context only. Once
 	// no unfinished business spans remain, release them with the completed turn.

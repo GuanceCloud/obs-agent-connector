@@ -291,8 +291,8 @@ func TestProcessorPerRequestTraceAndChildAncestryAcrossBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, span := range batchSpans(t, p.engine) {
-		if hex.EncodeToString(span.SpanID) == "abababababababab" && bytes.Equal(span.TraceID, firstTrace) {
-			t.Fatal("independent user requests reused a session trace")
+		if hex.EncodeToString(span.SpanID) == "abababababababab" && !bytes.Equal(span.TraceID, firstTrace) {
+			t.Fatal("the original native Trace ID was rewritten")
 		}
 	}
 }
@@ -437,7 +437,7 @@ func TestProcessorPartialSuccessAndIndependentSignalRecovery(t *testing.T) {
 func TestProcessorIncompleteAndDedupExpireToIdle(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	p := processorForTest(t, processorOptions{Config: fakeConfig(), IncompleteTTL: time.Second, DedupTTL: time.Second, Now: func() time.Time { return now }})
-	if err := p.Process(context.Background(), "traces", "application/json", nativeRequest(false)); err != nil {
+	if err := p.Process(context.Background(), "traces", "application/json", ancestrySubset(t, nativeRequest(true), 1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.engine.prepareOne(); err != nil {

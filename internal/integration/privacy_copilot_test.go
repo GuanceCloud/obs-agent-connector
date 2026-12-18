@@ -53,9 +53,7 @@ func testCopilotPrivacyOTLP(t *testing.T, targetName string) {
 			if disabled == "none" {
 				got.assertTraceMarker(t, findingsKey, false)
 			}
-			if !bytes.Equal(got.metrics, baseline.metrics) {
-				t.Fatal("content privacy changed derived metrics")
-			}
+			assertCopilotMetricMeasurementsEqual(t, got.metrics, baseline.metrics)
 			if len(got.spans) != len(baseline.spans) {
 				t.Fatal("content privacy changed the business graph")
 			}
@@ -70,9 +68,7 @@ func testCopilotPrivacyOTLP(t *testing.T, targetName string) {
 	t.Run("redaction", func(t *testing.T) {
 		got := runCopilotPrivacy(t, targetName, "full", redactionPolicy)
 		got.assertRedacted(t)
-		if !bytes.Equal(got.metrics, baseline.metrics) {
-			t.Fatal("redaction changed derived metrics")
-		}
+		assertCopilotMetricMeasurementsEqual(t, got.metrics, baseline.metrics)
 	})
 }
 
@@ -134,8 +130,15 @@ func runCopilotPrivacy(t *testing.T, targetName, mode, policy string) upload {
 			t.Fatalf("unexpected Copilot span %s", span.Name)
 		}
 	}
-	for _, span := range got.spans[1:] {
-		if !bytes.Equal(span.TraceID, got.spans[0].TraceID) || hex.EncodeToString(span.ParentSpanID) != "bbbbbbbbbbbbbbbb" {
+	for _, span := range got.spans {
+		wantID, wantParent := "bbbbbbbbbbbbbbbb", ""
+		switch span.Name {
+		case "llm":
+			wantID, wantParent = "cccccccccccccccc", "bbbbbbbbbbbbbbbb"
+		case "tool:exec_command":
+			wantID, wantParent = "dddddddddddddddd", "cccccccccccccccc"
+		}
+		if hex.EncodeToString(span.TraceID) != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || hex.EncodeToString(span.SpanID) != wantID || hex.EncodeToString(span.ParentSpanID) != wantParent {
 			t.Fatal("native business ancestry was not preserved")
 		}
 	}

@@ -150,7 +150,7 @@ func decodeProcessorRecords(media string, body []byte, cfg config.Config) ([]nat
 
 func processorEvent(name string) bool {
 	switch name {
-	case "github.copilot.session.abort", "gen_ai.client.operation.exception", "github.copilot.skill.invoked", "github.copilot.user.message":
+	case "github.copilot.session.abort", "gen_ai.client.operation.exception", "github.copilot.skill.invoked", "github.copilot.user.message", "github.copilot.system.notification":
 		return true
 	}
 	return false
@@ -164,8 +164,11 @@ func eventContentAttribute(name string) bool {
 }
 
 func processorEventAttribute(name string) bool {
+	if name == "github.copilot.user.message.interaction_id" || name == "github.copilot.user.message.turn_id" || name == "github.copilot.user.message.source" {
+		return true
+	}
 	switch name {
-	case "abort_reason", "github.copilot.abort_reason", "exception.type", "exception.message", "github.copilot.error_type", "github.copilot.message", "github.copilot.skill.name", "github.copilot.skill.path", "github.copilot.skill.plugin_name", "github.copilot.skill.plugin_version", "gen_ai.skill.name", "gen_ai.skill.version", "gen_ai.skill.description", "gen_ai.skill.source.uri", "github.copilot.skill.content", "github.copilot.skill.source", "github.copilot.skill.invocation_trigger":
+	case "github.copilot.system.notification.type", "github.copilot.system.notification.agent_id", "github.copilot.system.notification.agent_type", "abort_reason", "github.copilot.abort_reason", "exception.type", "exception.message", "github.copilot.error_type", "github.copilot.message", "github.copilot.skill.name", "github.copilot.skill.path", "github.copilot.skill.plugin_name", "github.copilot.skill.plugin_version", "gen_ai.skill.name", "gen_ai.skill.version", "gen_ai.skill.description", "gen_ai.skill.source.uri", "github.copilot.skill.content", "github.copilot.skill.source", "github.copilot.skill.invocation_trigger":
 		return true
 	}
 	return false

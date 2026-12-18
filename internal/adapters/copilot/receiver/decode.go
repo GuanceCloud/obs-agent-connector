@@ -144,9 +144,7 @@ func decodeRecords(body []byte, cfg config.Config) ([]native.Record, int, error)
 					rec.ParentSpanID = ""
 				}
 				for _, event := range span.Events {
-					switch event.Name {
-					case "github.copilot.session.abort", "gen_ai.client.operation.exception", "github.copilot.skill.invoked", "github.copilot.user.message":
-					default:
+					if !processorEvent(event.Name) {
 						continue
 					}
 					if len(event.Attributes) > 64 {
@@ -154,13 +152,7 @@ func decodeRecords(body []byte, cfg config.Config) ([]native.Record, int, error)
 					}
 					ea := map[string]any{}
 					for _, attr := range event.Attributes {
-						switch attr.Key {
-						case "abort_reason", "github.copilot.abort_reason", "exception.type", "github.copilot.error_type", "github.copilot.skill.name", "github.copilot.skill.plugin_version", "github.copilot.skill.plugin_name", "gen_ai.skill.name", "gen_ai.skill.version", "github.copilot.skill.source", "github.copilot.skill.invocation_trigger":
-						case "exception.message", "github.copilot.message", "github.copilot.skill.path", "gen_ai.skill.description", "gen_ai.skill.source.uri", "github.copilot.skill.content":
-							if cfg.CaptureContent == "none" {
-								continue
-							}
-						default:
+						if !processorEventAttribute(attr.Key) || (eventContentAttribute(attr.Key) && cfg.CaptureContent == "none") {
 							continue
 						}
 						v, err := anyValue(attr.Value, cfg.MaxChars, 0)
@@ -287,6 +279,9 @@ func contentAttribute(k string) bool {
 	return k == "gen_ai.input.messages" || k == "gen_ai.output.messages" || k == "gen_ai.system_instructions" || k == "gen_ai.tool.definitions" || k == "gen_ai.request.stop_sequences" || k == "gen_ai.tool.call.arguments" || k == "gen_ai.tool.call.result" || k == "gen_ai.skill.description" || k == "gen_ai.skill.source.uri" || k == "github.copilot.skill.content"
 }
 func recordAttribute(k string) bool {
+	if k == "gen_ai.transfer.target.name" || k == "server.address" || k == "server.port" {
+		return true
+	}
 	if strings.HasPrefix(k, "gen_ai.usage.") || contentAttribute(k) {
 		return true
 	}

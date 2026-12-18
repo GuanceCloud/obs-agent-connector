@@ -51,7 +51,7 @@ func TestNativeRecordsNormalizeSeparateInvocations(t *testing.T) {
 		t.Fatalf("same trace must contain two ordered invocation turns: %#v", turns)
 	}
 	first := turns[0]
-	if first.TraceID != traceID || first.TurnID != rootID || first.ParentSpanID != "" || first.ExtraAttributes["copilot.native.parent_span_id"] != anchorID {
+	if first.TraceID != traceID || first.TurnID != rootID || first.ParentSpanID != anchorID || first.ExtraAttributes["copilot.native.parent_span_id"] != anchorID {
 		t.Fatalf("invocation identity or host anchor handling mismatch: %#v", first)
 	}
 	if len(first.LLMCalls) != 2 || len(first.ToolCalls) != 1 || first.Usage.InputTokens != 24 || first.Usage.OutputTokens != 12 {
@@ -240,19 +240,22 @@ func TestNativeSkillEvidenceDoesNotInventToolParents(t *testing.T) {
 	}
 }
 
-func TestDeclaredMissingModelCallsKeepInvocationPending(t *testing.T) {
+func TestDeclaredMissingModelCallsAreMarkedWithoutInventingCalls(t *testing.T) {
 	root := record(rootID, "", "invoke_agent", 100, 500)
 	root.Attributes["github.copilot.turn_count"] = json.Number("2")
 	root.Attributes["gen_ai.output.messages"] = "The invocation finished."
 	first := record(chatID, rootID, "chat", 200, 300)
 	turns, err := BuildTurns([]Record{root, first}, Options{Target: target.CLI})
-	if err != nil || len(turns) != 0 {
-		t.Fatalf("root with a missing declared LLM call should stay pending: %#v %v", turns, err)
+	if err != nil || len(turns) != 1 || len(turns[0].LLMCalls) != 1 || turns[0].ExtraAttributes["copilot.native.model_calls.state"] != "incomplete" {
+		t.Fatalf("completed root must retain actual calls and mark the native counter gap: %#v %v", turns, err)
+	}
+	if turns[0].ExtraAttributes["github.copilot.turn_count"] != int64(2) || turns[0].ExtraAttributes["copilot.native.received_model_calls"] != int64(1) {
+		t.Fatalf("native and received call counts were not preserved: %v", turns[0].ExtraAttributes)
 	}
 	late := record("eeeeeeeeeeeeeeee", rootID, "chat", 350, 400)
 	turns, err = BuildTurns([]Record{root, first, late}, Options{Target: target.CLI})
-	if err != nil || len(turns) != 1 || len(turns[0].LLMCalls) != 2 {
-		t.Fatalf("late model call did not complete pending invocation: %#v %v", turns, err)
+	if err != nil || len(turns) != 1 || len(turns[0].LLMCalls) != 2 || turns[0].ExtraAttributes["copilot.native.model_calls.state"] != "matched" {
+		t.Fatalf("native counter reconciliation lost the actual late model call: %#v %v", turns, err)
 	}
 }
 
@@ -396,13 +399,15 @@ func TestNativeOutputKindsCommandAliasesAndSourceOverrides(t *testing.T) {
 			t.Fatalf("output classification/config precedence: %#v %v", turns, err)
 		}
 	}
-	for _, key := range []string{"command", "cmd", "script"} {
-		root := record(rootID, "", "invoke_agent", 100, 800)
-		tool := record(toolID, rootID, "execute_tool", 200, 400)
-		tool.Attributes["gen_ai.tool.call.arguments"] = map[string]any{key: "echo observed"}
-		turns, err := BuildTurns([]Record{root, tool}, Options{Target: target.CLI, CaptureContent: "full"})
-		if err != nil || len(turns) != 1 || turns[0].ToolCalls[0].Command != "echo observed" {
-			t.Fatal("command alias was not mapped", key)
+	for _, installedTarget := range []string{target.CLI, target.VSCode} {
+		for _, key := range []string{"command", "cmd", "script", "CommandLine"} {
+			root := record(rootID, "", "invoke_agent", 100, 800)
+			tool := record(toolID, rootID, "execute_tool", 200, 400)
+			tool.Attributes["gen_ai.tool.call.arguments"] = map[string]any{key: "echo observed"}
+			turns, err := BuildTurns([]Record{root, tool}, Options{Target: installedTarget, CaptureContent: "full"})
+			if err != nil || len(turns) != 1 || turns[0].ToolCalls[0].Command != "echo observed" {
+				t.Fatal("command alias was not mapped", installedTarget, key)
+			}
 		}
 	}
 }

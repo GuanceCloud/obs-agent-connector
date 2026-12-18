@@ -4,6 +4,21 @@ Run the local acceptance suite with `go test ./internal/integration -count=1`. T
 
 The suite checks category selection across span attributes, previews, and mixed-role model history. Claude fixtures verify attachment filtering in tool results, error details, Skill previews, and separate policies for Claude Code and Claude Desktop. Other attachment fixtures verify continued omission of payloads those adapters already excluded. The tests check redaction and findings on the exported wire data, and compare span structure, timing, status, token usage, resource metadata, and metrics with the legacy configuration. The retry case rejects the first metrics upload, reprocesses the same turn, and verifies that only the missing metrics signal is sent before the turn is marked complete. The OMP harness resubmits the fixture after its failed handoff is removed. The Pi case uses the queue worker.
 
+Copilot acceptance uses local native OTLP fixtures for both `copilot-cli` and
+`copilot-vscode`, with no model calls or product configuration changes. The
+regression matrix requires these assertions on the exported wire data:
+
+| Case | Required result |
+| --- | --- |
+| JSON and Protobuf ingress; `full`, `preview` and `none` | Apply capture settings consistently. `none` exports neither content nor content-based findings. |
+| Shared defaults and independent target overrides | Each target resolves its own six category switches and configured rules; one target's override does not alter the other. |
+| Native `parts` and legacy `role`/`content` messages | Filter source and canonical tool paths once, preserve unaffected numeric argument types, and prevent removed content from returning through previews or observations. |
+| Disabled user/assistant text with enabled tool parts | Honor preview `mask`, `replace` and `drop` rules. Attribute preview findings to the visible tool source category and preview path, with no findings from disabled or clipped-out parts. |
+| Privacy filtering and retry | Preserve native IDs, parents, timing and true Token measurements; do not duplicate span or metric uploads or reapply a non-idempotent replacement to cached content. |
+
+These are local acceptance requirements, not a claim of platform alert
+verification. See [capture policy and findings](telemetry-privacy.md).
+
 With Node.js available, the suite also replays synthetic lifecycle events into the embedded OMP and Pi bridges. Each bridge starts a temporary connector executable through its normal hook command. The receiver checks the persisted handoff during upload for the safe replacements, the credential finding, and the absence of suppressed or raw values.
 
 ## Guance alert acceptance

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -22,7 +23,8 @@ import (
 )
 
 // Identical native IDs are deliberately sent to both real ingress routes. The
-// target route, private profile and independent processor determine identity.
+// target route, private profile and independent processor determine Agent
+// identity and accounting without rewriting the producer's Trace/Span IDs.
 func TestCopilotIndependentTargetRoutesAndUploads(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -96,7 +98,6 @@ func TestCopilotIndependentTargetRoutesAndUploads(t *testing.T) {
 	if err := s.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var firstTrace []byte
 	for _, targetName := range []string{copilottarget.CLI, copilottarget.VSCode} {
 		got := decodeUpload(t, readers[targetName]())
 		assertCopilotTargetIdentity(t, got, targetName, "fixture-"+targetName)
@@ -105,6 +106,9 @@ func TestCopilotIndependentTargetRoutesAndUploads(t *testing.T) {
 			t.Fatal("target lost its root, LLM or tool span")
 		}
 		for _, span := range got.spans {
+			if hex.EncodeToString(span.TraceID) != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+				t.Fatal("target routing rewrote the native Trace ID")
+			}
 			if span.Name == "llm" {
 				if input := attribute(span.Attributes, "gen_ai.usage.input_tokens").IntValue; input == nil || *input != 42 {
 					t.Fatal("separate identity changed model input token usage")
@@ -113,11 +117,6 @@ func TestCopilotIndependentTargetRoutesAndUploads(t *testing.T) {
 					t.Fatal("separate identity changed model output token usage")
 				}
 			}
-		}
-		if firstTrace == nil {
-			firstTrace = got.spans[0].TraceID
-		} else if bytes.Equal(firstTrace, got.spans[0].TraceID) {
-			t.Fatal("identical native IDs merged the independent target traces")
 		}
 		stats := concrete[targetName].Stats()
 		if stats.AcceptedSpans != 3 || stats.DuplicateSpans != 3 || stats.CompletedBatches != 1 {

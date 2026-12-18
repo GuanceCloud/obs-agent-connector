@@ -33,11 +33,11 @@ type inputNormalization struct {
 }
 
 // invocationInput only unwraps a recognized outer layer in one user text.
-// Source objects are never mutated, and model inputs use content() directly.
+// Source objects are never mutated, and model inputs never enter this path.
 func invocationInput(value any, sessionID string, options Options) (any, string, int, inputNormalization) {
 	decoded := decodeContent(value)
 	if decoded == nil {
-		messages, preview, length := content(value, options)
+		messages, preview, length := invocationContent(value, options)
 		return messages, preview, length, inputNormalization{state: "missing"}
 	}
 	text, replace, ok := singleUserText(decoded)
@@ -50,7 +50,7 @@ func invocationInput(value any, sessionID string, options Options) (any, string,
 			result = inputNormalization{state: "extracted", template: template}
 		}
 	}
-	messages, preview, length := content(decoded, options)
+	messages, preview, length := invocationContent(decoded, options)
 	return messages, preview, length, result
 }
 

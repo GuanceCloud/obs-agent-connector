@@ -173,7 +173,7 @@ Current JSON runtime toggle support:
 | --- | --- |
 | `--yes` | Skip confirmation |
 | `--dry-run` | Print the removal plan only |
-| `--purge-config` | Also remove legacy Agent-local or external configuration and associated upload state. A built-in adapter's managed directory is removed even without this flag. |
+| `--purge-config` | Also remove legacy Agent-local or external configuration and associated upload state. Built-in adapters remove their managed directory without this flag, except Antigravity, which keeps its managed configuration and upload state until this flag is supplied. |
 
 ### `version` parameters
 

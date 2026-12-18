@@ -1,0 +1,196 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "github-copilot"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.0.122-unstable.r48192117278.g64d038d"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "github.copilot",
+            "version": "1.0.122-unstable.r48192117278.g64d038d"
+          },
+          "spans": [
+            {
+              "traceId": "11f4f3407a273364a39fd2ac89995596",
+              "spanId": "9c5e2f62163178ef",
+              "parentSpanId": "2b45b43dd57f5371",
+              "name": "chat gpt-4.1",
+              "kind": 2,
+              "startTimeUnixNano": "1797421126788000000",
+              "endTimeUnixNano": "1797421127979000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "0bc8c20a-de23-4305-8134-bc7dfc158cc5"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "interrupted"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "0"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "e9247bb9-3b80-405c-ab56-67700b055d40"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": [
+                {
+                  "name": "github.copilot.session.abort",
+                  "timeUnixNano": "1797421127979000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.abort_reason",
+                      "value": {
+                        "stringValue": "user_initiated"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "11f4f3407a273364a39fd2ac89995596",
+              "spanId": "2b45b43dd57f5371",
+              "parentSpanId": "",
+              "name": "invoke_agent",
+              "kind": 0,
+              "startTimeUnixNano": "1797421126536000000",
+              "endTimeUnixNano": "1797421127979000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "0bc8c20a-de23-4305-8134-bc7dfc158cc5"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "interrupted"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_count",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": [
+                {
+                  "name": "github.copilot.user.message",
+                  "timeUnixNano": "1797421126536000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.user.message.source",
+                      "value": {
+                        "stringValue": "user"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.interaction_id",
+                      "value": {
+                        "stringValue": "e9247bb9-3b80-405c-ab56-67700b055d40"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.turn_id",
+                      "value": {
+                        "stringValue": "0"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

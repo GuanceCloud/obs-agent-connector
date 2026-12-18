@@ -2,8 +2,6 @@ package receiver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -45,6 +44,11 @@ type ProcessorStats struct {
 	UploadFailures   uint64 `json:"upload_failures"`
 	CompletedBatches uint64 `json:"completed_batches"`
 	DroppedBatches   uint64 `json:"dropped_batches"`
+	DroppedSpans     uint64 `json:"dropped_spans"`
+	IncompleteSpans  uint64 `json:"incomplete_spans"`
+	LastError        string `json:"last_error,omitempty"`
+	EvictedTraces    uint64 `json:"evicted_traces"`
+	EvictedSpans     uint64 `json:"evicted_spans"`
 	LateSpans        uint64 `json:"late_spans"`
 	Wakeups          uint64 `json:"worker_wakeups"`
 	MemoryBytes      int64  `json:"memory_bytes"`
@@ -131,8 +135,11 @@ func newProcessor(o processorOptions, start bool) *Processor {
 	if o.MaxAttempts <= 0 || o.MaxAttempts > 3 {
 		o.MaxAttempts = 3
 	}
+	if o.AncestryWait <= 0 {
+		o.AncestryWait = 30 * time.Minute
+	}
 	if o.IncompleteTTL <= 0 {
-		o.IncompleteTTL = 10 * time.Minute
+		o.IncompleteTTL = max(30*time.Minute, o.AncestryWait)
 	}
 	if o.DedupTTL <= 0 {
 		o.DedupTTL = 5 * time.Minute
@@ -212,6 +219,20 @@ func (p *Processor) Process(ctx context.Context, signal, contentType string, bod
 	collector := privacy.NewCollector(cfg.Target, cfg.CaptureContent, p.engine.cfg.MaxChars)
 	for i := range records {
 		suppressDisabledCategories(records[i].Attributes, collector)
+		for j := range records[i].Events {
+			category := privacy.UserInput
+			if records[i].Events[j].Name == "github.copilot.system.notification" {
+				category = privacy.SystemInstructions
+			}
+			if !collector.Policy.Allows(collector.Mode, category) {
+				if category == privacy.SystemInstructions {
+					if body, ok := records[i].Events[j].Attributes["github.copilot.message"].(string); ok && strings.TrimSpace(body) != "" {
+						records[i].Events[j].Attributes[filteredNotificationBody] = true
+					}
+				}
+				delete(records[i].Events[j].Attributes, "github.copilot.message")
+			}
+		}
 	}
 	// ingest rechecks shutdown under its state mutex before committing the
 	// entire request. Decode may finish after Close has stopped admission.
@@ -238,12 +259,15 @@ func (p *Processor) Available() bool {
 func (p *Processor) Stats() ProcessorStats {
 	r := p.engine
 	out := ProcessorStats{AcceptedSpans: r.stats.AcceptedSpans.Load(), DuplicateSpans: r.stats.Duplicates.Load(), FilteredSpans: r.stats.FilteredSpans.Load(), IgnoredMetrics: p.ignoredMetrics.Load(), IgnoredLogs: p.ignoredLogs.Load(), UploadAttempts: r.stats.UploadAttempts.Load(), UploadFailures: r.stats.UploadFailures.Load(), CompletedBatches: r.stats.CompletedBatches.Load(), DroppedBatches: r.stats.DroppedBatches.Load(), LateSpans: r.stats.LateSpans.Load(), Wakeups: p.wakeups.Load()}
+	out.EvictedTraces, out.EvictedSpans = r.stats.EvictedTraces.Load(), r.stats.EvictedSpans.Load()
+	out.DroppedSpans, out.IncompleteSpans = r.stats.DroppedSpans.Load(), r.stats.IncompleteSpans.Load()
 	select {
 	case <-p.done:
 		return out
 	default:
 	}
 	r.stateMu.Lock()
+	out.LastError = r.lastError
 	out.MemoryBytes = r.used
 	out.NativeTraces = len(r.traces)
 	out.PendingBatches = len(r.batches)
@@ -265,6 +289,7 @@ func (p *Processor) work() {
 		if !failed {
 			r.stateMu.Lock()
 			r.traces, r.batches, r.seen, r.expiry = nil, nil, nil, nil
+			r.interactionInputs, r.interactionBytes, r.interactionPrivacy = nil, 0, ""
 			r.used = 0
 			r.stateMu.Unlock()
 		}
@@ -364,6 +389,9 @@ func (p *Processor) nextWorkLocked() (time.Duration, bool) {
 	if len(r.expiry) > 0 {
 		consider(r.expiry[0].At)
 	}
+	for _, entry := range r.interactionInputs {
+		consider(entry.Expires)
+	}
 	if due.IsZero() {
 		return 0, false
 	}
@@ -395,44 +423,57 @@ func (p *Processor) Close(ctx context.Context) error {
 
 func nativeString(v any) string { s, _ := v.(string); return s }
 
-// The native exporter can reuse a trace across user turns. Preserve native
-// causal ancestry, but give each top-level invocation its own stable GTrace ID.
-func (r *engine) decorateEmbeddedTurn(turn *model.Turn) {
-	source := turn.TraceID
-	rootKey := source + "/" + turn.RootSpanID
+// decorateEmbeddedTurn keeps the producer's Trace ID. Only explicitly
+// excluded Host context is omitted from the business tree; an unavailable
+// business parent is never replaced with a fabricated standalone root.
+func (r *engine) decorateEmbeddedTurn(turn *model.Turn, allowUnresolved bool) bool {
 	r.stateMu.Lock()
-	root := r.seen[rootKey]
-	top := rootKey
+	defer r.stateMu.Unlock()
+	source := turn.TraceID
+	root := r.seen[source+"/"+turn.RootSpanID]
 	cursor := root.Parent
-	visited := map[string]bool{rootKey: true}
-	for depth := 0; cursor != "" && depth < 128; depth++ {
-		id := source + "/" + cursor
-		if visited[id] {
-			break
+	if cursor == "" {
+		return true
+	}
+	visited := map[string]bool{}
+	depth := 0
+	for ; cursor != "" && depth < 128; depth++ {
+		if visited[cursor] {
+			return false
 		}
-		visited[id] = true
-		parent, ok := r.seen[id]
+		visited[cursor] = true
+		parent, ok := r.seen[source+"/"+cursor]
 		if !ok {
 			break
 		}
-		if parent.Invocation {
-			top = id
+		if parent.Context {
+			turn.ParentSpanID, turn.ParentToolCallID = "", ""
+			turn.ExtraAttributes["copilot.parent.resolution"] = "host_context"
+			return true
+		}
+		if parent.Tool || parent.Invocation {
+			if parent.NormalizedTrace == "" {
+				break
+			}
+			turn.ParentSpanID, turn.ParentToolCallID = cursor, parent.CallID
+			return true
 		}
 		cursor = parent.Parent
 	}
-	if parent, ok := r.seen[source+"/"+root.Parent]; ok && parent.Tool {
-		turn.ParentSpanID = root.Parent
-		turn.ParentToolCallID = parent.CallID
+	if depth == 128 || !allowUnresolved {
+		return false
 	}
-	r.stateMu.Unlock()
-	sum := sha256.Sum256([]byte(r.cfg.Target + "/invocation/" + top))
-	turn.TraceID = hex.EncodeToString(sum[:16])
-	turn.ExtraAttributes["copilot.native.trace_id"] = source
+	turn.ParentSpanID = root.Parent
+	turn.ExtraAttributes["copilot.parent.resolution"] = "unresolved"
+	return true
 }
 
 func suppressDisabledCategories(attrs map[string]any, c privacy.Collector) {
 	for key, category := range map[string]privacy.Category{"gen_ai.input.messages": privacy.UserInput, "gen_ai.output.messages": privacy.AssistantOutput, "gen_ai.tool.call.arguments": privacy.ToolArguments, "gen_ai.tool.call.result": privacy.ToolResults, "gen_ai.system_instructions": privacy.SystemInstructions, "gen_ai.tool.definitions": privacy.ToolArguments, "gen_ai.request.stop_sequences": privacy.SystemInstructions} {
 		if !c.Policy.Allows(c.Mode, category) {
+			if (key == privacy.InputMessages || key == privacy.OutputMessages) && messageHasAllowedContent(attrs[key], category, c, 0) {
+				continue
+			}
 			delete(attrs, key)
 		}
 	}

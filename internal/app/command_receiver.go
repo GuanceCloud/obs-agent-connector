@@ -16,6 +16,7 @@ import (
 )
 
 var reconcileReceiver = reconcileSharedReceiver
+var runReceiverProcess = runSharedReceiver
 var stopReceiver = func(s receiver.Service) error { return s.Stop() }
 var removeReceiverService = func(s receiver.Service, keep bool) error { return s.Remove(keep) }
 var removeReceiver = func(s receiver.Service, keep bool) error {
@@ -49,7 +50,7 @@ Usage:
   obs-agent-connector receiver status [--config <path>]
   obs-agent-connector receiver enable|disable [--config <path>]
   obs-agent-connector receiver remove [--purge-config] [--config <path>]
-  obs-agent-connector receiver run [--config <path>]
+  obs-agent-connector receiver run [--config <path>] [--connector-config <path>]
 
 The default listener is 127.0.0.1:14318. Configuration enables and starts
 a user service automatically. A disabled or unconfigured receiver runs no service.
@@ -67,6 +68,10 @@ See docs/receiver.md for destination, authentication, and resource settings.
 	fs := flag.NewFlagSet("receiver "+command, flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	path := fs.String("config", "", "Shared receiver config path")
+	connectorConfig := ""
+	if command == "run" {
+		fs.StringVar(&connectorConfig, "connector-config", "", "Connector configuration containing built-in Agent privacy settings")
+	}
 	var listen, endpoint, traces, metrics, logs, tokenFile, cert, key, ca *string
 	var enabled, allowRemote *bool
 	var headers repeatedValue
@@ -122,7 +127,7 @@ See docs/receiver.md for destination, authentication, and resource settings.
 	}
 	svc := receiver.Service{ConfigPath: absolute}
 	if command == "run" {
-		return runSharedReceiver(absolute)
+		return runReceiverWithConnectorConfig(absolute, connectorConfig)
 	}
 	if command == "reconcile" {
 		return reconcileReceiver(svc)
@@ -281,6 +286,30 @@ See docs/receiver.md for destination, authentication, and resource settings.
 		printSingleDetail("Note", "The shared service remains required by an enabled integration.")
 	}
 	return nil
+}
+
+// The service pins only its own policy source. Hooks and applications outside
+// this receiver process keep their existing connector configuration selection.
+func runReceiverWithConnectorConfig(path, connectorConfig string) error {
+	if connectorConfig == "" {
+		return runReceiverProcess(path)
+	}
+	absolute, err := filepath.Abs(connectorConfig)
+	if err != nil {
+		return err
+	}
+	previous, present := os.LookupEnv("OBS_AGENT_CONNECTOR_CONFIG")
+	if err := os.Setenv("OBS_AGENT_CONNECTOR_CONFIG", absolute); err != nil {
+		return err
+	}
+	defer func() {
+		if present {
+			_ = os.Setenv("OBS_AGENT_CONNECTOR_CONFIG", previous)
+		} else {
+			_ = os.Unsetenv("OBS_AGENT_CONNECTOR_CONFIG")
+		}
+	}()
+	return runReceiverProcess(path)
 }
 
 func safeReceiverURL(value string) string {

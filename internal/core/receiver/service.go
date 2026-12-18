@@ -46,18 +46,19 @@ type ServiceStatus struct {
 }
 
 type serviceDefinition struct {
-	Owner          string `json:"owner"`
-	ConfigPath     string `json:"config_path"`
-	Executable     string `json:"executable"`
-	ExecutableHash string `json:"executable_sha256"`
-	Platform       string `json:"platform"`
-	DefinitionHash string `json:"definition_sha256"`
-	DefinitionPath string `json:"definition_path"`
-	Paused         bool   `json:"paused,omitempty"`
+	Owner           string `json:"owner"`
+	ConfigPath      string `json:"config_path"`
+	ConnectorConfig string `json:"connector_config,omitempty"`
+	Executable      string `json:"executable"`
+	ExecutableHash  string `json:"executable_sha256"`
+	Platform        string `json:"platform"`
+	DefinitionHash  string `json:"definition_sha256"`
+	DefinitionPath  string `json:"definition_path"`
+	Paused          bool   `json:"paused,omitempty"`
 }
 
 type servicePaths struct {
-	config, executable, home, platform, id, definition, owner, lock string
+	config, connectorConfig, executable, home, platform, id, definition, owner, lock string
 }
 
 // Reconcile installs and starts an enabled receiver using the user's service
@@ -130,16 +131,26 @@ func (s Service) Reconcile() error {
 	if err = writeServiceFile(p.definition, definition, 0600); err != nil {
 		return err
 	}
-	record := serviceDefinition{Owner: serviceOwner, ConfigPath: p.config, Executable: p.executable, ExecutableHash: executableHash, Platform: p.platform, DefinitionHash: definitionHash, DefinitionPath: p.definition}
+	record := serviceDefinition{Owner: serviceOwner, ConfigPath: p.config, ConnectorConfig: p.connectorConfig, Executable: p.executable, ExecutableHash: executableHash, Platform: p.platform, DefinitionHash: definitionHash, DefinitionPath: p.definition}
 	body, _ := json.MarshalIndent(record, "", "  ")
-	if err = writeServiceFile(p.owner, append(body, '\n'), 0600); err != nil {
-		return err
+	relocating := owner != nil && owner.Executable != p.executable
+	if !relocating {
+		if err = writeServiceFile(p.owner, append(body, '\n'), 0600); err != nil {
+			return err
+		}
 	}
 	if err = s.load(p); err != nil {
-		return s.failedStart(p, record, err)
+		return s.failedStart(p, record, err, relocating)
 	}
 	if err = s.probeReady(cfg, 5*time.Second); err != nil {
-		return s.failedStart(p, record, err)
+		return s.failedStart(p, record, err, relocating)
+	}
+	if relocating {
+		// A dormant owner's previous executable remains authoritative until
+		// the new task is ready. Failed relocation can safely retry either path.
+		if err = writeServiceFile(p.owner, append(body, '\n'), 0600); err != nil {
+			return s.failedStart(p, record, err, true)
+		}
 	}
 	return nil
 }
@@ -195,6 +206,11 @@ func (s Service) stopLocked(p servicePaths) error {
 		return err
 	}
 	if owner == nil {
+		return nil
+	}
+	if owner.Paused && owner.Executable != p.executable {
+		// checkOwner verified that no definition or registered task exists.
+		// An inactive installer need not adopt or rewrite the dormant owner.
 		return nil
 	}
 	if !owner.Paused {
@@ -331,6 +347,19 @@ func (s Service) paths() (servicePaths, error) {
 	if err != nil {
 		return p, err
 	}
+	// User service managers do not inherit the installing terminal's environment.
+	// Retain the selected shared privacy configuration across service restarts.
+	p.connectorConfig = existing.ConnectorConfig
+	if p.connectorConfig == "" {
+		p.connectorConfig = strings.TrimSpace(os.Getenv("OBS_AGENT_CONNECTOR_CONFIG"))
+		if p.connectorConfig == "" {
+			p.connectorConfig = filepath.Join(p.home, ".obs-agent-connector", "config.json")
+		}
+	}
+	p.connectorConfig, err = canonicalServicePath(p.connectorConfig)
+	if err != nil {
+		return p, err
+	}
 	p.executable = s.Executable
 	if p.executable == "" {
 		p.executable, err = os.Executable()
@@ -391,7 +420,7 @@ func (s Service) probeReady(cfg Config, budget time.Duration) error {
 	return waitServiceReady(cfg, budget)
 }
 
-func (s Service) failedStart(p servicePaths, record serviceDefinition, startErr error) error {
+func (s Service) failedStart(p servicePaths, record serviceDefinition, startErr error, keepOwner bool) error {
 	if err := s.unload(p); err != nil {
 		return fmt.Errorf("%w; failed to unregister receiver after startup failure: %v", startErr, err)
 	}
@@ -402,6 +431,9 @@ func (s Service) failedStart(p servicePaths, record serviceDefinition, startErr 
 		if _, err := s.run("systemctl", "--user", "daemon-reload"); err != nil {
 			return fmt.Errorf("%w; failed to reload user manager: %v", startErr, err)
 		}
+	}
+	if keepOwner {
+		return startErr
 	}
 	record.Paused = true
 	body, _ := json.MarshalIndent(record, "", "  ")
@@ -447,7 +479,13 @@ func (s Service) checkOwner(p servicePaths) (*serviceDefinition, error) {
 		return nil, fmt.Errorf("receiver service already belongs to a different config: %s", owner.ConfigPath)
 	}
 	if owner.Executable != p.executable {
-		return nil, fmt.Errorf("receiver service already belongs to a different executable: %s", owner.Executable)
+		allowed, err := s.pausedOwnerCanRelocate(p, owner)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("receiver service already belongs to a different executable: %s", owner.Executable)
+		}
 	}
 	definition, err := os.ReadFile(p.definition)
 	if os.IsNotExist(err) {
@@ -610,7 +648,7 @@ func (s Service) definition(p servicePaths) ([]byte, error) {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>` + escape(p.id) + `</string>
-<key>ProgramArguments</key><array><string>` + escape(p.executable) + `</string><string>receiver</string><string>run</string><string>--config</string><string>` + escape(p.config) + `</string></array>
+<key>ProgramArguments</key><array><string>` + escape(p.executable) + `</string><string>receiver</string><string>run</string><string>--config</string><string>` + escape(p.config) + `</string><string>--connector-config</string><string>` + escape(p.connectorConfig) + `</string></array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>10</integer>
 <key>StandardOutPath</key><string>/dev/null</string><key>StandardErrorPath</key><string>/dev/null</string>
@@ -624,7 +662,7 @@ func (s Service) definition(p servicePaths) ([]byte, error) {
 			value = strings.ReplaceAll(value, "\"", "\\\"")
 			return "\"" + value + "\""
 		}
-		return []byte("# Managed by obs-agent-connector.\n[Unit]\nDescription=OBS Agent Connector shared OTLP receiver\n[Service]\nExecStart=" + quote(p.executable) + " receiver run --config " + quote(p.config) + "\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=10\nStandardOutput=null\nStandardError=journal\n[Install]\nWantedBy=default.target\n"), nil
+		return []byte("# Managed by obs-agent-connector.\n[Unit]\nDescription=OBS Agent Connector shared OTLP receiver\n[Service]\nExecStart=" + quote(p.executable) + " receiver run --config " + quote(p.config) + " --connector-config " + quote(p.connectorConfig) + "\nRestart=on-failure\nRestartSec=5\nTimeoutStopSec=10\nStandardOutput=null\nStandardError=journal\n[Install]\nWantedBy=default.target\n"), nil
 	case "windows":
 		username := os.Getenv("USERDOMAIN") + "\\" + os.Getenv("USERNAME")
 		if u, err := user.Current(); err == nil {
@@ -633,7 +671,7 @@ func (s Service) definition(p servicePaths) ([]byte, error) {
 		if username == "\\" || username == "" {
 			return nil, errors.New("cannot resolve user for receiver scheduled task")
 		}
-		args := "receiver run --config " + quoteWindowsServiceArg(p.config)
+		args := "receiver run --config " + quoteWindowsServiceArg(p.config) + " --connector-config " + quoteWindowsServiceArg(p.connectorConfig)
 		return []byte(`<?xml version="1.0" encoding="UTF-8"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Description>Managed by obs-agent-connector</Description></RegistrationInfo>

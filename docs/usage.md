@@ -489,7 +489,7 @@ Parameters:
 
 Notes:
 
-- built-in removal deletes connector-owned user files. `remove claude-desktop` removes the machine policy and runtime and keeps the per-user configuration.
+- built-in removal deletes connector-owned user files. Antigravity keeps its managed configuration and upload state unless `--purge-config` is supplied. `remove claude-desktop` removes the machine policy and runtime and keeps the per-user configuration.
 - legacy Agent-local and external plugin configuration is kept unless `--purge-config` is supplied
 - `remove` accepts a single Agent target only
 - `remove claude` and `remove codebuddy` preserve unrelated entries in their settings files. If Desktop Hooks remain, `remove claude` keeps Claude's shared upload ledger and `state_dir`.

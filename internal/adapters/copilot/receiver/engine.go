@@ -19,6 +19,7 @@ type processorOptions struct {
 	MemoryMaxBytes, TraceMaxBytes, RequestMaxBytes                 int64
 	MaxIdentities, MaxAttempts                                     int
 	IncompleteTTL, DedupTTL, BatchTimeout, RetryDelay, SettleDelay time.Duration
+	AncestryWait                                                   time.Duration
 	HTTPClient                                                     *http.Client
 	Now                                                            func() time.Time
 }
@@ -26,6 +27,7 @@ type processorOptions struct {
 type counters struct {
 	AcceptedRequests, AcceptedSpans, FilteredSpans, Duplicates, UploadAttempts, UploadFailures, CompletedBatches atomic.Uint64
 	DroppedSpans, DroppedBatches, DroppedTraceBatches, DroppedMetricBatches, IncompleteSpans, LateSpans          atomic.Uint64
+	EvictedTraces, EvictedSpans                                                                                  atomic.Uint64
 }
 
 // engine owns bounded, ephemeral state only; the shared receiver owns ingress
@@ -46,6 +48,10 @@ type engine struct {
 	batches            map[string]*batch
 	used               int64
 	lastError          string
+	workflowObserved   time.Time
+	interactionInputs  map[interactionInputKey]*interactionInput
+	interactionBytes   int64
+	interactionPrivacy string
 }
 
 func (r *engine) now() time.Time {

@@ -226,7 +226,7 @@ func TestCapacityIncompleteTTLAndBoundedDedup(t *testing.T) {
 	}
 	now := time.Unix(1800000000, 0)
 	r = openTest(t, processorOptions{IncompleteTTL: time.Second, DedupTTL: time.Second, Now: func() time.Time { return now }})
-	if err := processTest(t, r, nativeRequest(false)); err != nil {
+	if err := processTest(t, r, ancestrySubset(t, nativeRequest(true), 1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, e := r.prepareOne(); e != nil {
@@ -336,7 +336,7 @@ func TestNewInvocationBelowClosedParentIsNotLate(t *testing.T) {
 	if len(r.batches) != 2 || r.stats.LateSpans.Load() != 0 {
 		t.Fatal("new independent invocation was mistaken for late parent data")
 	}
-	// A new child of the already frozen first invocation is still late.
+	// A genuinely new operation may append below the original native root.
 	tool := spans[2].(map[string]any)
 	tool["spanId"] = "3434343434343434"
 	tool["parentSpanId"] = "bbbbbbbbbbbbbbbb"
@@ -344,7 +344,10 @@ func TestNewInvocationBelowClosedParentIsNotLate(t *testing.T) {
 	if err := processTest(t, r, encoded(request)); err != nil {
 		t.Fatal(err)
 	}
-	if r.stats.LateSpans.Load() != 1 || r.stats.DroppedSpans.Load() != 1 {
-		t.Fatal("late child not counted")
+	if _, err := r.prepareOne(); err != nil {
+		t.Fatal(err)
+	}
+	if r.stats.DroppedSpans.Load() != 0 || len(r.batches) != 3 {
+		t.Fatal("late native operation was dropped or did not form a separate append batch")
 	}
 }

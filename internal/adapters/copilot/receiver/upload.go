@@ -71,6 +71,7 @@ func (r *engine) uploadOne() (bool, error) {
 		return true, nil
 	}
 	next := now
+	workflowDeferred := false
 	for i, kind := range []string{"traces", "metrics"} {
 		if b.Done[i] || b.Failed[i] {
 			continue
@@ -94,11 +95,30 @@ func (r *engine) uploadOne() (bool, error) {
 		if remaining <= 0 {
 			break
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, remaining)
 		payload := b.TracePayload
 		if i == 1 {
-			payload = b.MetricsPayload
+			ready, err := r.sampleWorkflowMetrics(current)
+			if err != nil {
+				r.stateMu.Lock()
+				current.Failed[i], b.Failed[i] = true, true
+				r.lastError = "workflow metric preparation failed; metrics batch dropped"
+				r.stateMu.Unlock()
+				continue
+			}
+			if !ready.IsZero() {
+				workflowDeferred = true
+				if ready.After(next) {
+					next = ready
+				}
+				continue
+			}
+			payload = current.MetricsPayload
 		}
+		remaining = b.Deadline.Sub(r.now())
+		if remaining <= 0 {
+			break
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, remaining)
 		r.stats.UploadAttempts.Add(1)
 		err := r.send(ctx, kind, b.ID, payload)
 		cancel()
@@ -141,7 +161,7 @@ func (r *engine) uploadOne() (bool, error) {
 		r.finishBatchLocked(current, "upload retry budget exhausted; batch dropped")
 	} else {
 		current.Next = next
-		if !current.Next.After(r.now()) {
+		if !workflowDeferred && !current.Next.After(r.now()) {
 			current.Next = r.now().Add(r.o.RetryDelay)
 		}
 	}

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -46,9 +47,7 @@ func TestCopilotInputAndNumericToolRegressionOTLP(t *testing.T) {
 				got := runCopilotNormalizationPacket(t, tc.targetName, mode, wrapped, wrapped)
 				control := runCopilotNormalizationPacket(t, tc.targetName, mode, "Synthetic unwrapped control", wrapped)
 				assertCopilotTargetIdentity(t, got, tc.targetName, "")
-				if !bytes.Equal(got.metrics, control.metrics) {
-					t.Fatal("root input extraction changed the four derived metrics")
-				}
+				assertCopilotMetricMeasurementsEqual(t, got.metrics, control.metrics)
 				if len(got.spans) != 3 {
 					t.Fatalf("expected one root, LLM and tool; got %d spans", len(got.spans))
 				}
@@ -97,10 +96,13 @@ func TestCopilotInputAndNumericToolRegressionOTLP(t *testing.T) {
 				if attribute(llm.Attributes, "copilot.input.normalization").StringValue != nil {
 					t.Fatal("root-only normalization leaked onto the LLM")
 				}
-				for _, span := range []otlp.Span{llm, tool} {
-					if !bytes.Equal(span.TraceID, root.TraceID) || !bytes.Equal(span.ParentSpanID, root.SpanID) {
-						t.Fatal("operation identity or parent changed")
+				for _, span := range []otlp.Span{root, llm, tool} {
+					if hex.EncodeToString(span.TraceID) != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+						t.Fatal("native Trace ID changed")
 					}
+				}
+				if hex.EncodeToString(root.SpanID) != "bbbbbbbbbbbbbbbb" || hex.EncodeToString(llm.SpanID) != "cccccccccccccccc" || hex.EncodeToString(tool.SpanID) != "dddddddddddddddd" || !bytes.Equal(llm.ParentSpanID, root.SpanID) || !bytes.Equal(tool.ParentSpanID, llm.SpanID) {
+					t.Fatal("native operation identity or parent changed")
 				}
 				args := attribute(tool.Attributes, "gen_ai.tool.call.arguments")
 				result := attribute(tool.Attributes, "gen_ai.tool.call.result")
