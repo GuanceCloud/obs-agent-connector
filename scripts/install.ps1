@@ -272,7 +272,13 @@ try {
       if ($LASTEXITCODE -ne 0) { throw "Failed to stop the shared receiver before replacing its executable." }
     }
     elseif ($ReceiverResumeOwned) {
-      throw "The installed binary cannot safely stop the registered receiver service."
+      # The verified candidate can validate a paused owner left by a different
+      # receiver-capable binary. The core guard refuses active or uncertain state.
+      & $ExtractedConnectorPath receiver prepare-upgrade
+      if ($LASTEXITCODE -ne 0) {
+        throw "The installed binary cannot safely stop the registered receiver service."
+      }
+      $ReceiverUpgradePending = $true
     }
     [System.IO.File]::Replace($StagedBinary, $ConnectorPath, $null)
   }

@@ -475,6 +475,9 @@ func (s Service) checkOwner(p servicePaths) (*serviceDefinition, error) {
 	if !validServiceDigest(owner.ExecutableHash) || !validServiceDigest(owner.DefinitionHash) {
 		return nil, errors.New("invalid receiver service ownership digests")
 	}
+	if !filepath.IsAbs(owner.Executable) {
+		return nil, errors.New("invalid receiver service executable path")
+	}
 	if owner.ConfigPath != p.config {
 		return nil, fmt.Errorf("receiver service already belongs to a different config: %s", owner.ConfigPath)
 	}

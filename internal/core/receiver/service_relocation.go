@@ -56,7 +56,7 @@ func (s Service) registrationAbsent(p servicePaths) (bool, error) {
 	case "windows":
 		// ErrorCategory is stable across Windows display languages, unlike
 		// schtasks' localized missing-task and access-denied error messages.
-		script := "$ErrorActionPreference = 'Stop'; try { $null = Get-ScheduledTask -TaskName '" + p.id + "'; Write-Output 'registered' } catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { Write-Output 'not-found'; exit 0 }; throw }"
+		script := "$ErrorActionPreference = 'Stop'; $null = Get-Command Get-ScheduledTask -ErrorAction Stop; try { $null = Get-ScheduledTask -TaskName '" + p.id + "'; Write-Output 'registered' } catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { Write-Output 'not-found'; exit 0 }; throw }"
 		out, err = s.run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 		if err != nil {
 			return false, err

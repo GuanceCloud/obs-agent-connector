@@ -400,8 +400,14 @@ if [ -f "$INSTALL_DIR/$APP_NAME" ]; then
     receiver_old_capable=1
     receiver_upgrade_pending=1
   elif [ "$receiver_resume_owned" -eq 1 ]; then
-    echo "The installed binary cannot safely stop the registered receiver service." >&2
-    exit 1
+    # The checksum-verified candidate can validate a dormant owner left by a
+    # different development binary. With no --config, it follows that owner's
+    # recorded path and refuses active, registered, or unverified ownership.
+    if ! "$tmp_dir/$binary_name" receiver prepare-upgrade; then
+      echo "The installed binary cannot safely stop the registered receiver service." >&2
+      exit 1
+    fi
+    receiver_upgrade_pending=1
   fi
 fi
 mv -f "$staged_binary" "$INSTALL_DIR/$APP_NAME"

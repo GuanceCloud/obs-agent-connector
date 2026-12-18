@@ -127,7 +127,7 @@ func TestPausedServiceRelocationRetainsOwnerOnStartupFailure(t *testing.T) {
 
 func TestPausedServiceRelocationRefusesUnverifiedOwnership(t *testing.T) {
 	for _, platform := range []string{"darwin", "linux", "windows"} {
-		for _, scenario := range []string{"active-owner", "definition-present", "registered", "manager-error", "different-config", "different-platform", "invalid-digest"} {
+		for _, scenario := range []string{"active-owner", "definition-present", "registered", "manager-error", "different-config", "different-platform", "invalid-digest", "missing-executable", "relative-executable"} {
 			t.Run(platform+"/"+scenario, func(t *testing.T) {
 				s, recorder, p, _ := pausedRelocationService(t, platform)
 				body, err := os.ReadFile(p.owner)
@@ -165,6 +165,10 @@ func TestPausedServiceRelocationRefusesUnverifiedOwnership(t *testing.T) {
 					owner.Platform = "other"
 				case "invalid-digest":
 					owner.ExecutableHash = "invalid"
+				case "missing-executable":
+					owner.Executable = ""
+				case "relative-executable":
+					owner.Executable = "bin/obs-agent-connector"
 				}
 				body, err = json.MarshalIndent(owner, "", "  ")
 				if err != nil {
@@ -182,5 +186,37 @@ func TestPausedServiceRelocationRefusesUnverifiedOwnership(t *testing.T) {
 				assertNoServiceReregistration(t, recorder.calls[before:])
 			})
 		}
+	}
+}
+
+func TestWindowsRegistrationAbsenceRequiresAvailableManager(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		err          error
+		absent       bool
+	}{
+		{name: "missing task", output: "not-found", absent: true},
+		{name: "registered task", output: "registered"},
+		{name: "missing cmdlet", err: errors.New("Get-ScheduledTask is unavailable")},
+		{name: "access denied", err: errors.New("access denied")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Service{runner: func(name string, args ...string) ([]byte, error) {
+				if name != "powershell.exe" || len(args) == 0 {
+					t.Fatal("registration check did not use the Windows manager probe")
+				}
+				script := args[len(args)-1]
+				lookup := strings.Index(script, "Get-Command Get-ScheduledTask -ErrorAction Stop")
+				try := strings.Index(script, "try {")
+				if lookup < 0 || try <= lookup {
+					t.Fatal("missing manager could be caught as an absent task")
+				}
+				return []byte(tc.output), tc.err
+			}}
+			absent, err := s.registrationAbsent(servicePaths{platform: "windows", id: "fixture-receiver"})
+			if absent != tc.absent || (err != nil) != (tc.err != nil) {
+				t.Fatalf("absent=%t err=%v for manager result %q/%v", absent, err, tc.output, tc.err)
+			}
+		})
 	}
 }
