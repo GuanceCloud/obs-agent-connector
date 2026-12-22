@@ -1,0 +1,418 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "github-copilot"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.0.122-unstable.r48192117278.g64d038d"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "github.copilot",
+            "version": "1.0.122-unstable.r48192117278.g64d038d"
+          },
+          "spans": [
+            {
+              "traceId": "aaea0634213785fb7efc494e61ab23e5",
+              "spanId": "4fbf4b472a07927d",
+              "parentSpanId": "3d9c0ea37cbf8817",
+              "name": "chat gpt-4.1",
+              "kind": 2,
+              "startTimeUnixNano": "1797421302449000000",
+              "endTimeUnixNano": "1797421302476000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "8ae4abde-714c-4ee4-8c77-4edd790f2084"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "0"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "44cf401b-bd14-41e0-a495-d1016f77be3d"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"isolated fixture output\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": []
+            },
+            {
+              "traceId": "aaea0634213785fb7efc494e61ab23e5",
+              "spanId": "3d9c0ea37cbf8817",
+              "parentSpanId": "",
+              "name": "invoke_agent",
+              "kind": 0,
+              "startTimeUnixNano": "1797421302380000000",
+              "endTimeUnixNano": "1797421302493000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "8ae4abde-714c-4ee4-8c77-4edd790f2084"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_count",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"isolated fixture output\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": [
+                {
+                  "name": "github.copilot.user.message",
+                  "timeUnixNano": "1797421302380000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.user.message.source",
+                      "value": {
+                        "stringValue": "user"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.interaction_id",
+                      "value": {
+                        "stringValue": "44cf401b-bd14-41e0-a495-d1016f77be3d"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.turn_id",
+                      "value": {
+                        "stringValue": "0"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "d3f3e34f0577911cbaed778aceee4cbc",
+              "spanId": "38069de8b23f06c4",
+              "parentSpanId": "33f726549691b378",
+              "name": "chat gpt-4.1",
+              "kind": 2,
+              "startTimeUnixNano": "1797421302507000000",
+              "endTimeUnixNano": "1797421302521000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "8ae4abde-714c-4ee4-8c77-4edd790f2084"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "0"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "5b33575f-d492-41f3-a764-650ad6804b80"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"isolated fixture output\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": []
+            },
+            {
+              "traceId": "d3f3e34f0577911cbaed778aceee4cbc",
+              "spanId": "33f726549691b378",
+              "parentSpanId": "",
+              "name": "invoke_agent",
+              "kind": 0,
+              "startTimeUnixNano": "1797421302503000000",
+              "endTimeUnixNano": "1797421302525000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "8ae4abde-714c-4ee4-8c77-4edd790f2084"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_count",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"isolated fixture output\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": [
+                {
+                  "name": "github.copilot.user.message",
+                  "timeUnixNano": "1797421302503000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.user.message.source",
+                      "value": {
+                        "stringValue": "user"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.interaction_id",
+                      "value": {
+                        "stringValue": "5b33575f-d492-41f3-a764-650ad6804b80"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.turn_id",
+                      "value": {
+                        "stringValue": "0"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

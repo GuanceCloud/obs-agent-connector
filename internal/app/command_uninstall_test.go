@@ -75,7 +75,7 @@ func TestUninstallDryRun(t *testing.T) {
 	for _, expected := range []string{
 		"Uninstall plan:",
 		"Binary         : " + executablePath,
-		"Built-in Agents: Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. Remove managed config, logs, and state.",
+		"Built-in Agents: Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, copilot-cli, copilot-vscode, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. Remove managed config, logs, and state.",
 		"Config         : remove " + configPath,
 		"Shell PATH     : remove managed entry from " + zshrcPath,
 	} {
@@ -178,7 +178,7 @@ func TestUninstallRemovesAllBuiltInAdaptersAndManagedFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configRoot, "config.json"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, adapter := range []string{"claude", desktop.Name, "codebuddy", "codex", "cursor", "dcode", "grok", "kiro"} {
+	for _, adapter := range []string{"claude", desktop.Name, "codebuddy", "codex", "copilot-cli", "copilot-vscode", "cursor", "dcode", "grok", "kiro"} {
 		dir := filepath.Join(configRoot, adapter)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)

@@ -182,6 +182,9 @@ func editAgentConfig(target string, args []string) error {
 	if err := writeConfig(configPath, next); err != nil {
 		return fmt.Errorf("write %s runtime config: %w", p.Name, err)
 	}
+	if err := syncBuiltinRuntime(p); err != nil {
+		return err
+	}
 
 	fmt.Printf("Updated %s config in %s\n", p.Name, agent.DisplayPath(configPath))
 	return nil

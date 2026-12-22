@@ -3,6 +3,7 @@ package otlp
 import (
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 
@@ -388,17 +389,22 @@ func anyValue(value any) AnyValue {
 		v := current
 		return AnyValue{IntValue: &v}
 	case json.Number:
-		if v, err := current.Int64(); err == nil {
-			return AnyValue{IntValue: &v}
-		}
-		// Preserve integer literals outside the OTLP int64 range as text.
-		// Passing them through float64 can round them to a different value.
 		text := current.String()
-		if strings.ContainsAny(text, ".eE") {
-			if v, err := current.Float64(); err == nil {
-				return AnyValue{DoubleValue: &v}
+		if json.Valid([]byte(text)) {
+			if v, err := current.Int64(); err == nil {
+				return AnyValue{IntValue: &v}
+			}
+			// Do not round an integer outside OTLP's signed 64-bit range.
+			if strings.ContainsAny(text, ".eE") {
+				if v, err := current.Float64(); err == nil && !math.IsInf(v, 0) && !math.IsNaN(v) {
+					mantissa, _, _ := strings.Cut(strings.ToLower(text), "e")
+					if v != 0 || !strings.ContainsAny(mantissa, "123456789") {
+						return AnyValue{DoubleValue: &v}
+					}
+				}
 			}
 		}
+		// Preserve values that cannot be represented safely by OTLP.
 		return AnyValue{StringValue: &text}
 	case float64:
 		if current == float64(int64(current)) {

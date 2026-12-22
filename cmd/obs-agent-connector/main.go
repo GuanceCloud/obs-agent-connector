@@ -8,6 +8,7 @@ import (
 	claudehook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/hook"
 	codebuddyhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codebuddy/hook"
 	codexhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/hook"
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/activation"
 	cursorhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/hook"
 	dcodehook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/dcode/hook"
 	grokhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/hook"
@@ -20,6 +21,12 @@ import (
 )
 
 func main() {
+	if activation.IsRuntimeShim(os.Args[0]) {
+		os.Exit(activation.RuntimeShim(os.Args[1:]))
+	}
+	if len(os.Args) >= 3 && os.Args[1] == "internal" && os.Args[2] == "copilot-launch" {
+		os.Exit(activation.RunCLI(os.Args[3:]))
+	}
 	if len(os.Args) >= 3 && os.Args[1] == "hook" {
 		switch os.Args[2] {
 		case "pi":

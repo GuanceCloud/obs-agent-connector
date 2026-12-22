@@ -10,22 +10,27 @@ Supported Agents:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
 - `dsh`
+- `grok`
 - `hermes`
 - `kiro`
 - `mimo`
+- `omp`
 - `opencode`
 - `openclaw`
 - `pi`
 - `qoder`
+- `qwenwork-cn`
 - `workbuddy`
 
 Notes:
 
 - `qoder` automatically detects global vs CN layouts
-- Windows currently supports `claude`, `claude-desktop`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `kiro`, `mimo`, `opencode`, `openclaw`, `pi`, `qoder`, and `workbuddy`
+- Windows currently supports `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
 
 ## Install obs-agent-connector
 
@@ -193,7 +198,7 @@ The output includes:
 
 If the version cannot be derived from the local layout or plugin manifest, the version column shows `-`.
 
-Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, and WorkBuddy use built-in runtimes. Other Agents use their external plugins.
+Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy use built-in runtimes. Other Agents use their external plugins.
 
 ## `status`
 
@@ -250,7 +255,7 @@ Notes:
 - `list` prints the current managed `gtrace.json` values
 - `edit` merges the supplied values into the existing config and rewrites the file
 - built-in adapters write `~/.obs-agent-connector/<agent>/gtrace.json`; an existing Agent-local config is used as the migration source when necessary
-- supported Agents: `claude`, `codebuddy`, `codex`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, and `workbuddy`
+- supported Agents: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `pi`, `opencode`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` and `openclaw` are not supported by this command
 
 ## `discover`
@@ -457,16 +462,7 @@ Parameters:
 Notes:
 
 - these commands update the Agent runtime config in place
-- currently supported:
-  - `claude`
-  - `claude-desktop`
-  - `codebuddy`
-  - `codex`
-  - `cursor`
-  - `dcode`
-  - `kiro`
-  - `qoder`
-  - `openclaw`
+- currently supported: `claude`, `claude-desktop`, `codebuddy`, `codex`, `copilot-cli`, `copilot-vscode`, `cursor`, `dcode`, `dsh`, `grok`, `kiro`, `mimo`, `omp`, `openclaw`, `opencode`, `pi`, `qoder`, `qwenwork-cn`, and `workbuddy`
 - `hermes` is not supported because its runtime config is YAML, not the JSON `enabled` structure handled by this CLI
 
 ## `remove`
@@ -493,7 +489,7 @@ Parameters:
 
 Notes:
 
-- built-in removal deletes connector-owned user files. `remove claude-desktop` removes the machine policy and runtime and keeps the per-user configuration.
+- built-in removal deletes connector-owned user files. Antigravity keeps its managed configuration and upload state unless `--purge-config` is supplied. `remove claude-desktop` removes the machine policy and runtime and keeps the per-user configuration.
 - legacy Agent-local and external plugin configuration is kept unless `--purge-config` is supplied
 - `remove` accepts a single Agent target only
 - `remove claude` and `remove codebuddy` preserve unrelated entries in their settings files. If Desktop Hooks remain, `remove claude` keeps Claude's shared upload ledger and `state_dir`.
@@ -543,8 +539,12 @@ Supported Agents on Windows:
 - `claude-desktop`
 - `codebuddy`
 - `codex`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
+- `dsh`
+- `grok`
 - `kiro`
 - `mimo`
 - `omp`
@@ -552,6 +552,7 @@ Supported Agents on Windows:
 - `opencode`
 - `openclaw`
 - `qoder`
+- `qwenwork-cn`
 - `workbuddy`
 
 Notes:
@@ -559,6 +560,23 @@ Notes:
 - built-in adapters register the current connector executable directly. Claude Desktop registers machine Hooks with administrator authorization.
 - external plugins use the PowerShell installer from the configured OSS or GitHub source
 - unsupported Agents return a friendly error
+
+## GitHub Copilot Notes
+
+Use `copilot-cli` for GitHub Copilot CLI and `copilot-vscode` for the new VS Code Copilot Harness. The old Local harness is excluded. Each target has separate configuration, upload credentials, Agent identity, enabled state and reported `agent_runtime`. Install only the target you need, or install both:
+
+```bash
+obs-agent-connector install copilot-cli
+obs-agent-connector install copilot-vscode
+```
+
+The CLI target adds a marked launch function to supported Shell profiles. The VS Code target configures its Copilot-specific native runtime path and defaults an unset title strategy to `activeAgent`; it does not edit Shell profiles. Neither target modifies `~/.copilot/settings.json`. These launchers enable native HTTPS OTLP and content capture only in their selected child process, followed by each adapter's privacy policy. Explicit personal or enterprise privacy restrictions are respected and can prevent native body export even with connector `preview` or `full`. The parent Shell and editor receive no connector exporter environment; descendant tools, MCP servers and Agents can still inherit the Copilot environment.
+
+Both targets share one receiver process and port, with independent `/agents/copilot-cli` and `/agents/copilot-vscode` routes. The receiver starts automatically on demand and adapts native telemetry to GTrace. No collection Hook, native JSONL reader or durable telemetry queue is installed.
+
+Open a new terminal window or tab for the CLI; restarting Copilot in the same terminal does not load the launch function. Fully quit and reopen VS Code for the Harness runtime-path change. Updates preserve each target's GTrace and user settings while refreshing generated launchers and target fingerprints. Removal restores only the selected target's still-owned product entries and unregisters only its receiver consumer. The other target keeps working. Close old terminals after CLI removal to unload their function.
+
+See [Copilot setup and validation](product-research/copilot.md) for target selection, recovery, resource limits and pending platform/GUI acceptance, and [Shared OTLP receiver](receiver.md) for listener configuration and service lifecycle.
 
 ## Qoder Notes
 

@@ -26,11 +26,12 @@ type RemoveResult struct {
 }
 
 type RemoveOptions struct {
-	PurgeConfig      bool
-	PurgeState       bool
-	PurgeManaged     bool
-	ConnectorOnly    bool
-	KeepClaudeLedger bool
+	PurgeConfig             bool
+	PurgeState              bool
+	PurgeManaged            bool
+	ConnectorOnly           bool
+	KeepClaudeLedger        bool
+	SharedReceiverReconcile func(configFile, executable string) error
 }
 
 func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, error) {
@@ -62,6 +63,8 @@ func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, e
 		result, err = removeCodeBuddy(home, options)
 	case "codex":
 		result, err = removeCodex(home, options)
+	case "copilot-cli", "copilot-vscode":
+		result, err = removeCopilot(home, adapter, options)
 	case "cursor":
 		result, err = removeCursor(home, options)
 	case "dcode":

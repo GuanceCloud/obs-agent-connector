@@ -27,6 +27,8 @@ func TestDiscoverInstallsHermesIntoSelectedHome(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HERMES_HOME", profile)
+	t.Setenv("COPILOT_BINARY", filepath.Join(bin, "missing-copilot"))
+	t.Setenv("COPILOT_VSCODE_APP", filepath.Join(home, "missing-code.app"))
 	t.Setenv("PATH", bin)
 	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", filepath.Join(home, "connector.json"))
 	t.Setenv("OBS_AGENT_CONNECTOR_PLUGIN_SOURCE", "oss")
@@ -67,7 +69,7 @@ func TestDiscoverInstallsHermesIntoSelectedHome(t *testing.T) {
 		err = discover([]string{"--yes", "--endpoint", "https://example.invalid", "--x-token", "test-token", "--static-base", server.URL})
 	})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("discover failed: %v; output: %s", err, output)
 	}
 	data, err := os.ReadFile(capture)
 	if err != nil || string(data) != profile {
