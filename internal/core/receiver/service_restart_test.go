@@ -290,7 +290,11 @@ func TestServiceMissingRegistrationOrChangedDefinitionReinstalls(t *testing.T) {
 					if platform == "linux" {
 						old = strings.Replace(string(desired.body), "RestartSec=5", "RestartSec=6", 1)
 					} else if platform == "windows" {
-						old = strings.Replace(string(desired.body), "Managed by obs-agent-connector", "Managed by an earlier obs-agent-connector", 1)
+						// Earlier connector versions wrote UTF-8 task files. Decode
+						// first so the old-template fixture actually differs.
+						old = decodedServiceDefinition(t, platform, desired.body)
+						old = strings.Replace(old, `encoding="UTF-16"`, `encoding="UTF-8"`, 1)
+						old = strings.Replace(old, "Managed by obs-agent-connector", "Managed by an earlier obs-agent-connector", 1)
 					}
 					owner, err := s.checkOwner(p)
 					if err != nil || owner == nil {

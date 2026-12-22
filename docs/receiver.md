@@ -49,6 +49,42 @@ obs-agent-connector receiver configure --listen 127.0.0.1:24318
 The configured address is reused after restart and upgrade. A port conflict is
 an error; the receiver does not silently choose another port.
 
+### Listener conflicts
+
+If initial service startup reports that `127.0.0.1:14318` is already in use,
+inspect the listener with the command for your operating system. Use the saved
+port shown by `receiver status` if it differs from the default.
+
+macOS:
+
+```bash
+lsof -nP -iTCP:14318 -sTCP:LISTEN
+```
+
+Linux:
+
+```bash
+ss -ltnp 'sport = :14318'
+```
+
+Windows PowerShell:
+
+```powershell
+Get-NetTCPConnection -LocalPort 14318 -State Listen | Select-Object LocalAddress, LocalPort, OwningProcess
+```
+
+To retry a first Copilot installation, choose a free local port, save it without
+manual receiver demand, and run installation again:
+
+```bash
+obs-agent-connector receiver configure --listen 127.0.0.1:24318 --enabled=false
+obs-agent-connector install copilot-cli
+```
+
+`24318` is an example and must be available. `--enabled=false` leaves manual
+receiver demand off; the enabled Copilot consumer starts the service
+automatically. Use `install copilot-vscode` instead for the new VS Code Harness.
+
 ## Protocol and signal destinations
 
 | Signal | Receiver path | Default destination path |
@@ -189,9 +225,20 @@ fingerprint, queue usage, and request outcomes. It excludes payloads and secrets
 One user owns one shared receiver service. Its manager is launchd on macOS,
 systemd's user manager on Linux, or Task Scheduler on Windows. An active user
 service manager/session is required. Linux operation after logout depends on
-the user's systemd/linger configuration; Windows startup uses a user logon task.
-Service-manager restart rules handle process failures without an additional
-connector watchdog process.
+the user's systemd/linger configuration. Windows uses a least-privilege user
+logon task with an additional one-minute repeating trigger. Task Scheduler
+ignores that trigger while the existing instance is running, so it does not
+launch another connector process or interrupt healthy work. After a process
+exit, the next scheduled attempt starts it again while the user is logged on.
+Scheduling delays and an unavailable user session can delay recovery. A running
+but unresponsive process requires explicit reconciliation.
+
+Windows restart and removal suspend task triggers before ending the process.
+Restart re-enables the same task; stop, upgrade pause and removal unregister it,
+so automatic recovery cannot undo an intentional shutdown. Explicit
+reconciliation also restores a disabled recovery schedule for a healthy owned
+receiver without restarting that process. No additional connector watchdog
+process is installed; macOS and Linux retain their service-manager restart rules.
 
 ```bash
 obs-agent-connector receiver disable

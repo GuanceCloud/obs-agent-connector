@@ -25,6 +25,12 @@ type serviceCommandRecorder struct {
 func (r *serviceCommandRecorder) run(name string, args ...string) ([]byte, error) {
 	line := name + " " + strings.Join(args, " ")
 	r.calls = append(r.calls, line)
+	if name == "powershell.exe" && strings.Contains(line, "Get-Command Get-ScheduledTask -ErrorAction Stop") {
+		if r.registered {
+			return []byte("registered"), nil
+		}
+		return []byte("not-found"), nil
+	}
 	if strings.Contains(line, " print ") || strings.Contains(line, "/Query") || strings.Contains(line, " show ") {
 		if !r.registered {
 			return []byte("not-found"), errors.New("not registered")
@@ -64,7 +70,7 @@ func testUserService(t *testing.T, platform string) (Service, *serviceCommandRec
 		t.Fatal(err)
 	}
 	r := &serviceCommandRecorder{}
-	s := Service{ConfigPath: config, Executable: executable, platform: platform, homeDir: home, userID: "501", runner: r.run, ready: func(Config) error { return nil }}
+	s := Service{ConfigPath: config, Executable: executable, platform: platform, homeDir: home, userID: "501", runner: r.run, ready: func(Config) error { return nil }, listenCheck: func(string) error { return nil }}
 	return s, r
 }
 
@@ -80,7 +86,8 @@ func TestServiceLifecycleUsesUserManagers(t *testing.T) {
 				t.Fatal("missing owned service files")
 			}
 			body, _ := os.ReadFile(p.definition)
-			if !strings.Contains(string(body), "receiver") || !strings.Contains(string(body), "config") {
+			definition := decodedServiceDefinition(t, platform, body)
+			if !strings.Contains(definition, "receiver") || !strings.Contains(definition, "config") {
 				t.Fatal("service definition is missing receiver invocation")
 			}
 			if platform == "linux" && !strings.Contains(strings.Join(r.calls, "\n"), "systemctl --user enable --now") {
@@ -372,9 +379,14 @@ func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
 			if err := s.Reconcile(); err != nil {
 				t.Fatal(err)
 			}
-			if len(r.calls) != before {
+			allowed := ""
+			if platform == "windows" {
+				allowed = "schtasks.exe /Change /TN " + p.id + " /ENABLE"
+			}
+			if strings.Join(r.calls[before:], "\n") != allowed {
 				t.Fatal("same executable content restarted the service")
 			}
+			before = len(r.calls)
 			changed := []byte("updated binary at the same path")
 			replace(changed)
 			if err := s.Reconcile(); err != nil {
@@ -393,7 +405,7 @@ func TestServiceReconcileRefreshesChangedExecutable(t *testing.T) {
 			if err := s.Reconcile(); err != nil {
 				t.Fatal(err)
 			}
-			if len(r.calls) != before {
+			if strings.Join(r.calls[before:], "\n") != allowed {
 				t.Fatal("updated service restarted again without another binary change")
 			}
 			if err := s.Stop(); err != nil {

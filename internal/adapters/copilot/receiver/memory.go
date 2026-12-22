@@ -12,7 +12,6 @@ import (
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/buildinfo"
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/native"
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/metrics"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/otlp"
 	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
@@ -439,7 +438,7 @@ func (r *engine) prepareOne() (bool, error) {
 	for _, span := range spans {
 		spanIDs = append(spanIDs, span.SpanID)
 	}
-	b := &batch{ID: rootID + "/" + digest(encoded(spanIDs)), Privacy: collector.Revision(), TracePayload: proto.EncodeExportTraceServiceRequest(otlp.SpansToProtoRequest(spans)), MetricsPayload: proto.EncodeExportMetricsServiceRequest(otlp.MetricsToProtoRequest(metrics.Build(spans))), Deadline: now.Add(r.o.BatchTimeout), Next: now}
+	b := &batch{ID: rootID + "/" + digest(encoded(spanIDs)), Privacy: collector.Revision(), TracePayload: proto.EncodeExportTraceServiceRequest(otlp.SpansToProtoRequest(spans)), MetricsPayload: proto.EncodeExportMetricsServiceRequest(otlp.MetricsToProtoRequest(buildMetrics(spans))), Deadline: now.Add(r.o.BatchTimeout), Next: now}
 	owned := []string{}
 	var released int64
 	for id, sr := range snapshot {

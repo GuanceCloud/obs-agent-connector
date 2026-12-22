@@ -34,7 +34,10 @@ func TestUserServiceRetainsSelectedConnectorPrivacyConfig(t *testing.T) {
 			} else {
 				// Inspect decoded XML text so ampersands/spaces must survive
 				// both the launchd and Task Scheduler serialization layers.
-				decoder := xml.NewDecoder(strings.NewReader(string(body)))
+				decoded := decodedServiceDefinition(t, platform, body)
+				// The bytes have already been transcoded to UTF-8 for Go's XML reader.
+				decoded = strings.Replace(decoded, `encoding="UTF-16"`, `encoding="UTF-8"`, 1)
+				decoder := xml.NewDecoder(strings.NewReader(decoded))
 				var text strings.Builder
 				for {
 					token, err := decoder.Token()

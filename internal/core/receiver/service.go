@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 const serviceOwner = "obs-agent-connector-receiver"
@@ -28,13 +29,14 @@ const serviceOwner = "obs-agent-connector-receiver"
 // Service manages one receiver per operating-system user. Its configuration is
 // independent of Agent installation and may live outside the default directory.
 type Service struct {
-	ConfigPath string
-	Executable string
-	platform   string
-	homeDir    string
-	userID     string
-	runner     func(string, ...string) ([]byte, error)
-	ready      func(Config) error
+	ConfigPath  string
+	Executable  string
+	platform    string
+	homeDir     string
+	userID      string
+	runner      func(string, ...string) ([]byte, error)
+	ready       func(Config) error
+	listenCheck func(string) error
 }
 
 type ServiceStatus struct {
@@ -94,7 +96,15 @@ func (s Service) Reconcile() error {
 	if err != nil {
 		return err
 	}
-	if owner == nil && s.registered(p) {
+	if p.platform == "windows" && (owner == nil || owner.Paused) {
+		absent, probeErr := s.registrationAbsent(p)
+		if probeErr != nil {
+			return fmt.Errorf("verify receiver task before registration: %w", probeErr)
+		}
+		if !absent {
+			return errors.New("receiver service name is already registered without active connector ownership")
+		}
+	} else if owner == nil && s.registered(p) {
 		return errors.New("receiver service name is already registered without connector ownership")
 	}
 	definition, err := s.definition(p)
@@ -103,9 +113,29 @@ func (s Service) Reconcile() error {
 	}
 	hash := sha256.Sum256(definition)
 	definitionHash := hex.EncodeToString(hash[:])
+	if owner == nil || owner.Paused {
+		// Check only a first start or a stopped service, before creating its
+		// definition or ownership record. A healthy owned receiver already
+		// occupies its address and must keep its existing fast path below.
+		check := s.listenCheck
+		if check == nil {
+			check = checkListenAddress
+		}
+		if err = check(cfg.Listen); err != nil {
+			return &ListenAddressError{Address: cfg.Listen, ConfigPath: p.config, Err: err}
+		}
+	}
 	if owner != nil && !owner.Paused {
 		if owner.DefinitionHash == definitionHash && fileExists(p.definition) {
 			if owner.ExecutableHash == executableHash && s.probeReady(cfg, 300*time.Millisecond) == nil {
+				if p.platform == "windows" {
+					// A failed stop/restart can leave an otherwise healthy task
+					// disabled. Explicit reconciliation must restore its recovery
+					// schedule without replacing the running receiver instance.
+					if _, err = s.run("schtasks.exe", "/Change", "/TN", p.id, "/ENABLE"); err != nil {
+						return fmt.Errorf("enable receiver recovery task: %w", err)
+					}
+				}
 				return nil
 			}
 			if s.registered(p) {
@@ -585,6 +615,11 @@ func (s Service) restart(p servicePaths) error {
 		_, err := s.run("systemctl", "--user", "restart", p.id)
 		return err
 	case "windows":
+		// Suspend periodic recovery before stopping the old process. Otherwise a
+		// trigger can race with an intentional restart or executable replacement.
+		if _, err := s.run("schtasks.exe", "/Change", "/TN", p.id, "/DISABLE"); err != nil {
+			return err
+		}
 		// End can fail for an already idle task. Confirm that the task stopped
 		// before running it again, retaining its existing trigger and definition.
 		_, endErr := s.run("schtasks.exe", "/End", "/TN", p.id)
@@ -595,6 +630,9 @@ func (s Service) restart(p servicePaths) error {
 			return errors.New("receiver scheduled task did not stop")
 		}
 		if err := waitServiceStopped(p.config); err != nil {
+			return err
+		}
+		if _, err := s.run("schtasks.exe", "/Change", "/TN", p.id, "/ENABLE"); err != nil {
 			return err
 		}
 		_, err := s.run("schtasks.exe", "/Run", "/TN", p.id)
@@ -619,11 +657,19 @@ func (s Service) unload(p servicePaths) error {
 		}
 		return waitServiceStopped(p.config)
 	case "windows":
-		if !s.registered(p) {
+		absent, err := s.registrationAbsent(p)
+		if err != nil {
+			return fmt.Errorf("verify receiver task before stopping recovery: %w", err)
+		}
+		if absent {
 			return nil
 		}
-		// Deletion removes the logon trigger; End stops an active task. A task
-		// that is already idle may report an End error, so verify its deletion.
+		// Stop future triggers before ending the process. Deliberate stop,
+		// disable, upgrade and removal must never be undone by crash recovery.
+		if _, err := s.run("schtasks.exe", "/Change", "/TN", p.id, "/DISABLE"); err != nil {
+			return err
+		}
+		// An idle task may report an End error, so verify its state and deletion.
 		_, endErr := s.run("schtasks.exe", "/End", "/TN", p.id)
 		if _, err := s.run("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; $deadline = [DateTime]::UtcNow.AddSeconds(5); do { $t = Get-ScheduledTask -TaskName '"+p.id+"'; if ($t.State -ne 'Running') { exit 0 }; Start-Sleep -Milliseconds 100 } while ([DateTime]::UtcNow -lt $deadline); exit 2"); err != nil {
 			if endErr != nil {
@@ -675,14 +721,30 @@ func (s Service) definition(p servicePaths) ([]byte, error) {
 			return nil, errors.New("cannot resolve user for receiver scheduled task")
 		}
 		args := "receiver run --config " + quoteWindowsServiceArg(p.config) + " --connector-config " + quoteWindowsServiceArg(p.connectorConfig)
-		return []byte(`<?xml version="1.0" encoding="UTF-8"?>
+		// RestartOnFailure alone does not reliably restart a terminated action.
+		// A repeating trigger retries once a minute; IgnoreNew prevents another
+		// process while healthy. Its fixed UTC anchor keeps reconciliation stable,
+		// and omitting Duration allows recovery throughout a long login session.
+		definition := `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Description>Managed by obs-agent-connector</Description></RegistrationInfo>
-<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>` + escape(username) + `</UserId></LogonTrigger></Triggers>
+<Triggers>
+<LogonTrigger><Enabled>true</Enabled><UserId>` + escape(username) + `</UserId></LogonTrigger>
+<TimeTrigger><StartBoundary>2000-01-01T00:00:00Z</StartBoundary><Enabled>true</Enabled><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
+</Triggers>
 <Principals><Principal id="Author"><UserId>` + escape(username) + `</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Enabled>true</Enabled><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>
 <Actions Context="Author"><Exec><Command>` + escape(p.executable) + `</Command><Arguments>` + escape(args) + `</Arguments></Exec></Actions></Task>
-`), nil
+`
+		// Task Scheduler reads file-based XML as UTF-16. Include its byte-order
+		// mark and preserve non-ASCII account, executable and config paths.
+		encoded := utf16.Encode([]rune(definition))
+		body := make([]byte, 2, 2+len(encoded)*2)
+		body[0], body[1] = 0xff, 0xfe
+		for _, unit := range encoded {
+			body = append(body, byte(unit), byte(unit>>8))
+		}
+		return body, nil
 	}
 	return nil, errors.New("unsupported receiver service manager")
 }

@@ -246,11 +246,17 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 					call.ExtraAttributes[name] = privacy.Text(value, 256)
 				}
 			}
-			if hasAbort(record) {
+			aborted := hasAbort(record)
+			if aborted || hasReason(a, cancelled) {
+				cancelReason := "cancelled"
+				if aborted {
+					cancelReason = "user_cancelled"
+				}
 				turn.FinalStatus = model.FinalStatusCancelled
 				turn.ErrorType = ""
-				turn.Reason = "user_cancelled"
-				call.Status, call.ErrorType, call.Reason = "cancelled", "", "user_cancelled"
+				turn.Reason = cancelReason
+				call.Status, call.ErrorType, call.Reason = "cancelled", "", cancelReason
+				call.AnnotateSpan = annotateCancellation
 			}
 			// Native OTel uses seconds for this GenAI latency attribute.
 			if seconds := number(a["gen_ai.response.time_to_first_chunk"]); seconds > 0 && !math.IsInf(seconds, 0) {
@@ -367,6 +373,9 @@ func normalize(root Record, children []Record, all map[string]Record, options Op
 		// Most runtime Skill events are on chat/invocation spans and do not
 		// identify a tool. Preserve the evidence without inventing a tool parent.
 		turn.ExtraAttributes["copilot.skill.invoked"] = skillNames
+	}
+	if turn.FinalStatus == model.FinalStatusCancelled {
+		turn.AnnotateSpan = annotateCancellation
 	}
 	return turn, turn.ObservedContent || len(turn.LLMCalls) > 0 || len(turn.ToolCalls) > 0 || turn.InputLength > 0 || turn.OutputLength > 0 || turn.ErrorType != "" || turn.FinalStatus == model.FinalStatusCancelled
 }

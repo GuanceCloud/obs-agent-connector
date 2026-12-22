@@ -69,7 +69,7 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 			harness = old.Harness.Path
 		}
 		if harness == "" && len(settings) > 0 {
-			harness = discoverCopilotHarnessRuntime(o.Home, o.GOOS, settings, previous)
+			harness = discoverCopilotHarnessRuntime(o.Home, o.GOOS, settings, previous, o.VSCodeCommand)
 		}
 	}
 	capture := func(path string) (*activation.Target, error) {
@@ -128,7 +128,7 @@ func prepareCopilotTargets(o CopilotOptions, previous copilotRegistration, setti
 	return c, h, nil
 }
 
-func discoverCopilotHarnessRuntime(home, goos string, settings []string, previous copilotRegistration) string {
+func discoverCopilotHarnessRuntime(home, goos string, settings []string, previous copilotRegistration, selectedCommand ...string) string {
 	// Respect a user-selected runtime. A connector-owned shim points back to its
 	// separately recorded native target, never to the connector recursively.
 	for _, path := range settings {
@@ -164,6 +164,23 @@ func discoverCopilotHarnessRuntime(home, goos string, settings []string, previou
 	}
 	apps := []string{}
 	explicitApp := strings.TrimSpace(os.Getenv("COPILOT_VSCODE_APP"))
+	if goos == "windows" && explicitApp == "" && len(selectedCommand) > 0 {
+		command := strings.TrimSpace(selectedCommand[0])
+		if base, selected := windowsCopilotCommandAppBase(command); selected {
+			if base == "" {
+				return ""
+			}
+			if len(settings) == 1 {
+				settingPath := strings.ToLower(filepath.ToSlash(settings[0]))
+				isInsiders := strings.Contains(settingPath, "/code - insiders/")
+				isDefaultVariant := isInsiders || strings.Contains(settingPath, "/code/user/")
+				if isDefaultVariant && isInsiders != strings.EqualFold(filepath.Base(command), "code-insiders.cmd") {
+					return ""
+				}
+			}
+			return copilotHarnessRuntimeAtApp(base, goos, arch)
+		}
+	}
 	if explicitApp != "" {
 		apps = []string{explicitApp}
 	} else {
@@ -185,10 +202,6 @@ func discoverCopilotHarnessRuntime(home, goos string, settings []string, previou
 			apps = []string{"/usr/share/code", "/usr/share/code-insiders", "/usr/lib/code", "/usr/lib/code-insiders", "/opt/visual-studio-code", "/snap/code/current/usr/share/code"}
 		}
 	}
-	nativeOS := goos
-	if nativeOS == "windows" {
-		nativeOS = "win32"
-	}
 	for _, app := range apps {
 		if len(settings) == 1 {
 			settingPath := strings.ToLower(filepath.ToSlash(settings[0]))
@@ -202,14 +215,25 @@ func discoverCopilotHarnessRuntime(home, goos string, settings []string, previou
 		if goos == "darwin" {
 			base = filepath.Join(app, "Contents", "Resources", "app")
 		}
-		for _, modules := range []string{"node_modules.asar.unpacked", "node_modules"} {
-			candidate := filepath.Join(base, modules, "@microsoft", "copilot-sdk-"+nativeOS+"-"+arch, "prebuilds", nativeOS+"-"+arch, "copilot-runtime")
-			if goos == "windows" {
-				candidate += ".exe"
-			}
-			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
-				return candidate
-			}
+		if candidate := copilotHarnessRuntimeAtApp(base, goos, arch); candidate != "" {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func copilotHarnessRuntimeAtApp(base, goos, arch string) string {
+	nativeOS := goos
+	if nativeOS == "windows" {
+		nativeOS = "win32"
+	}
+	for _, modules := range []string{"node_modules.asar.unpacked", "node_modules"} {
+		candidate := filepath.Join(base, modules, "@microsoft", "copilot-sdk-"+nativeOS+"-"+arch, "prebuilds", nativeOS+"-"+arch, "copilot-runtime")
+		if goos == "windows" {
+			candidate += ".exe"
+		}
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+			return candidate
 		}
 	}
 	return ""
@@ -323,7 +347,7 @@ func copilotScopedSettingsFiles(o CopilotOptions, home, goos string, previous co
 	// silently make Insiders run a different installation's bundled runtime.
 	paths := CopilotVSCodeSettingsFiles(home, goos)
 	for _, path := range paths {
-		if discoverCopilotHarnessRuntime(home, goos, []string{path}, copilotRegistration{}) != "" {
+		if discoverCopilotHarnessRuntime(home, goos, []string{path}, copilotRegistration{}, o.VSCodeCommand) != "" {
 			return []string{path}
 		}
 	}

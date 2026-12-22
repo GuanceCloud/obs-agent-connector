@@ -19,6 +19,7 @@ type CopilotOptions struct {
 	GOOS                     string
 	CLIProfileFiles          []string
 	CLICommand               string
+	VSCodeCommand            string
 	HarnessCommand           string
 	SharedReceiverConfigFile string
 	StartSharedReceiver      func(configFile, executable string) error

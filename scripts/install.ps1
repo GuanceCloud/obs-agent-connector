@@ -280,7 +280,7 @@ try {
       }
       $ReceiverUpgradePending = $true
     }
-    [System.IO.File]::Replace($StagedBinary, $ConnectorPath, $null)
+    [System.IO.File]::Replace($StagedBinary, $ConnectorPath, [NullString]::Value)
   }
   else {
     [System.IO.File]::Move($StagedBinary, $ConnectorPath)

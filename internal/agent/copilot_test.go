@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestCopilotDefinitionAndVersionBaseline(t *testing.T) {
@@ -70,6 +74,50 @@ func TestCopilotCLIVersionOutputWithTrailingPeriod(t *testing.T) {
 	}
 	if !copilotCommandVersionAtLeast(command, MinimumCopilotCLIVersion) {
 		t.Fatal("actual CLI version output not recognized")
+	}
+}
+
+func TestCopilotCLIProbeErrorsDoNotClaimAnOldVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixtures; native Windows cold-start acceptance is separate")
+	}
+	for _, test := range []struct {
+		name, body, message string
+	}{
+		{"old", "printf 'GitHub Copilot CLI 1.0.116.\\n'", "1.0.117 or later is required"},
+		{"unrecognized", "printf 'unexpected version response\\n'", "cannot determine GitHub Copilot CLI version: version probe returned an unrecognized version"},
+		{"failed", "exit 12", "cannot determine GitHub Copilot CLI version: run version probe: exit status 12"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			command := filepath.Join(t.TempDir(), "copilot")
+			if err := os.WriteFile(command, []byte("#!/bin/sh\n"+test.body+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("COPILOT_BINARY", command)
+			if _, err := resolveCopilotInstall(Get("copilot-cli")); err == nil || !strings.Contains(err.Error(), test.message) {
+				t.Fatalf("unexpected version failure: %v", err)
+			}
+		})
+	}
+}
+
+func TestCopilotVersionProbeDeadlineIsBoundedAndExplicit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX native-process timeout fixture")
+	}
+	command := filepath.Join(t.TempDir(), "copilot")
+	// exec keeps the probe in one process so cancellation cannot leave a sleep
+	// subprocess holding the output pipe open after its parent has been killed.
+	if err := os.WriteFile(command, []byte("#!/bin/sh\nexec sleep 10\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err := copilotCommandVersionWithTimeout(command, 20*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "version probe timed out after 20ms") {
+		t.Fatalf("timeout lost its cause or diagnostic: %v", err)
+	}
+	if time.Since(started) > 2*time.Second {
+		t.Fatal("timed-out probe did not terminate promptly")
 	}
 }
 

@@ -91,7 +91,7 @@ func TestPausedServiceRelocationWaitsForActiveDemandAndReadiness(t *testing.T) {
 				t.Fatal("successful relocation did not retain config/user ownership")
 			}
 			definition, err := os.ReadFile(p.definition)
-			if err != nil || !strings.Contains(string(definition), newExecutable) {
+			if err != nil || !strings.Contains(decodedServiceDefinition(t, platform, definition), newExecutable) {
 				t.Fatal("relocated task still points to the old executable", err)
 			}
 		})

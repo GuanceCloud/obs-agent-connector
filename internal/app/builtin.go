@@ -40,6 +40,7 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 	case copilottarget.CLI, copilottarget.VSCode:
 		result, installErr := installCopilotAdapter(telemetryinstall.CopilotOptions{
 			Target:              p.Name,
+			VSCodeCommand:       p.AgentCommand,
 			StartSharedReceiver: startCopilotReceiver,
 			CodexOptions: telemetryinstall.CodexOptions{
 				SourceExecutable: executable, DestinationExecutable: executable,
@@ -50,6 +51,9 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 			},
 		})
 		err = installErr
+		if hint, ok := receiverInstallPortHint(err, p.Name, currentGOOS, noConfig); ok {
+			return hint
+		}
 		if err == nil {
 			printSingleDetail("Activation", "A managed launcher injects telemetry settings only into the selected Copilot process. The parent shell environment is preserved.")
 			printSingleDetail("Boundary", "Tools, MCP servers, and child Agents may inherit the Copilot process environment.")

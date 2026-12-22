@@ -319,8 +319,11 @@ func TestProcessorFailureCancellationAndCapacity(t *testing.T) {
 				if cancelled && stringAttr(s, "final_status") != "cancelled" {
 					t.Fatal("cancelled invocation exported as success")
 				}
-				if !cancelled && s.Status.Code != 2 {
+				if s.Status.Code != 2 {
 					t.Fatal("failure state lost")
+				}
+				if cancelled && stringAttr(s, "error.type") != "" {
+					t.Fatal("cancellation fabricated an exception type")
 				}
 			}
 		}

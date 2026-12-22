@@ -779,7 +779,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 	listener, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
-		return err
+		return &ListenAddressError{Address: s.cfg.Listen, Err: err}
 	}
 	listener = &connectionLimitedListener{Listener: listener, slots: make(chan struct{}, s.cfg.MaxConnections), done: make(chan struct{})}
 	if s.cfg.TLSCertFile != "" {

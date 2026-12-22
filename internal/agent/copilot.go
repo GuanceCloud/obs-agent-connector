@@ -58,9 +58,15 @@ func resolveCopilot(p Definition) Definition {
 func resolveCopilotInstall(p Definition) (Definition, error) {
 	p = resolveCopilot(p)
 	if p.Name == copilottarget.CLI {
-		if command, ok := copilotCLICommand(); ok && copilotCommandVersionAtLeast(command, MinimumCopilotCLIVersion) {
-			p.AgentCommand = command
-			return p, nil
+		if command, ok := copilotCLICommand(); ok {
+			version, err := copilotCommandVersion(command)
+			if err != nil {
+				return Definition{}, fmt.Errorf("cannot determine GitHub Copilot CLI version: %w", err)
+			}
+			if copilotVersionAtLeast(version, MinimumCopilotCLIVersion) {
+				p.AgentCommand = command
+				return p, nil
+			}
 		}
 		return Definition{}, fmt.Errorf("GitHub Copilot CLI %s or later is required", MinimumCopilotCLIVersion)
 	}
@@ -122,14 +128,43 @@ func copilotVSCodeAppCommand(app string) (string, bool) {
 }
 
 func copilotCommandVersionAtLeast(command, minimum string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// This is the VS Code command probe. Its small launcher does not need the
+	// native Copilot CLI's cold package-extraction allowance.
+	version, err := copilotCommandVersionWithTimeout(command, 5*time.Second)
+	return err == nil && copilotVersionAtLeast(version, minimum)
+}
+
+func copilotCommandVersion(command string) (string, error) {
+	return copilotCLICommandVersion(command, runtime.GOOS, copilotExecutableVersion, copilotCommandVersionWithTimeout)
+}
+
+func copilotCLICommandVersion(command, goos string, metadata func(string) (string, bool), probe func(string, time.Duration) (string, error)) (string, error) {
+	if goos == "windows" && strings.EqualFold(filepath.Ext(command), ".exe") {
+		if version, ok := metadata(command); ok {
+			return version, nil
+		}
+		// A metadata-less native CLI may extract its package on first startup.
+		// Warm probes return promptly; failures retain a bounded, clear deadline.
+		return probe(command, 120*time.Second)
+	}
+	return probe(command, 5*time.Second)
+}
+
+func copilotCommandVersionWithTimeout(command string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	output, err := copilotVersionOutput(ctx, command)
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("version probe timed out after %s: %w", timeout, ctx.Err())
+	}
 	if err != nil {
-		return false
+		return "", fmt.Errorf("run version probe: %w", err)
 	}
 	match := regexp.MustCompile(`(?:^|\s)v?([0-9]+\.[0-9]+\.[0-9]+)\b`).FindStringSubmatch(string(output))
-	return len(match) == 2 && copilotVersionAtLeast(match[1], minimum)
+	if len(match) != 2 {
+		return "", fmt.Errorf("version probe returned an unrecognized version")
+	}
+	return match[1], nil
 }
 
 func copilotVersionAtLeast(version, minimum string) bool {
