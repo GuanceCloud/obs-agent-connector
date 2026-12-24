@@ -102,7 +102,8 @@ func selectBranch(j journal, start event, rows []message) ([]message, error) {
 		return nil, errPending
 	}
 	active := map[int64]string{}
-	owners := map[string]string{}
+	requestOwners := map[string]string{}
+	messageOwners := map[string]string{}
 	messages := map[string]int{}
 	requests := map[string]int{}
 	var out []message
@@ -115,14 +116,18 @@ func selectBranch(j journal, start event, rows []message) ([]message, error) {
 			owner = m.ID
 		}
 		active[m.Node] = owner
-		// A reinserted request can also follow a later user node. Do not
-		// account for it again under that node, even with a new message ID.
-		if m.Role == "assistant" && owner != "" {
+		// Compaction can replay either identity after another prompt, even
+		// when the other ID is missing. An internal call owns no user usage.
+		if m.Role == "assistant" && owner != "" && !internal(m) {
+			priorRequest, priorMessage := requestOwners[m.Meta.Request], messageOwners[m.ID]
+			if (priorRequest != "" && priorRequest != owner) || (priorMessage != "" && priorMessage != owner) {
+				continue
+			}
+			if m.ID != "" {
+				messageOwners[m.ID] = owner
+			}
 			if m.Meta.Request != "" {
-				if existing := owners[m.Meta.Request]; existing != "" && existing != owner {
-					continue
-				}
-				owners[m.Meta.Request] = owner
+				requestOwners[m.Meta.Request] = owner
 			}
 		}
 		if owner != user {
@@ -138,8 +143,13 @@ func selectBranch(j journal, start event, rows []message) ([]message, error) {
 			return nil, errPending
 		}
 		prev, duplicate := messages[m.ID]
-		if m.Role == "assistant" && m.Meta.Request != "" && !duplicate {
-			prev, duplicate = requests[m.Meta.Request]
+		if m.Role == "assistant" && m.Meta.Request != "" {
+			if index, known := requests[m.Meta.Request]; known {
+				if duplicate && prev != index {
+					return nil, errPending
+				}
+				prev, duplicate = index, true
+			}
 		}
 		if duplicate {
 			if m.Role != out[prev].Role {
@@ -147,8 +157,12 @@ func selectBranch(j journal, start event, rows []message) ([]message, error) {
 			}
 			if m.Role == "assistant" {
 				old := &out[prev]
-				old.mergeUsage(m.Meta.Metrics)
+				if m.Meta.Request != "" && old.Meta.Request != "" && m.Meta.Request != old.Meta.Request {
+					return nil, errPending
+				}
+				old.Meta.Metrics.merge(m.Meta.Metrics)
 				if m.Meta.Request != "" {
+					old.Meta.Request = m.Meta.Request
 					requests[m.Meta.Request] = prev
 				}
 				if m.Meta.Finish != "" {
@@ -292,8 +306,11 @@ func replay(turn *model.Turn, rows []message, events []event, last event) error 
 		// The DB has a creation instant, not a measured inference interval.
 		call := model.LLMCall{
 			CallID: id, StartUnixNano: at - millisecond, EndUnixNano: at,
-			ResponseModel: name, Provider: provider(name), Usage: m.usage(),
+			ResponseModel: name, Provider: provider(name), Usage: m.Meta.Metrics.usage(),
 			ExtraAttributes: object{syntheticDuration: true},
+		}
+		if !m.Meta.Metrics.complete() {
+			call.AnnotateSpan = func(s *model.Span) { removePartialTotal(s.Attributes) }
 		}
 		if len(turn.LLMCalls) == 0 {
 			call.InputMessages = messages("user", turn.InputPreview)

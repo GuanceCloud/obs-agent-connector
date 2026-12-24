@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GuanceCloud/obs-agent-connector/internal/core/model"
 	_ "modernc.org/sqlite"
 )
 
@@ -75,14 +73,14 @@ type message struct {
 	Calls         []request     `json:"tool_calls"`
 	CallID        string        `json:"tool_call_id"`
 	Meta          struct {
-		User       bool   `json:"is_user_input"`
-		Created    string `json:"created_at"`
-		Model      string `json:"generation_model"`
-		Finish     string `json:"finish_reason"`
-		Request    string `json:"request_id"`
-		Prompt     string `json:"prompt_id"`
-		Metrics    object `json:"metrics"`
-		Extensions object `json:"extensions"`
+		User       bool          `json:"is_user_input"`
+		Created    string        `json:"created_at"`
+		Model      string        `json:"generation_model"`
+		Finish     string        `json:"finish_reason"`
+		Request    string        `json:"request_id"`
+		Prompt     string        `json:"prompt_id"`
+		Metrics    usageSnapshot `json:"metrics"`
+		Extensions object        `json:"extensions"`
 	} `json:"metadata"`
 }
 type request struct {
@@ -210,35 +208,4 @@ func readSession(ctx context.Context, session string) ([]message, error) {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out, nil
-}
-
-func count(v any) (int64, bool) {
-	f, ok := v.(float64)
-	if !ok || f < 0 || f > 1<<53-1 || math.Trunc(f) != f {
-		return 0, false
-	}
-	return int64(f), true
-}
-func (m *message) mergeUsage(metrics object) {
-	if m.Meta.Metrics == nil {
-		m.Meta.Metrics = object{}
-	}
-	for k, v := range metrics {
-		if _, ok := count(v); ok {
-			m.Meta.Metrics[k] = v
-		}
-	}
-}
-func (m message) usage() model.Usage {
-	var u model.Usage
-	values := m.Meta.Metrics
-	u.OutputTokens, _ = count(values["output_tokens"])
-	u.CacheReadTokens, _ = count(values["cache_read_tokens"])
-	u.CacheCreateTokens, _ = count(values["cache_creation_tokens"])
-	// Cache inclusion in the native input count is not documented. Do not
-	// silently add or double count a cache hit as complete model input.
-	if u.CacheReadTokens == 0 && u.CacheCreateTokens == 0 {
-		u.InputTokens, _ = count(values["input_tokens"])
-	}
-	return u
 }

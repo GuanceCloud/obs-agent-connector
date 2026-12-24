@@ -93,12 +93,20 @@ func TestUsageSnapshots(t *testing.T) {
 	if err := json.Unmarshal([]byte(answerRow), &m); err != nil {
 		t.Fatal(err)
 	}
-	m.mergeUsage(map[string]any{"output_tokens": float64(4), "input_tokens": -1.5})
-	if u := m.usage(); u.InputTokens != 10 || u.OutputTokens != 4 {
+	merge := func(raw string) {
+		t.Helper()
+		var update usageSnapshot
+		if err := json.Unmarshal([]byte(raw), &update); err != nil {
+			t.Fatal(err)
+		}
+		m.Meta.Metrics.merge(update)
+	}
+	merge(`{"output_tokens":4,"input_tokens":-1.5}`)
+	if u := m.Meta.Metrics.usage(); u.InputTokens != 10 || u.OutputTokens != 4 {
 		t.Fatal(u)
 	}
-	m.mergeUsage(object{"cache_read_tokens": float64(3)})
-	if u := m.usage(); u.InputTokens != 0 || u.CacheReadTokens != 3 {
+	merge(`{"cache_read_tokens":3}`)
+	if u := m.Meta.Metrics.usage(); u.InputTokens != 0 || u.CacheReadTokens != 3 {
 		t.Fatal(u)
 	}
 }

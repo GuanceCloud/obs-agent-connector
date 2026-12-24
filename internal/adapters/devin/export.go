@@ -142,8 +142,15 @@ func omitUnknownTotal(attrs object) {
 		(attrs["gen_ai.usage.cache_read.input_tokens"] == nil && attrs["gen_ai.usage.cache_creation.input_tokens"] == nil) {
 		return
 	}
-	var usage map[string]json.RawMessage
+	removePartialTotal(attrs)
+}
+
+func removePartialTotal(attrs object) {
 	raw := text(attrs["gtrace.usage"])
+	if !strings.Contains(raw, `"total"`) {
+		return
+	}
+	var usage map[string]json.RawMessage
 	delete(attrs, "gtrace.usage")
 	if json.Unmarshal([]byte(raw), &usage) == nil {
 		delete(usage, "total")
