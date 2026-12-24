@@ -38,6 +38,7 @@ func TestDisabledShortCircuitsBeforeInput(t *testing.T) {
 }
 
 func TestHookUploadsDecodableTraceAndMetricsOnce(t *testing.T) {
+	t.Setenv("DEVIN_PROJECT_DIR", t.TempDir())
 	var traces atomic.Int32
 	var metricRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -285,5 +286,22 @@ func hookPayload(transcript string) map[string]any {
 		"session_id":      "session-1",
 		"transcript_path": transcript,
 		"hook_event_name": "Stop",
+	}
+}
+
+func TestImportedDevinHookIgnoresMissingTranscript(t *testing.T) {
+	cfg := testHookConfig(t, "")
+	t.Setenv("DEVIN_PROJECT_DIR", t.TempDir())
+	for _, name := range []string{"Stop", "SessionEnd"} {
+		if err := RunWithOptions(RunOptions{Config: &cfg, Payload: map[string]any{"hook_event_name": name, "session_id": "synthetic", "prompt_id": "turn"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(cfg.HookLogFile); !os.IsNotExist(err) {
+		t.Fatal("imported hook touched Claude logs")
+	}
+	t.Setenv("DEVIN_PROJECT_DIR", "")
+	if err := RunWithOptions(RunOptions{Config: &cfg, Payload: map[string]any{"hook_event_name": "Stop", "session_id": "synthetic"}}); err == nil {
+		t.Fatal("ordinary invalid input ignored")
 	}
 }

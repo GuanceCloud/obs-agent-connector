@@ -37,6 +37,7 @@ var scopeFixtures = map[string]func(*builtinPrivacyRun){
 	"cursor":      (*builtinPrivacyRun).cursor,
 	"dcode":       (*builtinPrivacyRun).dcode,
 	"grok":        (*builtinPrivacyRun).grok,
+	"devin":       (*builtinPrivacyRun).devin,
 	"kiro":        (*builtinPrivacyRun).kiro,
 	"qwenwork-cn": (*builtinPrivacyRun).qwenwork,
 	"workbuddy":   (*builtinPrivacyRun).workbuddy,
@@ -253,6 +254,27 @@ func (f *builtinPrivacyRun) dcode() {
 		f.checkState()
 	}
 	f.hook("Stop", stop)
+}
+
+func (f *builtinPrivacyRun) devin() {
+	// Devin owns a private SQLite journal under its managed directory.
+	f.state = filepath.Join(agentfiles.Directory(f.home, "devin"), "state")
+	f.t.Setenv("DEVIN_SESSION_STORE", "files")
+	f.t.Setenv("DEVIN_SESSIONS_DIR", f.home)
+	f.t.Setenv("DEVIN_CLOUD_CONNECTOR_ID", "")
+	f.t.Setenv("DEVIN_OUTPOST_DESKTOP", "")
+	send := func(event string, data map[string]any) {
+		data["hook_event_name"] = event
+		data["session_id"] = scopeSession
+		data["prompt_id"] = "p"
+		f.hook(event, data)
+	}
+	send("UserPromptSubmit", map[string]any{"prompt": scopePrompt})
+	tool := map[string]any{"tool_name": "exec", "tool_use_id": "call", "tool_input": map[string]string{"command": scopeCommand}}
+	send("PreToolUse", tool)
+	tool["tool_response"] = map[string]any{"success": true, "output": scopeResult}
+	send("PostToolUse", tool)
+	send("Stop", map[string]any{"last_assistant_message": scopeReply})
 }
 
 func (f *builtinPrivacyRun) grok() {

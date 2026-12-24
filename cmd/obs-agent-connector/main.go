@@ -10,6 +10,7 @@ import (
 	codexhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/hook"
 	cursorhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/hook"
 	dcodehook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/dcode/hook"
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/devin"
 	grokhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/hook"
 	kirohook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/kiro/hook"
 	omphook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/omp/hook"
@@ -44,6 +45,8 @@ func main() {
 			os.Exit(dcodehook.RunCLI(os.Args[3:]))
 		case "antigravity":
 			os.Exit(antigravity.RunCLI(os.Args[3:]))
+		case "devin":
+			os.Exit(devin.RunCLI(os.Args[3:]))
 		case "grok":
 			os.Exit(grokhook.RunCLI(os.Args[3:]))
 		case "kiro":

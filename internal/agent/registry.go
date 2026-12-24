@@ -16,6 +16,7 @@ var definitions = map[string]Definition{
 	"codex":          codexPlugin(),
 	"cursor":         cursorPlugin(),
 	"dcode":          dcodePlugin(),
+	"devin":          devinPlugin(),
 	"dsh":            dshPlugin(),
 	"grok":           grokPlugin(),
 	"hermes":         hermesPlugin(),

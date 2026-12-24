@@ -1,6 +1,6 @@
 # Plugin Matrix
 
-`obs-agent-connector` contains built-in adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy. Other Agents delegate installation and configuration generation to external plugin installers.
+`obs-agent-connector` contains built-in adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Devin CLI and Devin Local, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy. Other Agents delegate installation and configuration generation to external plugin installers.
 
 Built-in `invoke_agent` spans do not carry token usage. Attributable token usage remains on `llm` spans and drives token metrics. Kiro's aggregate billing credit remains on `invoke_agent` because it has no per-call attribution. Turn-only token usage without supported per-call attribution is omitted from exported spans.
 
@@ -15,6 +15,7 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `codex` | Codex CLI, desktop Codex, and local ChatGPT Work | Current connector | `~/.obs-agent-connector/codex/gtrace.json` | Managed Hook and trust state in `$CODEX_HOME/hooks.json` / `$CODEX_HOME/config.toml` (defaults to `~/.codex`) |
 | `cursor` | Cursor with automatic `~/.cursor` or Cursor CLI-family detection, preferring `cursor-agent` | Current connector | `~/.obs-agent-connector/cursor/gtrace.json` | Managed Hooks in `~/.cursor/hooks.json` |
 | `dcode` | Deep Agents Code with Hooks v2 (`dcode` 0.1.46 or later); normal `Stop` plus failed `SessionEnd` terminal telemetry | Current connector | `~/.obs-agent-connector/dcode/gtrace.json` | Managed Hooks in `~/.deepagents/hooks.json` |
+| `devin` | Official Devin CLI and Devin Local in Devin Desktop | Current connector | `~/.obs-agent-connector/devin/gtrace.json` | Six command hooks in the Devin user configuration |
 | `grok` | Grok Build CLI 1.0.5+ TUI/headless | Current connector | `~/.obs-agent-connector/grok/gtrace.json` | Managed global Hook in `~/.grok/hooks/obs-agent-connector.json` |
 | `kiro` | Kiro CLI V3 interactive TTY (`kiro-cli chat --v3`) and Kiro IDE workspaces with connector Hooks | Current connector | `~/.obs-agent-connector/kiro/gtrace.json` | Managed V3 global Hooks in `~/.kiro/hooks/obs-agent-connector.json` |
 | `omp` | Oh My Pi 18.1.15+ | Current connector | `~/.obs-agent-connector/omp/gtrace.json` | `~/.omp/agent/extensions/obs-agent-connector.js` |
@@ -183,6 +184,29 @@ is supplied. Use the same `HERMES_HOME` for each command.
 For WorkBuddy registration, legacy-plugin migration, and runtime limitations, see
 [the built-in WorkBuddy adapter](product-research/workbuddy.md).
 
+## Devin
+
+Install `devin` once for the official CLI and Devin Local in Devin Desktop. Discovery checks the CLI version and the bundled harness. Install a compatible build from the 3000 series, starting with 3000.5.20. Cloud sessions and legacy Cascade are outside the scope of this integration.
+
+```bash
+obs-agent-connector install devin
+obs-agent-connector status devin
+obs-agent-connector disable devin
+obs-agent-connector enable devin
+obs-agent-connector update devin --no-config
+obs-agent-connector remove devin
+```
+
+The connector adds command handlers to `$XDG_CONFIG_HOME/devin/config.json` (default `~/.config/devin/config.json`) or `%APPDATA%\devin\config.json` on Windows. It preserves other hooks and JSONC comments. Restart the client after hook changes. Check `/hooks` and the managed handler count in `status devin`. The connector leaves project settings, Claude imports and native OpenTelemetry settings alone.
+
+Use `--tag user_id=alias-42 --tag "user_name=Example User"` to label this installation. Devin reads these optional strings only from `resourceAttributes` in the managed `gtrace.json`. Both trace and metric resources carry the labels even with `--capture-content none`. The collector omits blank values and labels containing control characters, slashes, backslashes or credentials detected by the built-in filters. Use stable, non-sensitive aliases. Tags are visible in the install plan and configuration, and pending uploads retain their original labels across retries.
+
+The collector reads committed local session data when available. On the root span, `devin_surface=cli` identifies the CLI and `devin_surface=desktop` identifies Devin Local. Missing or conflicting evidence leaves this attribute absent. Automatic attribution depends on the process model and platform. Windows supports installation and runtime toggling. Automatic CLI attribution on Windows is unavailable. See [Devin telemetry](product-research/devin.md) for process evidence, isolated launches, privacy defaults, omitted input tokens on cached calls and the effect of missing PostToolUse events.
+
+On calls with cache reads or writes, the connector omits the unverified input token count and the combined token total. Available output tokens still appear. Spans marked `devin.synthetic_duration=true` retain their position in the trace without contributing to `gen_ai.agent.operation.duration`. A turn can have operation counts without measured durations.
+
+Updates refresh the hook commands and preserve the managed configuration. Removal unregisters those commands and deletes the managed Devin directory, including logs and pending uploads. Global `uninstall --keep-config` retains the managed configuration and discards logs and state.
+
 ## Grok Build
 
 The Grok adapter uses a hybrid journal and transcript-replay design. Hook handlers return quickly after recording bounded evidence. A detached worker uses the matching `updates.jsonl` terminal record to normalize and upload a completed turn.
@@ -228,6 +252,7 @@ Windows installation and update are currently supported only for:
 - `codex`
 - `cursor`
 - `dcode`
+- `devin`
 - `grok`
 - `kiro`
 - `omp`
@@ -241,7 +266,7 @@ Windows installation and update are currently supported only for:
 - `qwenwork-cn`
 - `workbuddy`
 
-Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. Claude Desktop registers a machine-level policy and runtime with administrator authorization. External plugins download their PowerShell installer from the configured OSS or GitHub source.
+Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Devin CLI and Devin Local, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. Claude Desktop registers a machine-level policy and runtime with administrator authorization. External plugins download their PowerShell installer from the configured OSS or GitHub source.
 If a user tries `install` or `update` with an unsupported Agent, the CLI returns a friendly error with the supported Windows Agent list.
 
 ## Install Parameters
@@ -256,7 +281,7 @@ At plugin install time, the CLI uses:
 | `Agent ID` | auto-generated `agid_<uuidv4-without-dashes>` or `--agent-id` override | `--tag agent_id=<value>` |
 | `Agent Name` | `<hostname>_<agent>_<YYYYMMDD>` or `--agent-name` override | `--tag agent_name=<value>` |
 
-The built-in Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy adapters accept `--trace-path`, `--metrics-path`, one or more `--header` parameters, one or more `--tag` parameters, `--capture-content`, `--max-chars`, `--enable`, and `--disable`. Values are merged into the existing `gtrace.json`, and unknown fields remain unchanged.
+The built-in Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Devin CLI and Devin Local, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy adapters accept `--trace-path`, `--metrics-path`, one or more `--header` parameters, one or more `--tag` parameters, `--capture-content`, `--max-chars`, `--enable`, and `--disable`. Values are merged into the existing `gtrace.json`, and unknown fields remain unchanged.
 
 All built-in adapters support [category-level capture and redaction rules](telemetry-privacy.md) in the shared connector config.
 
@@ -291,6 +316,7 @@ contract and add a regression test for the generated command.
 | `codex` | `enabled` |
 | `cursor` | `enabled` |
 | `dcode` | `enabled` |
+| `devin` | `enabled` |
 | `antigravity` | `enabled` |
 | `grok` | `enabled` |
 | `kiro` | `enabled` |

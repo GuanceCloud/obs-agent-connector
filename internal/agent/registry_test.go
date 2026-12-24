@@ -19,6 +19,7 @@ func TestRegisteredPluginNames(t *testing.T) {
 		"codex":          "codex-otel-plugin",
 		"cursor":         "cursor-otel-plugin",
 		"dcode":          "obs-agent-connector",
+		"devin":          "obs-agent-connector",
 		"dsh":            "dsh-otel-plugin",
 		"grok":           "obs-agent-connector",
 		"hermes":         "hermes-otel-plugin",
@@ -46,7 +47,7 @@ func TestRegisteredPluginNames(t *testing.T) {
 }
 
 func TestSupportedNamesForWindows(t *testing.T) {
-	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn", "workbuddy"}
+	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "devin", "dsh", "grok", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn", "workbuddy"}
 	got := SupportedNames("windows")
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("expected Windows supported names %v, got %v", expected, got)
@@ -54,7 +55,7 @@ func TestSupportedNamesForWindows(t *testing.T) {
 }
 
 func TestSupportedNamesForLinux(t *testing.T) {
-	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "dsh", "grok", "hermes", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn"}
+	expected := []string{"antigravity", "claude", "claude-desktop", "codebuddy", "codex", "cursor", "dcode", "devin", "dsh", "grok", "hermes", "kiro", "mimo", "omp", "openclaw", "opencode", "pi", "qoder", "qwenwork-cn"}
 	got := SupportedNames("linux")
 	if strings.Join(got, ",") != strings.Join(expected, ",") {
 		t.Fatalf("expected Linux supported names %v, got %v", expected, got)
@@ -68,6 +69,7 @@ func TestWindowsSupportFlags(t *testing.T) {
 		"codex":     true,
 		"cursor":    true,
 		"dcode":     true,
+		"devin":     true,
 		"dsh":       true,
 		"grok":      true,
 		"hermes":    false,
@@ -89,7 +91,7 @@ func TestWindowsSupportFlags(t *testing.T) {
 }
 
 func TestClaudeAndCodexUseBuiltinRuntime(t *testing.T) {
-	for _, name := range []string{"claude", "codebuddy", "codex", "dcode", "grok", "pi"} {
+	for _, name := range []string{"claude", "codebuddy", "codex", "dcode", "devin", "grok", "pi"} {
 		selected, err := Select(name)
 		if err != nil {
 			t.Fatal(err)
@@ -183,6 +185,7 @@ func TestLinuxSupportFlags(t *testing.T) {
 		"codex":     true,
 		"cursor":    true,
 		"dcode":     true,
+		"devin":     true,
 		"dsh":       true,
 		"grok":      true,
 		"hermes":    true,

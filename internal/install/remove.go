@@ -66,6 +66,8 @@ func RemoveAdapter(adapter, home string, options RemoveOptions) (RemoveResult, e
 		result, err = removeCursor(home, options)
 	case "dcode":
 		result, err = removeDcode(home, options)
+	case "devin":
+		result, err = removeDevin(home, options)
 	case "grok":
 		result, err = removeGrok(home, options)
 	case "kiro":
