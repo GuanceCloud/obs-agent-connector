@@ -16,6 +16,9 @@ import (
 // All content and the output count are synthetic.
 const highCache = `"input_tokens":235,"cache_read_tokens":38400,"cache_creation_tokens":0,"context_input_tokens":38635`
 
+// A native metrics record with a cache read and no cache write.
+const nullCreation = `"input_tokens":17125,"output_tokens":40,"cache_read_tokens":14080,"cache_creation_tokens":null,"context_input_tokens":31205`
+
 func withMetrics(fields string) string {
 	return strings.Replace(answerRow, `"input_tokens":10,"output_tokens":2`, fields, 1)
 }
@@ -112,7 +115,19 @@ func TestContextInput(t *testing.T) {
 		{"wrong_context", `"input_tokens":2,"cache_read_tokens":12,"context_input_tokens":15,"output_tokens":4`, 0, 4, 12, 0, 0},
 		{"context_only", `"context_input_tokens":15,"output_tokens":4`, 0, 4, 0, 0, 0},
 		{"unexplained_delta", `"input_tokens":2,"context_input_tokens":15,"output_tokens":4`, 0, 4, 0, 0, 0},
-		{"bad_cache", `"input_tokens":2,"cache_read_tokens":null,"context_input_tokens":2,"output_tokens":4`, 0, 4, 0, 0, 0},
+		{"null_creation", nullCreation, 31205, 40, 14080, 0, 31245},
+		{"null_read", `"input_tokens":3,"cache_read_tokens":null,"cache_creation_tokens":128,"context_input_tokens":131,"output_tokens":5`, 131, 5, 0, 128, 136},
+		{"null_read_uncached", `"input_tokens":2,"cache_read_tokens":null,"context_input_tokens":2,"output_tokens":4`, 2, 4, 0, 0, 6},
+		{"null_both", `"input_tokens":2,"cache_read_tokens":null,"cache_creation_tokens":null,"context_input_tokens":2,"output_tokens":4`, 2, 4, 0, 0, 6},
+		{"null_legacy", `"input_tokens":2,"cache_read_tokens":null,"cache_creation_tokens":null,"output_tokens":4`, 2, 4, 0, 0, 6},
+		{"null_creation_mismatch", `"input_tokens":2,"cache_read_tokens":12,"cache_creation_tokens":null,"context_input_tokens":15,"output_tokens":4`, 0, 4, 12, 0, 0},
+		{"null_read_mismatch", `"input_tokens":2,"cache_read_tokens":null,"cache_creation_tokens":12,"context_input_tokens":15,"output_tokens":4`, 0, 4, 0, 12, 0},
+		{"null_both_mismatch", `"input_tokens":2,"cache_read_tokens":null,"cache_creation_tokens":null,"context_input_tokens":3,"output_tokens":4`, 0, 4, 0, 0, 0},
+		{"null_missing_context", `"input_tokens":2,"cache_read_tokens":12,"cache_creation_tokens":null,"output_tokens":4`, 0, 4, 12, 0, 0},
+		{"null_input", `"input_tokens":null,"cache_read_tokens":12,"cache_creation_tokens":null,"context_input_tokens":12,"output_tokens":4`, 0, 4, 12, 0, 0},
+		{"null_context", `"input_tokens":2,"cache_read_tokens":null,"context_input_tokens":null,"output_tokens":4`, 0, 4, 0, 0, 0},
+		{"null_output", `"input_tokens":2,"cache_read_tokens":null,"context_input_tokens":2,"output_tokens":null`, 2, 0, 0, 0, 0},
+		{"quoted_null", `"input_tokens":2,"cache_read_tokens":"null","context_input_tokens":2,"output_tokens":4`, 0, 4, 0, 0, 0},
 		{"zero_output", highCache + `,"output_tokens":0`, 38635, 0, 38400, 0, 38635},
 		{"missing_output", highCache, 38635, 0, 38400, 0, 0},
 		{"invalid_output", highCache + `,"output_tokens":-2`, 38635, 0, 38400, 0, 0},
@@ -139,10 +154,14 @@ func TestContextInput(t *testing.T) {
 }
 
 func TestContextInvalidCounters(t *testing.T) {
-	for _, key := range []string{"input_tokens", "cache_read_tokens", "cache_creation_tokens", "context_input_tokens"} {
-		for _, bad := range []string{`null`, `"0"`, `false`, `[]`, `{}`, `-1`, `0.5`, `0.00000000000000000001`, `9007199254740992`, `9223372036854775808`, `1e999`} {
-			var fields = map[string]json.RawMessage{}
-			for _, k := range []string{"input_tokens", "cache_read_tokens", "cache_creation_tokens", "context_input_tokens"} {
+	keys := []string{"input_tokens", "cache_read_tokens", "cache_creation_tokens", "context_input_tokens", "output_tokens"}
+	for _, bad := range []string{`null`, `"0"`, `"null"`, `false`, `[]`, `{}`, `-1`, `0.5`, `0.00000000000000000001`, `9007199254740992`, `9223372036854775808`, `1e999`} {
+		if _, ok := tokenCount(json.RawMessage(bad)); ok {
+			t.Fatalf("accepted %s as a number", bad)
+		}
+		for _, key := range keys {
+			fields := map[string]json.RawMessage{}
+			for _, k := range keys {
 				fields[k] = json.RawMessage("0")
 			}
 			fields[key] = json.RawMessage(bad)
@@ -151,8 +170,18 @@ func TestContextInvalidCounters(t *testing.T) {
 				t.Fatal(err)
 			}
 			var s usageSnapshot
-			if err := json.Unmarshal(raw, &s); err != nil || s.input.state == verifiedInput || s.input.state == uncachedInput {
-				t.Fatalf("accepted %s=%s, err=%v", key, bad, err)
+			if err := json.Unmarshal(raw, &s); err != nil {
+				t.Fatal(err)
+			}
+			want := usageSnapshot{input: inputSnapshot{state: unresolvedInput}, hasOutput: true}
+			switch {
+			case key == "output_tokens":
+				want.input.state, want.hasOutput = verifiedInput, false
+			case bad == "null" && (key == "cache_read_tokens" || key == "cache_creation_tokens"):
+				want.input.state = verifiedInput
+			}
+			if s != want {
+				t.Fatalf("%s=%s: got %+v, want %+v", key, bad, s, want)
 			}
 		}
 	}
@@ -171,6 +200,8 @@ func TestContextSnapshotIdentity(t *testing.T) {
 	const input = `"input_tokens":235`
 	const cache = `"cache_read_tokens":38400`
 	const full = `"context_input_tokens":38635`
+	const partial = input + "," + cache + `,"cache_creation_tokens":null`
+	const verified = partial + "," + full
 	const wrong = `"input_tokens":7,"cache_read_tokens":10,"context_input_tokens":17`
 	for _, tc := range []struct {
 		name        string
@@ -180,6 +211,11 @@ func TestContextSnapshotIdentity(t *testing.T) {
 		{"split", []string{input, cache, full}, 0, 38400},
 		{"reverse", []string{full, cache, input}, 0, 38400},
 		{"partial", []string{input + "," + cache, full}, 0, 38400},
+		{"null_split", []string{partial, full}, 0, 38400},
+		{"null_reverse", []string{full, partial}, 0, 38400},
+		{"null_equivalent", []string{verified, highCache, input + "," + cache + "," + full}, 38635, 38400},
+		{"null_partial_after_proof", []string{verified, partial, input}, 38635, 38400},
+		{"null_conflict", []string{verified, wrong, verified}, 0, 0},
 		{"valid_late", []string{cache, input, highCache}, 38635, 38400},
 		{"valid_early", []string{highCache, `"cache_read_tokens":7`, `"context_input_tokens":1`, input}, 38635, 38400},
 		{"duplicate", []string{highCache, highCache}, 38635, 38400},
@@ -304,7 +340,7 @@ func TestContextPerCall(t *testing.T) {
 			cfg := sandbox(t, `{}`)
 			db := fixtureDB(t)
 			row(t, db, 1, userRow)
-			first := strings.Replace(callsRow, `"input_tokens":11,"output_tokens":3`, fmt.Sprintf(`"input_tokens":11,"cache_read_tokens":%d,"context_input_tokens":%d,"output_tokens":%d`, tc.read1, tc.read1+11, tc.out1), 1)
+			first := strings.Replace(callsRow, `"input_tokens":11,"output_tokens":3`, fmt.Sprintf(`"input_tokens":11,"cache_read_tokens":%d,"cache_creation_tokens":null,"context_input_tokens":%d,"output_tokens":%d`, tc.read1, tc.read1+11, tc.out1), 1)
 			row(t, db, 2, first)
 			row(t, db, 3, first)
 			row(t, db, 4, resultA)

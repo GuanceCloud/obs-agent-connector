@@ -23,6 +23,15 @@ func tokenCount(raw json.RawMessage) (int64, bool) {
 	return int64(n), true
 }
 
+// Devin can omit either cache component or encode it as JSON null.
+// Both contribute zero to the equation without reporting a cache count.
+func cacheCount(raw json.RawMessage) (int64, bool) {
+	if raw == nil || bytes.Equal(raw, []byte("null")) {
+		return 0, true
+	}
+	return tokenCount(raw)
+}
+
 // Precedence for repeated rows. Cache evidence blocks a legacy input until
 // one row proves the full count. Two conflicting proofs cannot be repaired
 // by replaying one of the rows again.
@@ -58,11 +67,11 @@ func (u *usageSnapshot) UnmarshalJSON(data []byte) error {
 	u.output, u.hasOutput = tokenCount(fields["output_tokens"])
 	input, inputOK := tokenCount(fields["input_tokens"])
 	context, contextOK := tokenCount(fields["context_input_tokens"])
-	read, readOK := tokenCount(fields["cache_read_tokens"])
-	created, createdOK := tokenCount(fields["cache_creation_tokens"])
+	read, readOK := cacheCount(fields["cache_read_tokens"])
+	created, createdOK := cacheCount(fields["cache_creation_tokens"])
 	u.input = inputSnapshot{read: read, created: created}
 	switch {
-	case (!readOK && fields["cache_read_tokens"] != nil) || (!createdOK && fields["cache_creation_tokens"] != nil):
+	case !readOK || !createdOK:
 		u.input.state = unresolvedInput
 	case inputOK && contextOK && input+read+created == context:
 		u.input.state, u.input.full = verifiedInput, context
