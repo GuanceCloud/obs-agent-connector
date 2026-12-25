@@ -25,6 +25,7 @@ const (
 const masked = "[REDACTED]"
 
 type rule struct {
+	category          Category
 	id                string
 	enabled           bool
 	configured        bool
@@ -77,11 +78,26 @@ func credentialTextRule(id string, pattern *regexp.Regexp, replacement string) r
 
 // Policy controls capture and redaction. The zero value uses the built-in rules.
 type Policy struct {
+	diagnostic          string
+	attachmentBlock     func(map[string]any) bool
 	closed              bool
 	categories          map[Category]*bool
 	rules               []rule
 	fingerprint         string
 	requiredCredentials bool
+}
+
+// WithToolAttachments uses the adapter's typed block format when rules
+// distinguish attachments from tool data. Keep legacy string handling for
+// configurations without scoped rules.
+func (p Policy) WithToolAttachments(category Category, isBlock func(map[string]any) bool) Policy {
+	for _, r := range p.rules {
+		if r.enabled && (r.category == Attachments || r.category == category) {
+			p.attachmentBlock = isBlock
+			break
+		}
+	}
+	return p
 }
 
 // WithRequiredCredentials enforces credential masking before content clipping,
@@ -197,6 +213,10 @@ func (p Policy) applyContent(mode string, category Category, fieldPath string, v
 	walker.requiredCredentials = p.requiredCredentials && legacy
 	walker.editMatched = options.editMatched
 	walker.filterAttachments = options.filterAttachments && category == ToolResults
+	if p.attachmentBlock != nil && (category == ToolResults || category == ToolArguments) {
+		walker.filterAttachments = true
+		walker.attachmentBlock = p.attachmentBlock
+	}
 	walker.attachmentsAllowed = p.Allows(mode, Attachments)
 	if text, ok := value.(string); ok && (category == ToolArguments || walker.filterAttachments) {
 		if structured := jsonArgument(text); structured != nil {
@@ -269,6 +289,7 @@ func FormatPreview(value any, maxChars int) string {
 }
 
 type policyWalker struct {
+	attachmentBlock     func(map[string]any) bool
 	editMatched         *bool
 	rules               []rule
 	category            Category
@@ -284,9 +305,22 @@ type policyWalker struct {
 	requiredCredentials bool
 }
 
+// Some tool responses embed a JSON-encoded array or object under another
+// key. Retain the outer string representation and the original field path.
+func (w policyWalker) encodedBlock(value any) (string, any) {
+	if !w.filterAttachments || w.attachmentBlock == nil {
+		return "", nil
+	}
+	text, _ := value.(string)
+	return text, jsonArgument(text)
+}
+
 // detect reports whether any explicitly configured rule matches the raw value.
 func (w policyWalker) detect(value any, key string, path []string) bool {
 	value = jsonValue(value)
+	if _, decoded := w.encodedBlock(value); decoded != nil {
+		return w.detect(decoded, key, path)
+	}
 	w, allowed := w.contentCategory(value)
 	if !allowed {
 		return true
@@ -351,6 +385,9 @@ func (w policyWalker) findingPath(path []string) string {
 }
 
 func (w policyWalker) matches(r rule, key string, path []string) bool {
+	if !r.appliesTo(w.category) {
+		return false
+	}
 	if r.matches(key, path) {
 		return !w.aliasOnly
 	}
@@ -362,18 +399,27 @@ func (w policyWalker) matches(r rule, key string, path []string) bool {
 }
 
 func (w policyWalker) contentCategory(value any) (policyWalker, bool) {
-	if w.filterAttachments {
-		if object, ok := value.(map[string]any); ok {
-			switch object["type"] {
-			case "image", "image_url", "input_image", "file", "attachment", "audio":
-				w.category = Attachments
-				w.filterAttachments = false
-				return w, w.attachmentsAllowed
-			}
+	object, ok := value.(map[string]any)
+	if !w.filterAttachments || !ok {
+		return w, true
+	}
+	if w.attachmentBlock != nil {
+		if !w.attachmentBlock(object) {
+			return w, true
+		}
+	} else {
+		switch object["type"] {
+		case "image", "image_url", "input_image", "file", "attachment", "audio":
+		default:
+			return w, true
 		}
 	}
-	return w, true
+	w.category = Attachments
+	w.filterAttachments = false
+	return w, w.attachmentsAllowed
 }
+
+func (r rule) appliesTo(category Category) bool { return r.category == "" || r.category == category }
 
 func (r rule) matches(key string, path []string) bool {
 	if !r.enabled || (r.matchKey && !secretKey.MatchString(key)) {
@@ -400,6 +446,11 @@ type rendered struct {
 
 func (w policyWalker) render(value any, key string, path []string, depth int, legacy bool, maxChars int) rendered {
 	value = jsonValue(value)
+	if text, decoded := w.encodedBlock(value); decoded != nil {
+		result := w.render(decoded, key, path, depth, legacy, 0)
+		result.value = formatJSONArgument(text, decoded, result.value, maxChars)
+		return result
+	}
 	w, allowed := w.contentCategory(value)
 	if !allowed {
 		return rendered{dropped: true}
@@ -528,7 +579,7 @@ func (w policyWalker) hasUnknownPositions(path []string) bool {
 		return false
 	}
 	for _, rule := range w.rules {
-		if !rule.enabled || len(rule.path) <= len(path) {
+		if !rule.enabled || (!w.filterAttachments && !rule.appliesTo(w.category)) || len(rule.path) <= len(path) {
 			continue
 		}
 		index, err := strconv.Atoi(rule.path[len(path)])

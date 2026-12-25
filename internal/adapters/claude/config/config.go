@@ -25,7 +25,6 @@ type Config struct {
 	ResourceAttributes map[string]any
 	CaptureContent     string
 	Privacy            privacy.Policy
-	PrivacyInvalid     bool
 	MaxChars           int
 	Debug              bool
 	UserID             string
@@ -119,11 +118,10 @@ func Resolve(options ResolveOptions) Config {
 	}
 	headers := stringMap(merged["headers"])
 	resources := primitiveMap(merged["resourceAttributes"])
-	policy, policyErr := privacy.LoadPolicy(home, adapter)
+	policy, _ := privacy.LoadPolicy(home, adapter)
 	return Config{
-		Privacy:        policy,
-		PrivacyInvalid: policyErr != nil,
-		Enabled:        enabled,
+		Privacy: policy,
+		Enabled: enabled,
 		Transport: transport.Config{
 			Endpoint:    strings.TrimRight(endpoint, "/"),
 			TracePath:   tracePath,

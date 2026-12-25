@@ -3,6 +3,7 @@ package privacy
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -152,7 +153,7 @@ func TestLoadPolicyConfigOverrideAndUTF16(t *testing.T) {
 	}
 }
 
-func TestLoadPolicyFailsClosedWithGenericDiagnostics(t *testing.T) {
+func TestLoadPolicyFailsClosedWithSafeDiagnostics(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "privacy-fixture.json")
 	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", path)
 	for _, config := range []string{
@@ -169,7 +170,7 @@ func TestLoadPolicyFailsClosedWithGenericDiagnostics(t *testing.T) {
 	} {
 		writeTestConfig(t, path, []byte(config))
 		policy, err := LoadPolicy("", "codex")
-		if err != errInvalidPolicy || strings.Contains(err.Error(), "fixture") {
+		if !errors.Is(err, errInvalidPolicy) || strings.Contains(err.Error(), "fixture") {
 			t.Fatalf("expected generic diagnostic for invalid policy: %v", err)
 		}
 		value, findings := policy.Apply("full", UserInput, "user.input", "Bearer fixture-bearer", 4000)

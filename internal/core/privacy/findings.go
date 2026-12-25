@@ -39,7 +39,7 @@ func (p Policy) RetainFindings(mode string, findings []Finding) []Finding {
 			continue
 		}
 		for _, rule := range rules {
-			if rule.id == finding.RuleID && rule.enabled && rule.riskType == finding.RiskType && rule.riskType != "" &&
+			if rule.appliesTo(finding.Category) && rule.id == finding.RuleID && rule.enabled && rule.riskType == finding.RiskType && rule.riskType != "" &&
 				findingPathMatches(rule.path, finding.FieldPath) {
 				retained.add(finding)
 				break

@@ -79,6 +79,21 @@ func TestBuiltinCollectorPrivacyOTLP(t *testing.T) {
 					fixture, requests := newBuiltinPrivacyRun(t, binary, name, policy)
 					scenario(fixture)
 					got := waitBuiltinUploads(t, requests)
+					// The detached worker writes diagnostics and upload checkpoints
+					// after the receiver has seen both signals.
+					if name == "qwenwork-cn" {
+						deadline := time.Now().Add(8 * time.Second)
+						for {
+							pending, err := filepath.Glob(filepath.Join(fixture.state, "queue", "*.json"))
+							if err != nil || time.Now().After(deadline) {
+								t.Fatal("QwenWork worker did not finish its queue")
+							}
+							if len(pending) == 0 {
+								break
+							}
+							time.Sleep(20 * time.Millisecond)
+						}
+					}
 					got.check(t, name, policy)
 					if policy {
 						fixture.checkState()
@@ -136,8 +151,8 @@ func newBuiltinPrivacyRun(t *testing.T, binary, name string, policy bool) (*buil
 				"defaults": map[string]any{
 					"categories": map[string]bool{"userInput": false, "assistantOutput": false, "toolResults": false, "systemInstructions": false, "attachments": false},
 					"rules": []map[string]string{
-						{"id": "fixture-user", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
-						{"id": "fixture-command", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
+						{"id": "fixture-user", "category": "userInput", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
+						{"id": "fixture-command", "category": "toolArguments", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
 						{"id": "fixture-output", "pattern": scopeReply, "action": "keep", "riskType": "fixture_output"},
 					},
 				},

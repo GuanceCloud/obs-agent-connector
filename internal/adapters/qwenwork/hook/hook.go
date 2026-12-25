@@ -305,7 +305,7 @@ func export(cfg config.Config, turn model.Turn, httpClient *http.Client, appVers
 	if strings.TrimSpace(turn.AgentVersion) == "" {
 		turn.AgentVersion = appVersion()
 	}
-	found := privacy.NewCollector("qwenwork-cn", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
+	found := privacy.NewHookCollector("qwenwork-cn", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-qwenwork-cn-collector", ScopeVersion: buildinfo.Version}).Build(turn)
 	stableSpanIDs(spans, turn)
 	found.Attach(spans)

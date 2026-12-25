@@ -36,6 +36,13 @@ func NewCollector(agent, mode string, maxChars int) Collector {
 	return Collector{Policy: policy, Mode: mode, MaxChars: maxChars}
 }
 
+// NewHookCollector records invalid policy diagnostics before processing events.
+func NewHookCollector(agent, mode string, maxChars int, logPath string) Collector {
+	c := NewCollector(agent, mode, maxChars)
+	c.Policy.LogDiagnostic(logPath)
+	return c
+}
+
 func (c Collector) Revision() string {
 	return fmt.Sprintf("collector-v1/%s/%s/%d", c.Policy.Fingerprint(), c.Mode, c.MaxChars)
 }
@@ -242,7 +249,7 @@ func (c Collector) aliasText(category Category, path string, value any, found *f
 // Keep the origin of each visible part separate from the rendered field.
 type previewSource struct {
 	category Category
-	part     map[string]any
+	part     any
 }
 
 func (c Collector) structuredPreview(path string, value any, sources []previewSource, found *findingSet) string {
@@ -250,48 +257,91 @@ func (c Collector) structuredPreview(path string, value any, sources []previewSo
 	if text == "" {
 		return ""
 	}
-	// Render the already filtered preview as one string. Passing a tool
-	// category to ApplyObserved can reparse JSON and skip field-level edits.
-	w := policyWalker{rules: c.aliasRules(path), rootLength: 1}
-	var full string
-	for _, r := range w.rules {
-		if r.riskType == "" {
-			continue
+	rules := c.aliasRules(path)
+	if len(rules) == 0 {
+		return text
+	}
+	// Locate each part in the unclipped representation. The last visible part
+	// may be cut short. Never use the role of the enclosing span for history.
+	full := FormatPreview(value, 0)
+	type span struct {
+		start, end int
+		category   Category
+	}
+	var spans []span
+	offset := 0
+	for _, source := range sources {
+		part := FormatPreview(source.part, 0)
+		index := strings.Index(full[offset:], part)
+		if index < 0 {
+			return ""
 		}
+		start := offset + index
+		offset = start + len(part)
+		if start >= len(text) {
+			break
+		}
+		spans = append(spans, span{start, min(offset, len(text)), source.category})
+	}
+	var whole *rule
+	var edits []textEdit
+	drop := false
+	for i, r := range rules {
 		matches := [][]int{{0, len(text)}}
 		if r.pattern != nil {
-			matches = r.pattern.FindAllStringIndex(text, -1)
+			matches = r.pattern.FindAllStringSubmatchIndex(text, -1)
 		}
-		if len(matches) == 0 {
+		var selected [][]int
+		j := 0
+		for _, match := range matches {
+			for j < len(spans) && spans[j].end <= match[0] {
+				j++
+			}
+			eligible := r.category == ""
+			for k := j; k < len(spans) && spans[k].start < match[1]; k++ {
+				source := spans[k]
+				if !r.appliesTo(source.category) {
+					continue
+				}
+				if r.category != "" && r.pattern != nil && (match[0] < source.start || match[1] > source.end) {
+					continue
+				}
+				eligible = true
+				if r.riskType != "" {
+					found.add(Finding{RuleID: r.id, RiskType: r.riskType, Category: source.category, FieldPath: path})
+				}
+			}
+			if eligible {
+				selected = append(selected, match)
+			}
+		}
+		if len(selected) == 0 {
 			continue
 		}
-		// Match offsets refer to the clipped preview. Locate parts in the
-		// full filtered representation so the last part can be cut short.
-		if full == "" {
-			full = FormatPreview(value, 0)
-		}
-		offset := 0
-		for _, source := range sources {
-			part := FormatPreview(source.part, 0)
-			index := strings.Index(full[offset:], part)
-			if index < 0 {
-				break
+		if r.pattern == nil {
+			if whole == nil {
+				whole = &rules[i]
 			}
-			start := offset + index
-			offset = start + len(part)
-			for len(matches) > 0 && matches[0][1] <= start {
-				matches = matches[1:]
-			}
-			if len(matches) == 0 {
-				break
-			}
-			if matches[0][0] < offset {
-				found.add(Finding{RuleID: r.id, RiskType: r.riskType, Category: source.category, FieldPath: path})
-			}
+		} else if r.action == "drop" {
+			drop = true
+		} else {
+			edits = addEdits(text, edits, selected, r)
 		}
 	}
-	safe, _ := w.render(text, "", []string{path}, 0, false, c.MaxChars).value.(string)
-	return safe
+	if whole != nil {
+		switch whole.action {
+		case "drop":
+			return ""
+		case "keep":
+			return text
+		default:
+			return clip(whole.wholeReplacement(), c.MaxChars)
+		}
+	}
+	if drop {
+		return ""
+	}
+	return clip(applyEdits(text, edits), c.MaxChars)
 }
 
 func messageField(part map[string]any, category Category) (Category, string, string) {
@@ -333,7 +383,12 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 	var filtered []any
 	var safeText []string
 	var sources []previewSource
-	structuredOnly := originalPreview != "" && !plain && !c.Policy.Allows(c.Mode, fallback)
+	trackSources := originalPreview != "" && !plain && !c.Policy.Allows(c.Mode, fallback)
+	for _, r := range c.aliasRules(previewPath(path)) {
+		if originalPreview != "" && r.category != "" {
+			trackSources = true
+		}
+	}
 	for index, item := range messages {
 		message, ok := item.(map[string]any)
 		if !ok {
@@ -387,10 +442,16 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 		joined, findings := c.Policy.FilterJoinedText(c.Mode, category, joinedPath, parts, kept, c.MaxChars)
 		c.add(found, findings)
 		kept = keepMessageParts(kept, joined)
-		if structuredOnly {
+		if trackSources {
 			for _, item := range kept {
 				part := item.(map[string]any)
 				if previewUsesParts && part["type"] == "reasoning" {
+					continue
+				}
+				if plain {
+					if part["type"] == "text" {
+						sources = append(sources, previewSource{category, part["content"]})
+					}
 					continue
 				}
 				source, _, _ := messageField(part, category)
@@ -415,7 +476,7 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 			derived = firstParts(withoutReasoning(filtered))
 		}
 
-		if structuredOnly {
+		if trackSources {
 			*preview = c.structuredPreview(previewPath(path), derived, sources, found)
 			return
 		}
