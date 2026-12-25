@@ -16,7 +16,11 @@ func (c *contentCapture) toolResultPair(path string, value any) (any, any) {
 	if !c.policy.Allows(c.mode, privacy.Attachments) {
 		value, _ = omitToolAttachments(value)
 	}
-	return c.pair(privacy.ToolResults, path, value)
+	result := *c
+	result.policy = c.policy.WithToolAttachments(privacy.ToolResults, isToolAttachment)
+	safe, preview := result.pair(privacy.ToolResults, path, value)
+	c.findings = result.findings
+	return safe, preview
 }
 
 // Omit attachments before the shared policy walks the result. Array slots

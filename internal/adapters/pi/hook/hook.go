@@ -44,9 +44,7 @@ func RunCLI(args []string) int {
 	if err != nil {
 		return 1
 	}
-	if cfg.PrivacyInvalid {
-		appendLog(cfg.LogFile, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
-	}
+	cfg.Privacy.LogDiagnostic(cfg.LogFile)
 	if *prepare {
 		if err := prepareSnapshot(os.Stdin, *snapshotPath, cfg); err != nil {
 			appendLog(cfg.LogFile, "snapshot preparation failed", map[string]any{"code": "PREPARE_FAILED"})

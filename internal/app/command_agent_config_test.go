@@ -193,3 +193,28 @@ func TestConfigEditRequiresAtLeastOneParameter(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestConfigPrivacyCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "PRIVATE.json")
+	t.Setenv("OBS_AGENT_CONNECTOR_CONFIG", path)
+	for _, tc := range []struct{ body, want string }{
+		{`{"privacy":{"defaults":{"rules":[{"id":"PRIVATE","category":"userInput"}]}}}`, "privacy.defaults.rules[0].action"},
+		{`{"privacy":{"defaults":{"rules":[{"id":"PRIVATE","category":"userInput","action":"mask"}]}}}`, ""},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		output := captureStdout(t, func() {
+			err := Run([]string{"config", "privacy", "check"})
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "PRIVATE")) {
+				t.Errorf("unexpected error %v", err)
+			}
+		})
+		if strings.Contains(output, "PRIVATE") || strings.Contains(output, "valid") != (tc.want == "") {
+			t.Fatal("unsafe or misleading output")
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != tc.body {
+			t.Fatal("check changed the file")
+		}
+	}
+}

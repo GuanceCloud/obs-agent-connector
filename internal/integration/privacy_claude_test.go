@@ -141,3 +141,11 @@ func runClaudePrivacy(t *testing.T, agent, mode, policy string, detectDesktop bo
 	}
 	return got
 }
+
+func TestClaudeAttachmentCategory(t *testing.T) {
+	for _, agent := range []string{"claude", "claude-desktop"} {
+		got := runClaudePrivacy(t, agent, "full", `{"privacy":{"defaults":{"rules":[{"id":"image","category":"attachments","pattern":"privacy-[a-z]+-marker","action":"mask"}]}}}`, false)
+		got.assertTraceMarker(t, "privacy-attachment-marker", false)
+		got.assertTraceMarker(t, "privacy-result-marker", true)
+	}
+}

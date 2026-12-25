@@ -97,7 +97,15 @@ func captureToolValue(cfg claudeconfig.Config, category privacy.Category, path s
 	if !cfg.Privacy.Allows(cfg.CaptureContent, privacy.Attachments) {
 		value = omitAttachmentBlocks(value)
 	}
-	return cfg.Privacy.Apply(cfg.CaptureContent, category, path, value, cfg.MaxChars)
+	return cfg.Privacy.WithToolAttachments(category, isAttachmentBlock).Apply(cfg.CaptureContent, category, path, value, cfg.MaxChars)
+}
+
+func isAttachmentBlock(block map[string]any) bool {
+	switch stringValue(block["type"]) {
+	case "image", "image_url", "document", "audio", "video", "file":
+		return true
+	}
+	return false
 }
 
 // Claude can embed typed attachment blocks inside a tool result.
@@ -110,8 +118,7 @@ func omitAttachmentBlocks(value any) any {
 		}
 		return filtered
 	case map[string]any:
-		switch stringValue(content["type"]) {
-		case "image", "image_url", "document", "audio", "video", "file":
+		if isAttachmentBlock(content) {
 			return nil
 		}
 		filtered := make(map[string]any, len(content))

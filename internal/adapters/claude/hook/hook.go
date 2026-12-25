@@ -123,8 +123,7 @@ func RunWithOptions(options RunOptions) error {
 	if surface != "" {
 		parsedPayload.AgentRuntime = desktop.Name
 		if !options.Desktop {
-			policy, policyErr := privacy.LoadPolicy("", desktop.Name)
-			cfg.Privacy, cfg.PrivacyInvalid = policy, policyErr != nil
+			cfg.Privacy, _ = privacy.LoadPolicy("", desktop.Name)
 		}
 		cfg.ResourceAttributes = maps.Clone(cfg.ResourceAttributes)
 		if cfg.ResourceAttributes == nil {
@@ -135,9 +134,7 @@ func RunWithOptions(options RunOptions) error {
 		appendLog(cfg, "unsupported Claude Desktop session", map[string]any{"event": parsedPayload.EventName})
 		return nil
 	}
-	if cfg.PrivacyInvalid {
-		appendLog(cfg, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
-	}
+	cfg.Privacy.LogDiagnostic(cfg.HookLogFile)
 	turns := claudeparse.Normalize(parsedPayload, cfg, messages)
 	if len(turns) == 0 {
 		appendLog(cfg, "no terminal turns", map[string]any{

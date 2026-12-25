@@ -79,6 +79,7 @@ Commands:
   discover              Detect local Agents; install missing plugins, or sync all with -u
   install <agent>       Install an Agent plugin
   config <agent>        List or edit one Agent runtime config
+  config privacy check  Validate connector privacy settings locally
   enable <agent>        Enable one installed Agent plugin
   disable <agent>       Disable one installed Agent plugin
   update <agent>        Update one installed Agent plugin

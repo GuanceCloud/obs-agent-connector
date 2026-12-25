@@ -74,6 +74,10 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 	if len(edits) == 0 {
 		return rendered{value: text}
 	}
+	return rendered{value: applyEdits(text, edits)}
+}
+
+func applyEdits(text string, edits []textEdit) string {
 	var out strings.Builder
 	end := 0
 	for _, edit := range edits {
@@ -82,7 +86,7 @@ func (w policyWalker) renderText(text, key string, path []string, legacy, config
 		end = edit.end
 	}
 	out.WriteString(text[end:])
-	return rendered{value: out.String()}
+	return out.String()
 }
 
 // A higher-priority edit claims its original text range. Legacy detectors

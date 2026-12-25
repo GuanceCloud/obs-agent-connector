@@ -109,7 +109,7 @@ func processEvent(queued queuedEvent, options RunOptions, replay bool) error {
 	}
 	defer releaseLock(lock)
 
-	policy := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	policy := hookCollector(cfg)
 	var content privacy.JournalContent
 	if replay {
 		content = policy.OpenJournal(queued.Content, payload, eventFields(event))
@@ -188,7 +188,7 @@ func enqueue(executable, event string, payload map[string]any, cfg cursorconfig.
 		_ = file.Close()
 		return err
 	}
-	policy := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	policy := hookCollector(cfg)
 	queued := queuedEvent{Event: event, Payload: payloadForStorage(payload, cfg), Content: policy.ProtectJournal(payload, eventFields(event))}
 	if err := json.NewEncoder(file).Encode(queued); err != nil {
 		_ = file.Close()
@@ -405,7 +405,7 @@ func buildTurn(events []storedEvent, cfg cursorconfig.Config) model.Turn {
 }
 
 func exportTurn(cfg cursorconfig.Config, turn model.Turn, httpClient *http.Client) error {
-	found := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
+	found := hookCollector(cfg).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-cursor-collector", ScopeVersion: buildinfo.Version}).Build(turn)
 	found.Attach(spans)
 	if len(spans) == 0 {
@@ -719,4 +719,12 @@ func copyMap(value map[string]any) map[string]any {
 		out[key] = item
 	}
 	return out
+}
+
+func hookCollector(cfg cursorconfig.Config) privacy.Collector {
+	c := privacy.NewCollector("cursor", cfg.CaptureContent, cfg.MaxChars)
+	if message := c.Policy.Diagnostic(); message != "" {
+		appendLog(cfg, message, map[string]any{"code": "PRIVACY_POLICY_INVALID"})
+	}
+	return c
 }

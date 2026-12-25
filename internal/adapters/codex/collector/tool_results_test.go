@@ -189,3 +189,18 @@ func collectToolResultFixture(t *testing.T, settings, callType string, output an
 	}
 	return result
 }
+
+func TestScopedAttachmentInEncodedToolResult(t *testing.T) {
+	const policy = `{"privacy":{"defaults":{"rules":[
+ {"id":"image","category":"attachments","pattern":"fixture-image","action":"replace","replacement":"filtered-image","riskType":"image"}
+ ]}}}`
+	nested := mustJSON([]any{map[string]any{"type": "input_image", "image_url": fixtureImage}, map[string]any{"type": "input_text", "text": "keep fixture-image"}})
+	spans := collectToolResultFixture(t, policy, "function_call", nil, map[string]any{"result": map[string]any{"payload": nested}}).Spans
+	if strings.Contains(mustJSON(spans), fixtureImage) {
+		t.Fatal("raw attachment survived in a copy")
+	}
+	tool := findSpan(spans, "tool:fixture_tool", nil)
+	if tool == nil || !strings.Contains(mustJSON(tool.Attributes[attrToolCallResult]), "filtered-image") || !strings.Contains(mustJSON(tool.Attributes[attrToolCallResult]), "keep fixture-image") || !strings.Contains(toText(tool.Attributes["gtrace.risk.findings"]), `"category":"attachments"`) {
+		t.Fatal("expected only image bytes to match")
+	}
+}
