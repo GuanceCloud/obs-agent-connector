@@ -35,37 +35,19 @@ func (s *handleSnapshot) query(process windows.Handle) []handleEntry {
 
 // Object type indices are assigned at boot. Learn the file index from an
 // empty local pipe so we need not duplicate arbitrary process objects.
-func (s *handleSnapshot) fileKind() (uint32, uint32) {
+func (s *handleSnapshot) fileKind() uint32 {
 	var r, w windows.Handle
 	if windows.CreatePipe(&r, &w, nil, 0) != nil {
-		return 0, 0
+		return 0
 	}
 	defer windows.CloseHandle(r)
 	defer windows.CloseHandle(w)
-	// Calibrate the native inherit bit too. The NT object attribute and
-	// Win32 handle flag constants are not interchangeable.
-	if windows.SetHandleInformation(r, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT) != nil {
-		return 0, 0
-	}
-	return pipeKind(s.query(windows.CurrentProcess()), r, w)
-}
-
-func pipeKind(entries []handleEntry, r, w windows.Handle) (uint32, uint32) {
-	var read, write handleEntry
-	for _, e := range entries {
-		switch e.value {
-		case r:
-			read = e
-		case w:
-			write = e
+	for _, e := range s.query(windows.CurrentProcess()) {
+		if e.value == r {
+			return e.kind
 		}
 	}
-	// Shared flags such as object auditing are not inheritance.
-	bit := read.attributes &^ write.attributes
-	if read.kind != write.kind || write.attributes&^read.attributes != 0 || bit == 0 || bit&(bit-1) != 0 {
-		return 0, 0
-	}
-	return read.kind, bit
+	return 0
 }
 
 // A Windows hook runs in a short-lived process. A synchronous provider may
@@ -78,56 +60,73 @@ const pipeWorkers = 4
 
 // acpPipes takes ownership of h. Only the scanner closes it, after every
 // worker has returned. Never cancel I/O on a file shared with the client.
-func acpPipes(h windows.Handle, parent uint32) bool {
+func acpPipes(h windows.Handle, parent uint32, console bool) bool {
 	select {
 	case pipeScans <- struct{}{}:
 	default:
 		windows.CloseHandle(h)
 		return false
 	}
-	return boundedPipes(func(ctx context.Context, hits chan<- uint32) {
+	return boundedPipes(func(ctx context.Context, report func(pipeHit)) {
 		defer func() { <-pipeScans }()
 		defer windows.CloseHandle(h)
 		s := new(handleSnapshot)
-		kind, inherit := s.fileKind()
+		kind := s.fileKind()
 		if kind == 0 || ctx.Err() != nil {
 			return
 		}
-		scanPipes(ctx, hits, s.query(h), kind, inherit, func(e handleEntry) bool {
-			return launcherPipe(h, e, parent)
+		scanPipes(ctx, s.query(h), kind, func(e handleEntry) {
+			launcherPipe(h, e, parent, console, report)
 		})
 	})
 }
 
-func boundedPipes(scan func(context.Context, chan<- uint32)) bool {
+type pipeHit struct {
+	direction uint32 // Verified launcher endpoint, or zero for a pipe type alone.
+	writer    windows.Handle
+	readPipe  bool
+}
+
+func boundedPipes(scan func(context.Context, func(pipeHit))) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), pipeBudget)
 	defer cancel()
-	hits := make(chan uint32)
+	hits := make(chan pipeHit)
 	go func() {
 		defer close(hits)
-		scan(ctx, hits)
+		scan(ctx, func(hit pipeHit) {
+			select {
+			case hits <- hit:
+			case <-ctx.Done():
+			}
+		})
 	}()
-	var found uint32
+	var directions uint32
+	var writer windows.Handle
+	var twoOutputs, readPipe bool
 	for {
 		select {
 		case <-ctx.Done():
 			return false
-		case dir, ok := <-hits:
+		case hit, ok := <-hits:
 			if !ok || ctx.Err() != nil {
 				return false
 			}
-			found |= dir
-			if found == windows.FILE_READ_DATA|windows.FILE_WRITE_DATA {
+			directions |= hit.direction
+			if hit.writer != 0 {
+				twoOutputs = twoOutputs || writer != 0 && writer != hit.writer
+				writer = hit.writer
+			}
+			readPipe = readPipe || hit.readPipe
+			if directions == windows.FILE_READ_DATA|windows.FILE_WRITE_DATA || (twoOutputs && readPipe) {
 				return true
 			}
 		}
 	}
 }
 
-// A single pipe with a pending synchronous read must not block checks of
-// unrelated handles. Workers pull from the same queue and stop on success
-// or timeout. Require separate inherited read-only and write-only entries.
-func scanPipes(ctx context.Context, hits chan<- uint32, entries []handleEntry, kind, inherit uint32, matches func(handleEntry) bool) {
+// The inherit flag controls propagation to the next child. A running ACP
+// harness can clear it on its own stdio. Check the live pipe objects instead.
+func scanPipes(ctx context.Context, entries []handleEntry, kind uint32, probe func(handleEntry)) {
 	var next atomic.Uint32
 	var wg sync.WaitGroup
 	for range min(pipeWorkers, len(entries)) {
@@ -141,16 +140,11 @@ func scanPipes(ctx context.Context, hits chan<- uint32, entries []handleEntry, k
 				}
 				e := entries[i]
 				dir := e.access & (windows.FILE_READ_DATA | windows.FILE_WRITE_DATA)
-				if e.kind != kind || e.attributes&inherit == 0 || e.value == 0 || e.value == windows.InvalidHandle {
+				if e.kind != kind || e.value == 0 || e.value == windows.InvalidHandle {
 					continue
 				}
-				if (dir != windows.FILE_READ_DATA && dir != windows.FILE_WRITE_DATA) || !matches(e) {
-					continue
-				}
-				select {
-				case hits <- dir:
-				case <-ctx.Done():
-					return
+				if dir == windows.FILE_READ_DATA || dir == windows.FILE_WRITE_DATA {
+					probe(e)
 				}
 			}
 		}()
@@ -158,20 +152,45 @@ func scanPipes(ctx context.Context, hits chan<- uint32, entries []handleEntry, k
 	wg.Wait()
 }
 
-// Request at most the source handle's existing metadata bit. A write-only
-// handle may lack it. Never duplicate stream data rights or query a name.
-func launcherPipe(h windows.Handle, e handleEntry, parent uint32) bool {
+// Request only existing metadata and synchronization rights. Never
+// duplicate stream data rights, query a name or change the pipe mode.
+func launcherPipe(h windows.Handle, e handleEntry, parent uint32, console bool, report func(pipeHit)) {
 	var p windows.Handle
+	dir := e.access & (windows.FILE_READ_DATA | windows.FILE_WRITE_DATA)
 	access := e.access & windows.FILE_READ_ATTRIBUTES
+	if console && dir == windows.FILE_READ_DATA && access != 0 {
+		access |= e.access & windows.SYNCHRONIZE
+	}
 	if windows.DuplicateHandle(h, e.value, windows.CurrentProcess(), &p, access, false, 0) != nil {
-		return false
+		return
 	}
 	defer windows.CloseHandle(p)
 	kind, err := windows.GetFileType(p)
 	if err != nil || kind != windows.FILE_TYPE_PIPE {
-		return false
+		return
+	}
+	// The CLI keeps a synchronous read pending. A PID query on that file
+	// object can wait behind it, even through a metadata-only duplicate.
+	// In a shared console, allow the observed three-pipe layout instead:
+	// a non-signaled read pipe plus two independent launcher-created outputs.
+	// The zero-time wait is not by itself evidence of a connected peer.
+	if access&windows.SYNCHRONIZE != 0 {
+		if state, err := windows.WaitForSingleObject(p, 0); err == nil && state == uint32(windows.WAIT_TIMEOUT) {
+			report(pipeHit{readPipe: true})
+			return
+		}
 	}
 	var server, client uint32
-	return windows.GetNamedPipeServerProcessId(p, &server) == nil && server == parent ||
-		windows.GetNamedPipeClientProcessId(p, &client) == nil && client == parent
+	fromServer := windows.GetNamedPipeServerProcessId(p, &server) == nil && server == parent
+	fromClient := windows.GetNamedPipeClientProcessId(p, &client) == nil && client == parent
+	if !fromServer && !fromClient {
+		return
+	}
+	hit := pipeHit{direction: dir}
+	// Two handles to the same output are not independent. Require a single
+	// handle per object in the snapshot and both endpoint PIDs on each.
+	if console && dir == windows.FILE_WRITE_DATA && e.references == 1 && fromServer && fromClient {
+		hit.writer = e.value
+	}
+	report(hit)
 }

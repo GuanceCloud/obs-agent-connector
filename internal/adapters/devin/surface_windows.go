@@ -134,6 +134,16 @@ func localImage(image string) string {
 	return filepath.Clean(image)
 }
 
+// Compare opaque console host values on the two pinned processes. The
+// low bits can carry flags. Neither flags alone nor two failures match.
+func consoleHost(h windows.Handle) uintptr {
+	var host uintptr
+	if windows.NtQueryInformationProcess(h, windows.ProcessConsoleHostProcess, unsafe.Pointer(&host), uint32(unsafe.Sizeof(host)), nil) != nil {
+		return 0
+	}
+	return host &^ 3
+}
+
 func (c *windowsChain) connected(child, parent int) bool {
 	// Only called after establishing the same-image pair.
 	n := len(c.open)
@@ -155,5 +165,6 @@ func (c *windowsChain) connected(child, parent int) bool {
 		windows.CloseHandle(h)
 		return false
 	}
-	return acpPipes(h, uint32(parent))
+	host := consoleHost(c.open[n-1])
+	return acpPipes(h, uint32(parent), host != 0 && host == consoleHost(c.open[n-2]))
 }

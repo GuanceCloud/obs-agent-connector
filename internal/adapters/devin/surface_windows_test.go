@@ -27,6 +27,8 @@ func TestWindowsSurface(t *testing.T) {
 	}{
 		{"cmd-pwsh", cli, strings.ToUpper(cli), "", "", "cli", true, false},
 		{"daemon", cli, cli, "", "", "", false, false},
+		{"daemon-inherited-backend", cli, cli, "partial", "", "", false, true},
+		{"terminal-between-pair", cli, "C:/Windows/System32/cmd.exe", "", "", "", true, false},
 		{"third-party", cli, "C:/IDE/acp.exe", "", "", "", true, false},
 		{"same-name", cli, host, "", "", "", true, false},
 		{"missing-process", cli, "", "", "", "", true, false},
@@ -63,6 +65,7 @@ func TestWindowsSurface(t *testing.T) {
 			procs := map[int]process{3: {localImage(tc.harness), 4}, 4: {localImage(tc.launcher), 5}}
 			for _, shells := range [][2]string{
 				{}, {"cmd.exe"}, {"Pwsh.exe"}, {"Pwsh.exe", "CMD.EXE"}, {"CMD.EXE", "Pwsh.exe"},
+				{"PowerShell.exe", "cmd.exe"}, {"CMD.exe", "powershell.exe"},
 				{"bash.exe", "bash.exe"}, {"Bash.EXE", "sh.exe"},
 				{"DASH.exe", "Zsh.exe"}, {"bash.exe", "powershell.exe"},
 			} {
@@ -149,26 +152,30 @@ func TestWindowsLineage(t *testing.T) {
 }
 
 func TestWindowsPipeEvidence(t *testing.T) {
-	const kind, inherit = 17, 2
+	const kind = 17
 	mk := func(v windows.Handle, access uint32) handleEntry {
-		return handleEntry{value: v, access: access, kind: kind, attributes: inherit}
+		return handleEntry{value: v, access: access, kind: kind}
 	}
 	rd, wr := mk(1, windows.FILE_GENERIC_READ), mk(2, windows.FILE_GENERIC_WRITE)
 	foreign := mk(3, windows.FILE_GENERIC_WRITE)
-	wrongType, local := wr, wr
+	wrongType, inherited := wr, wr
 	wrongType.kind++
-	local.attributes = 0
+	inherited.attributes = 2
 	match := func(entries []handleEntry) bool {
-		return boundedPipes(func(ctx context.Context, hits chan<- uint32) {
-			scanPipes(ctx, hits, entries, kind, inherit, func(e handleEntry) bool { return e.value == 1 || e.value == 2 })
+		return boundedPipes(func(ctx context.Context, report func(pipeHit)) {
+			scanPipes(ctx, entries, kind, func(e handleEntry) {
+				if e.value == 1 || e.value == 2 {
+					report(pipeHit{direction: e.access & (windows.FILE_READ_DATA | windows.FILE_WRITE_DATA)})
+				}
+			})
 		})
 	}
-	for _, e := range [][]handleEntry{nil, {rd}, {wr}, {rd, rd}, {rd, foreign}, {rd, local}, {rd, wrongType}, {rd, mk(2, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE)}} {
+	for _, e := range [][]handleEntry{nil, {rd}, {wr}, {rd, rd}, {rd, foreign}, {rd, mk(0, windows.FILE_GENERIC_WRITE)}, {rd, mk(windows.InvalidHandle, windows.FILE_GENERIC_WRITE)}, {rd, wrongType}, {rd, mk(2, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE)}} {
 		if match(e) {
 			t.Fatal("incomplete evidence")
 		}
 	}
-	if !match([]handleEntry{foreign, wr, rd}) {
+	if !match([]handleEntry{foreign, wr, rd}) || !match([]handleEntry{inherited, rd}) {
 		t.Fatal("missing directions")
 	}
 }
@@ -188,7 +195,12 @@ func TestWindowsNativePipes(t *testing.T) {
 		} else {
 			e.access = windows.FILE_GENERIC_WRITE
 		}
-		if !launcherPipe(windows.CurrentProcess(), e, pid) || launcherPipe(windows.CurrentProcess(), e, pid+1) {
+		matches := func(parent uint32) bool {
+			ok := false
+			launcherPipe(windows.CurrentProcess(), e, parent, false, func(hit pipeHit) { ok = hit.direction != 0 })
+			return ok
+		}
+		if !matches(pid) || matches(pid+1) {
 			t.Fatal("pipe peer")
 		}
 	}
@@ -217,7 +229,7 @@ func TestWindowsProcessSnapshot(t *testing.T) {
 		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_DUP_HANDLE, false, uint32(cmd.Process.Pid))
 		if err == nil {
-			got := acpPipes(h, pid)
+			got := acpPipes(h, pid, false)
 			if got != bothDirections {
 				t.Error("inherited pipe evidence", got)
 			}
@@ -303,16 +315,46 @@ func TestWindowsRejectFalseParents(t *testing.T) {
 	}
 }
 
-func TestWindowsPipeCalibration(t *testing.T) {
-	read := handleEntry{value: 1, kind: 17, attributes: 0x82}
-	write := handleEntry{value: 2, kind: 17, attributes: 0x80}
-	if k, mask := pipeKind([]handleEntry{write, read}, 1, 2); k != 17 || mask != 2 {
-		t.Fatal("shared flags interpreted as inheritance")
+func TestWindowsConsolePipeEvidence(t *testing.T) {
+	rd := pipeHit{readPipe: true}
+	w1 := pipeHit{direction: windows.FILE_WRITE_DATA, writer: 1}
+	w2 := pipeHit{direction: windows.FILE_WRITE_DATA, writer: 2}
+	for _, tc := range []struct {
+		name string
+		hits []pipeHit
+		want bool
+	}{
+		{"two-outputs-no-input", []pipeHit{w1, w2}, false},
+		{"single-output", []pipeHit{rd, w1}, false},
+		{"same-output-twice", []pipeHit{rd, w1, w1}, false},
+		{"not-both-endpoints", []pipeHit{rd, w1, {direction: windows.FILE_WRITE_DATA}}, false},
+		{"pending-stdin", []pipeHit{rd, w1, w2}, true},
+		{"outputs-first", []pipeHit{w2, w1, rd}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := boundedPipes(func(_ context.Context, report func(pipeHit)) {
+				for _, hit := range tc.hits {
+					report(hit)
+				}
+			})
+			if got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
-	for _, entries := range [][]handleEntry{{read}, {write}, {read, {value: 2, kind: 3, attributes: 0x80}}, {read, {value: 2, kind: 17, attributes: 0x82}}, {read, {value: 2, kind: 17}}} {
-		if k, _ := pipeKind(entries, 1, 2); k != 0 {
-			t.Fatal("ambiguous calibration")
-		}
+}
+
+func TestWindowsDeniedHandleAccess(t *testing.T) {
+	// A query-only handle cannot duplicate any pipe or confirm a pair.
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_INFORMATION, false, uint32(os.Getpid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acpPipes(h, uint32(os.Getpid()), true) {
+		t.Fatal("accepted an inaccessible handle table")
+	}
+	if consoleHost(windows.Handle(0)) != 0 || processSequence(windows.Handle(0)) != 0 {
+		t.Fatal("invalid handle supplied evidence")
 	}
 }
 
@@ -330,9 +372,9 @@ func TestWindowsPipeBlocking(t *testing.T) {
 			entries[i] = handleEntry{value: windows.Handle(i + 1), access: 1 + uint32(i%2), kind: 17, attributes: 2}
 		}
 		start := time.Now()
-		got := boundedPipes(func(ctx context.Context, hits chan<- uint32) {
+		got := boundedPipes(func(ctx context.Context, report func(pipeHit)) {
 			defer close(drained)
-			scanPipes(ctx, hits, entries, 17, 2, func(e handleEntry) bool {
+			scanPipes(ctx, entries, 17, func(e handleEntry) {
 				n := active.Add(1)
 				defer active.Add(-1)
 				for prev := peak.Load(); prev < n; prev = peak.Load() {
@@ -343,10 +385,12 @@ func TestWindowsPipeBlocking(t *testing.T) {
 				if e.value == 1 || allBlocked {
 					once.Do(func() { close(started) })
 					<-release
-					return false
+					return
 				}
 				<-started
-				return e.value > 32
+				if e.value > 32 {
+					report(pipeHit{direction: e.access})
+				}
 			})
 		})
 		elapsed := time.Since(start)
@@ -392,10 +436,93 @@ func TestWindowsLivePipeBudget(t *testing.T) {
 		t.Fatal("live fixture exited before probe")
 	}
 	start := time.Now()
-	got := acpPipes(h, uint32(os.Getpid()))
+	got := acpPipes(h, uint32(os.Getpid()), false)
 	elapsed := time.Since(start)
 	if elapsed > 5*pipeBudget {
 		t.Fatal("unbounded metadata probe", elapsed)
 	}
 	t.Logf("live child on empty stdin, pair=%t elapsed=%s", got, elapsed)
+}
+
+// Run a real harness with inheritance cleared, both idle and waiting on an
+// empty private stdin. The parent never writes any bytes to the pipe.
+func TestWindowsRunningHarness(t *testing.T) {
+	const marker = "DEVIN_TEST_PIPE_MODE"
+	if mode := os.Getenv(marker); mode == "idle" || mode == "reading" {
+		for _, id := range []uint32{windows.STD_INPUT_HANDLE, windows.STD_OUTPUT_HANDLE, windows.STD_ERROR_HANDLE} {
+			h, err := windows.GetStdHandle(id)
+			if err != nil || windows.SetHandleInformation(h, windows.HANDLE_FLAG_INHERIT, 0) != nil {
+				os.Exit(2)
+			}
+		}
+		f, err := os.OpenFile("ready", os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil || f.Close() != nil {
+			os.Exit(3)
+		}
+		if mode == "reading" {
+			_, _ = os.Stdin.Read(make([]byte, 1))
+		} else {
+			time.Sleep(30 * time.Second)
+		}
+		return
+	}
+
+	for _, tc := range []struct {
+		name, mode, stderr string
+		console, want      bool
+	}{
+		{"cleared-inheritance", "idle", "none", false, true},
+		{"one-output", "reading", "none", true, false},
+		{"aliased-outputs", "reading", "alias", true, false},
+		{"no-shared-console", "reading", "pipe", false, false},
+		{"distinct-outputs", "reading", "pipe", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestWindowsRunningHarness$")
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), marker+"="+tc.mode)
+			rd, wr, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rd.Close()
+			defer wr.Close()
+			cmd.Stdin = rd
+			if _, err = cmd.StdoutPipe(); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.stderr {
+			case "pipe":
+				if _, err = cmd.StderrPipe(); err != nil {
+					t.Fatal(err)
+				}
+			case "alias":
+				cmd.Stderr = cmd.Stdout
+			}
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+			h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_INFORMATION|windows.PROCESS_DUP_HANDLE, false, uint32(cmd.Process.Pid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Observe the child's file object. A fixed delay can race startup
+			// and test an idle pipe instead of a pending synchronous read.
+			for deadline := time.Now().Add(15 * time.Second); ; {
+				state, err := windows.WaitForSingleObject(windows.Handle(rd.Fd()), 0)
+				if err != nil || !running(h) || time.Now().After(deadline) {
+					windows.CloseHandle(h)
+					t.Fatal("harness did not become ready", err)
+				}
+				if _, err := os.Stat(filepath.Join(cmd.Dir, "ready")); err == nil && (tc.mode == "idle" || state == uint32(windows.WAIT_TIMEOUT)) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := acpPipes(h, uint32(os.Getpid()), tc.console); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
