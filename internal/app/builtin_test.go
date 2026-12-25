@@ -587,7 +587,7 @@ func TestCodexBuiltinRemoveAlsoCleansLegacyPluginResidue(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("CODEX_BINARY", "")
+	stubCodexRemoval(t)
 	t.Setenv("CODEX_CLI_PATH", "")
 
 	hooksPath := filepath.Join(home, ".codex", "hooks.json")

@@ -919,12 +919,7 @@ func isolateUninstall(t *testing.T, home, executable string) {
 	for _, env := range []string{"OBS_AGENT_CONNECTOR_CONFIG", "CODEX_HOME", "PI_CODING_AGENT_DIR", "WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"} {
 		t.Setenv(env, "")
 	}
-	// An explicit fixture takes precedence over the Codex Desktop bundle.
-	codex := filepath.Join(t.TempDir(), "codex-stub.exe")
-	if err := os.WriteFile(codex, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_BINARY", codex)
+	stubCodexRemoval(t)
 
 	originalExecutable, originalEvalSymlinks, originalOS := currentExecutable, currentEvalSymlinks, currentGOOS
 	originalHome, originalState, originalPaths, originalRemove := managedDesktopHome, managedDesktopState, managedDesktopPaths, removeManagedDesktop
