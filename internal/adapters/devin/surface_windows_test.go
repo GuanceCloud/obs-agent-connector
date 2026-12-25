@@ -60,8 +60,19 @@ func TestWindowsSurface(t *testing.T) {
 					t.Setenv("WINDSURF_EXT_HOST_PID", tc.ide)
 				}
 			}
-			procs := map[int]process{1: {"C:/system/CMD.EXE", 2}, 2: {"C:/pwsh/Pwsh.exe", 3}, 3: {localImage(tc.harness), 4}, 4: {localImage(tc.launcher), 5}}
-			for _, start := range []int{1, 2, 3} {
+			procs := map[int]process{3: {localImage(tc.harness), 4}, 4: {localImage(tc.launcher), 5}}
+			for _, shells := range [][2]string{
+				{}, {"cmd.exe"}, {"Pwsh.exe"}, {"Pwsh.exe", "CMD.EXE"}, {"CMD.EXE", "Pwsh.exe"},
+				{"bash.exe", "bash.exe"}, {"Bash.EXE", "sh.exe"},
+				{"DASH.exe", "Zsh.exe"}, {"bash.exe", "powershell.exe"},
+			} {
+				start := 3
+				for _, shell := range shells {
+					if shell != "" {
+						procs[start-1] = process{filepath.Join("C:/Program Files/Git/bin", shell), start}
+						start--
+					}
+				}
 				got, conflict := detectSurface(start, func(i int) process {
 					if i == 5 {
 						t.Fatal("went beyond the immediate launcher")
@@ -74,10 +85,37 @@ func TestWindowsSurface(t *testing.T) {
 					return tc.pipes
 				})
 				if got != tc.want || conflict != tc.conflict {
-					t.Errorf("start %d got (%q,%v)", start, got, conflict)
+					t.Errorf("shells %q got (%q,%v)", shells, got, conflict)
 				}
 			}
 		})
+	}
+}
+
+func TestWindowsShellBoundary(t *testing.T) {
+	for _, key := range []string{"WINDSURF_EXT_HOST_PID", "WINDSURF_IDE_TYPE", "ACP_BACKEND", "OBS_DEVIN_SURFACE"} {
+		t.Setenv(key, "")
+	}
+	const cli = "C:/Apps/CLI/devin.exe"
+	for _, shell := range []string{"bash.exe", "git-bash.exe", "bash.exe.exe", "bash.cmd", "other.exe"} {
+		chain := map[int]process{
+			1: {"C:/Git/sh.exe", 2},
+			2: {"C:/Git/bash.exe", 3},
+			3: {"C:/Git/" + shell, 4},
+			4: {cli, 5},
+			5: {cli, 6},
+		}
+		first := 2
+		if shell == "bash.exe" {
+			first = 1 // Three known shells must still stop the search.
+		}
+		got, conflict := detectSurface(first, func(id int) process { return chain[id] }, func(int, int) bool {
+			t.Fatalf("looked past shell boundary %q", shell)
+			return true
+		})
+		if got != "" || conflict {
+			t.Errorf("shell %q returned (%q,%v)", shell, got, conflict)
+		}
 	}
 }
 

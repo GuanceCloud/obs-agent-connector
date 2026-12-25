@@ -3,6 +3,7 @@ package devin
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,15 @@ func TestDisabledAndFailOpen(t *testing.T) {
 		t.Fatal("unexpected journal or logs")
 	}
 }
+func TestHookShellPlatform(t *testing.T) {
+	for _, shell := range []string{"sh", "bash", "dash", "zsh"} {
+		path := filepath.Join("Git Bash", "bin", shell)
+		if !hookShell(path) || hookShell(path+".exe") != (runtime.GOOS == "windows") {
+			t.Errorf("unexpected shell recognition for %s", shell)
+		}
+	}
+}
+
 func TestSurfaceEvidence(t *testing.T) {
 	c := sandbox(t, `{}`)
 	root := filepath.Dir(c.root)

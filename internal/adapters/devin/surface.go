@@ -17,8 +17,8 @@ type process struct {
 // environment of another process. Stop at the harness's immediate launcher.
 func detectSurface(pid int, lookup func(int) process, connected func(int, int) bool) (string, bool) {
 	harness := lookup(pid)
-	// A Windows command hook may launch PowerShell through cmd. Never
-	// follow a shell above the harness to find a more convenient launcher.
+	// Windows hooks can run through cmd and PowerShell or two Git Bash
+	// processes. Never skip a shell between the harness and its launcher.
 	limit := 1
 	if runtime.GOOS == "windows" {
 		limit = 2
@@ -96,6 +96,8 @@ func hookShell(image string) bool {
 	switch strings.ToLower(filepath.Base(image)) {
 	case "sh", "bash", "dash", "zsh", "cmd.exe", "powershell.exe", "pwsh.exe":
 		return true
+	case "sh.exe", "bash.exe", "dash.exe", "zsh.exe":
+		return runtime.GOOS == "windows"
 	}
 	return false
 }
