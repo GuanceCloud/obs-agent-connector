@@ -3,6 +3,7 @@ package devin
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -16,8 +17,13 @@ type process struct {
 // environment of another process. Stop at the harness's immediate launcher.
 func detectSurface(pid int, lookup func(int) process, connected func(int, int) bool) (string, bool) {
 	harness := lookup(pid)
-	switch strings.ToLower(filepath.Base(harness.image)) {
-	case "sh", "bash", "dash", "zsh", "cmd.exe", "powershell.exe", "pwsh.exe":
+	// A Windows command hook may launch PowerShell through cmd. Never
+	// follow a shell above the harness to find a more convenient launcher.
+	limit := 1
+	if runtime.GOOS == "windows" {
+		limit = 2
+	}
+	for i := 0; i < limit && hookShell(harness.image); i++ {
 		pid = harness.parent
 		harness = lookup(pid)
 	}
@@ -41,10 +47,12 @@ func detectSurface(pid int, lookup func(int) process, connected func(int, int) b
 			return "", true
 		}
 	}
+	unavailable := harness.image == "" || harness.parent <= 0
 	name := strings.ToLower(filepath.Base(harness.image))
 	if harness.parent > 0 && (name == "devin" || name == "devin.exe") && filepath.IsAbs(harness.image) {
 		launcher := lookup(harness.parent)
-		if harness.image == launcher.image {
+		unavailable = launcher.image == ""
+		if harness.image == launcher.image || (runtime.GOOS == "windows" && strings.EqualFold(harness.image, launcher.image)) {
 			// A third-party ACP daemon can have the same executable pair.
 			if hasIDE || hint == "desktop" {
 				return "", true
@@ -57,7 +65,9 @@ func detectSurface(pid int, lookup func(int) process, connected func(int, int) b
 			if hint == "cli" {
 				return "", true
 			}
-			if hasIDE {
+			// A Windows extension host and its bundled ACP child have
+			// distinct fixed paths, even when hook env forwarding is off.
+			if hasIDE || (runtime.GOOS == "windows" && name == "devin.exe" && strings.EqualFold(filepath.Base(launcher.image), "Devin.exe")) {
 				return "desktop", false
 			}
 		}
@@ -74,7 +84,20 @@ func detectSurface(pid int, lookup func(int) process, connected func(int, int) b
 	if hint != "" && isolated {
 		return hint, false
 	}
+	// A valid extension signature cannot prove Desktop by itself. A
+	// disappearing Windows parent also does not contradict a prior hook.
+	if runtime.GOOS == "windows" && unavailable && hint == "" {
+		return "", false
+	}
 	return "", hasIDE || hint != ""
+}
+
+func hookShell(image string) bool {
+	switch strings.ToLower(filepath.Base(image)) {
+	case "sh", "bash", "dash", "zsh", "cmd.exe", "powershell.exe", "pwsh.exe":
+		return true
+	}
+	return false
 }
 
 func bundledPair(harness, launcher string) bool {

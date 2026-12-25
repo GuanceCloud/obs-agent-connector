@@ -98,7 +98,7 @@ func parse(name string, r io.Reader, c privacy.Collector) (input, event, bool) {
 		return input{}, event{}, false
 	}
 	e := event{Name: name, At: time.Now().UnixNano()}
-	e.Surface, e.Conflict = detectSurface(os.Getppid(), processInfo, acpPipes)
+	e.Surface, e.Conflict = currentSurface()
 	switch name {
 	case submit:
 		if strings.TrimSpace(in.Prompt) == "" || (in.Source != "" && in.Source != "user") {
