@@ -163,6 +163,12 @@ Notes:
 
 ## Install
 
+With an endpoint and token configured, run
+`obs-agent-connector install opencode --capture-content none` and restart OpenCode.
+Use a compatible plugin build. Plugin v0.1.6 cannot load on OpenCode 2.6.7.
+With the updated installer, omitting the flag retains the saved mode.
+`update opencode` leaves configuration unchanged.
+
 Install one Agent with stored connector defaults:
 
 ```bash
