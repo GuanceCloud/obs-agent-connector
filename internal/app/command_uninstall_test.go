@@ -75,7 +75,7 @@ func TestUninstallDryRun(t *testing.T) {
 	for _, expected := range []string{
 		"Uninstall plan:",
 		"Binary         : " + executablePath,
-		"Built-in Agents: Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, cursor, dcode, devin, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. Remove managed config, logs, and state.",
+		"Built-in Agents: Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, copilot-cli, copilot-vscode, cursor, dcode, devin, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. Remove managed config, logs, and state.",
 		"Config         : remove " + configPath,
 		"Shell PATH     : remove managed entry from " + zshrcPath,
 	} {
@@ -178,7 +178,7 @@ func TestUninstallRemovesAllBuiltInAdaptersAndManagedFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configRoot, "config.json"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, adapter := range []string{"claude", desktop.Name, "codebuddy", "codex", "cursor", "dcode", "devin", "grok", "kiro"} {
+	for _, adapter := range []string{"claude", desktop.Name, "codebuddy", "codex", "copilot-cli", "copilot-vscode", "cursor", "dcode", "devin", "grok", "kiro"} {
 		dir := filepath.Join(configRoot, adapter)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
@@ -921,12 +921,7 @@ func isolateUninstall(t *testing.T, home, executable string) {
 	for _, env := range []string{"OBS_AGENT_CONNECTOR_CONFIG", "CODEX_HOME", "PI_CODING_AGENT_DIR", "WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR"} {
 		t.Setenv(env, "")
 	}
-	// An explicit fixture takes precedence over the Codex Desktop bundle.
-	codex := filepath.Join(t.TempDir(), "codex-stub.exe")
-	if err := os.WriteFile(codex, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_BINARY", codex)
+	stubCodexRemoval(t)
 
 	originalExecutable, originalEvalSymlinks, originalOS := currentExecutable, currentEvalSymlinks, currentGOOS
 	originalHome, originalState, originalPaths, originalRemove := managedDesktopHome, managedDesktopState, managedDesktopPaths, removeManagedDesktop

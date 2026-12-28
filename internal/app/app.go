@@ -50,6 +50,8 @@ func Run(args []string) error {
 		return uninstallConnector(args[1:])
 	case "version":
 		return showVersion(args[1:])
+	case "receiver":
+		return receiverCommand(args[1:])
 	case "internal":
 		if len(args) >= 2 && args[1] == "merge-config" {
 			return mergeConnectorConfig(args[2:])
@@ -79,12 +81,14 @@ Commands:
   discover              Detect local Agents; install missing plugins, or sync all with -u
   install <agent>       Install an Agent plugin
   config <agent>        List or edit one Agent runtime config
+  config privacy check  Validate connector privacy settings locally
   enable <agent>        Enable one installed Agent plugin
   disable <agent>       Disable one installed Agent plugin
   update <agent>        Update one installed Agent plugin
   remove <agent>        Remove an Agent plugin
   uninstall             Uninstall obs-agent-connector and its managed built-in Hooks
   version               Show version and check for updates
+  receiver              Configure and manage shared OTLP/HTTP ingress
 
 On macOS, install, status, update, and remove manage Claude Desktop machine Hooks.
 

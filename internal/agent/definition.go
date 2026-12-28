@@ -19,6 +19,7 @@ type Definition struct {
 	WindowsInstaller         string
 	ReleaseArchiveEnv        string
 	PackageScript            string
+	SupportsCaptureContent   bool
 	PackageArgs              []string
 	PackageRootArg           bool
 	DiscoveryCommandOptional bool

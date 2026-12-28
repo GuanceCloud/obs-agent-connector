@@ -110,7 +110,7 @@ func recordHook(event string, payload map[string]any, cfg kiroconfig.Config) (st
 		return "", err
 	}
 	defer releaseLock(lock)
-	policy := privacy.NewCollector("kiro", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("kiro", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	stored := kiroparse.JournalEvent{
 		Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg),
 		Content: policy.ProtectJournal(payload, journalFields),
@@ -225,7 +225,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if !cfg.Enabled {
 		return os.Remove(queuePath)
 	}
-	policy := privacy.NewCollector("kiro", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("kiro", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	if queued.Turn == nil {
 		turn, ok, err := waitForTurn(queued, cfg, options, lock.Name(), policy)
 		if err != nil {
@@ -234,7 +234,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 		if !ok {
 			return os.Remove(queuePath)
 		}
-		policy = privacy.NewCollector("kiro", cfg.CaptureContent, cfg.MaxChars)
+		policy = privacy.NewHookCollector("kiro", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 		queued.QueuedTurn.Protect(policy, &turn)
 		queued.Turn = &turn
 		queued.Events = nil

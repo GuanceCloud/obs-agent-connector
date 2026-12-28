@@ -448,7 +448,7 @@ func TestUnsupportedPlatformErrorForWindows(t *testing.T) {
 	if !strings.Contains(message, "hermes is not supported on Windows") {
 		t.Fatalf("unexpected error message %q", message)
 	}
-	if !strings.Contains(message, "codex, cursor, dcode, devin, dsh, grok, kiro, mimo, omp, openclaw, opencode, pi, qoder, qwenwork-cn, workbuddy") {
+	if !strings.Contains(message, "codex, copilot-cli, copilot-vscode, cursor, dcode, devin, dsh, grok, kiro, mimo, omp, openclaw, opencode, pi, qoder, qwenwork-cn, workbuddy") {
 		t.Fatalf("expected supported Windows agent list in %q", message)
 	}
 }
@@ -615,6 +615,33 @@ func TestHermesInstallerReleaseEnvironment(t *testing.T) {
 	for _, env := range pluginEnv(pluginDownloadConfig{Source: pluginSourceGitHub, BaseURL: "https://github.com/GuanceCloud"}, p) {
 		if strings.HasPrefix(env, "OSS_ENDPOINT=") {
 			t.Fatalf("unexpected environment for default installer: %s", env)
+		}
+	}
+}
+
+func TestExternalCaptureContent(t *testing.T) {
+	for _, name := range []string{"opencode", "mimo"} {
+		agents, err := agent.Select(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := agents[0]
+		for _, mode := range []string{"none", "preview", "full", ""} {
+			input, err := resolveExternalInstallInput(installInput{Endpoint: "http://127.0.0.1", XToken: "fake", CaptureContent: mode}, connectorConfig{CaptureContent: "full"}, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := name == "opencode" && mode != ""
+			for _, args := range [][]string{buildInstallArgs("script", p, input), buildPackageInstallArgs("dir", p, input)} {
+				cmd := strings.Join(args, " ")
+				if strings.Contains(cmd, "--capture-content") != want || want && !strings.Contains(cmd, "--capture-content "+mode) {
+					t.Fatal(cmd)
+				}
+			}
+			cmd := renderPowerShellInstallCommand("script", p, input)
+			if strings.Contains(cmd, "-CaptureContent") != want || want && !strings.Contains(cmd, "-CaptureContent '"+mode+"'") {
+				t.Fatal(cmd)
+			}
 		}
 	}
 }

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity"
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
 	cursorconfig "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/config"
 	cursorhook "github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/hook"
 	"github.com/GuanceCloud/obs-agent-connector/internal/agent"
@@ -44,9 +46,10 @@ var scopeFixtures = map[string]func(*builtinPrivacyRun){
 }
 
 func TestAllBuiltinRegistrationsHavePrivacyScenarios(t *testing.T) {
-	// These five targets exercise their product-specific boundaries in
-	// TestClaudePrivacyOTLP, TestPrivacyOTLP, and TestPrivacyNativeBridge.
-	covered := []string{"claude", "claude-desktop", "codex", "omp", "pi"}
+	// These targets exercise their product-specific boundaries in
+	// TestClaudePrivacyOTLP, TestPrivacyOTLP, TestPrivacyNativeBridge, and
+	// TestCopilotPrivacyOTLP (public embedded native-OTLP consumer).
+	covered := []string{"claude", "claude-desktop", "codex", copilottarget.CLI, copilottarget.VSCode, "omp", "pi"}
 	for name := range scopeFixtures {
 		covered = append(covered, name)
 	}
@@ -79,7 +82,7 @@ func TestBuiltinCollectorPrivacyOTLP(t *testing.T) {
 				t.Run(label, func(t *testing.T) {
 					fixture, requests := newBuiltinPrivacyRun(t, binary, name, policy)
 					scenario(fixture)
-					got := waitBuiltinUploads(t, requests)
+					got := fixture.waitUploads(requests)
 					got.check(t, name, policy)
 					if policy {
 						fixture.checkState()
@@ -94,6 +97,7 @@ type builtinPrivacyRun struct {
 	t                          *testing.T
 	binary, agent, home, state string
 	policy                     bool
+	workerJoined               bool
 }
 
 func newBuiltinPrivacyRun(t *testing.T, binary, name string, policy bool) (*builtinPrivacyRun, func() []request) {
@@ -137,8 +141,8 @@ func newBuiltinPrivacyRun(t *testing.T, binary, name string, policy bool) (*buil
 				"defaults": map[string]any{
 					"categories": map[string]bool{"userInput": false, "assistantOutput": false, "toolResults": false, "systemInstructions": false, "attachments": false},
 					"rules": []map[string]string{
-						{"id": "fixture-user", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
-						{"id": "fixture-command", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
+						{"id": "fixture-user", "category": "userInput", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
+						{"id": "fixture-command", "category": "toolArguments", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
 						{"id": "fixture-output", "pattern": scopeReply, "action": "keep", "riskType": "fixture_output"},
 					},
 				},
@@ -174,13 +178,31 @@ func (f *builtinPrivacyRun) hook(event string, payload map[string]any) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	if f.agent == "antigravity" {
+		var output bytes.Buffer
+		code := antigravity.RunCLIWithOptions(args[2:], antigravity.RunOptions{
+			ConfigOptions: antigravity.ConfigOptions{Home: f.home},
+			Input:         bytes.NewReader(encoded), Output: &output,
+			StartWorker: func(root, id string) error {
+				cmd := exec.Command(f.binary, "hook", f.agent, "--config-root", root, "worker", id)
+				cmd.Dir = f.home
+				if out, err := cmd.CombinedOutput(); err != nil {
+					f.t.Fatalf("Antigravity worker: %v\n%s", err, out)
+				}
+				f.workerJoined = true
+				return nil
+			},
+		})
+		if code != 0 || output.String() != "{}" {
+			f.t.Fatalf("Antigravity hook exit = %d, output = %q", code, output.String())
+		}
+		return
+	}
 	cmd := exec.Command(f.binary, args...)
 	cmd.Dir = f.home
 	cmd.Stdin = bytes.NewReader(encoded)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		f.t.Fatalf("%s hook %s: %v\n%s", f.agent, event, err, out)
-	} else if f.agent == "antigravity" && string(out) != "{}" {
-		f.t.Fatalf("Antigravity hook output = %q", out)
 	}
 }
 
@@ -379,7 +401,8 @@ type builtinUpload struct {
 	traces, metrics []byte
 }
 
-func waitBuiltinUploads(t *testing.T, requests func() []request) builtinUpload {
+func (f *builtinPrivacyRun) waitUploads(requests func() []request) builtinUpload {
+	t := f.t
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
@@ -392,13 +415,61 @@ func waitBuiltinUploads(t *testing.T, requests func() []request) builtinUpload {
 				result.metrics = request.body
 			}
 		}
-		if result.traces != nil && result.metrics != nil {
+		// Receiving the HTTP bodies precedes the collector's response handling,
+		// completion ledger, final log, and queue cleanup. Wait for that terminal
+		// state before assertions and TempDir teardown race with detached workers.
+		if result.traces != nil && result.metrics != nil && f.workersFinished() {
 			return result
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("did not receive both signals: %d requests", len(requests()))
+	t.Fatalf("uploads and worker cleanup did not finish: %d requests", len(requests()))
 	return builtinUpload{}
+}
+
+func (f *builtinPrivacyRun) workersFinished() bool {
+	t := f.t
+	t.Helper()
+	if f.agent == "devin" {
+		// Devin commits both receipts to SQLite before logging completion.
+		// Wait for the final connection to close and remove its WAL files.
+		log, err := os.ReadFile(agentfiles.HookLogPath(f.home, f.agent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(log, []byte(`"message":"turn uploaded"`)) {
+			return false
+		}
+		entries, err := os.ReadDir(f.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries) == 1 && entries[0].Name() == "devin.db" && entries[0].Type().IsRegular()
+	}
+	completed, active := false, false
+	err := filepath.WalkDir(f.state, func(path string, entry fs.DirEntry, err error) error {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name := entry.Name()
+		completed = completed || name == "completed.json"
+		// Antigravity retains advisory-lock files after release. Its fixture
+		// joins the real worker before inspecting state; all other fixtures
+		// still require lock removal after the worker's final writes. A queue
+		// without a lock may still be waiting to start, so require it gone.
+		if name == "claim.json" || (!f.workerJoined && strings.HasSuffix(name, ".lock")) ||
+			filepath.Base(filepath.Dir(path)) == "queue" {
+			active = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return completed && !active
 }
 
 func (got builtinUpload) check(t *testing.T, agent string, policy bool) {

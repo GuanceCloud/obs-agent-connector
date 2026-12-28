@@ -35,8 +35,8 @@ const (
 		"privacy": {"defaults": {
 			"categories": {"assistantOutput": false},
 			"rules": [
-				{"id": "fixture-phone", "pattern": "\\+1-202-555-0147", "action": "mask"},
-				{"id": "fixture-credential", "fieldPath": "gen_ai.tool.call.arguments.items.*.token", "pattern": "fixture-credential-DO-NOT-USE", "action": "replace", "replacement": "fixture-value-replaced", "riskType": "fixture_credential"},
+				{"id": "fixture-phone", "category": "userInput", "pattern": "\\+1-202-555-0147", "action": "mask"},
+				{"id": "fixture-credential", "category": "toolArguments", "fieldPath": "gen_ai.tool.call.arguments.items.*.token", "pattern": "fixture-credential-DO-NOT-USE", "action": "replace", "replacement": "fixture-value-replaced", "riskType": "fixture_credential"},
 				{"id": "fixture-disabled-risk", "pattern": "privacy-assistant-marker", "action": "keep", "riskType": "fixture_disabled"}
 			]
 		}}
@@ -548,4 +548,48 @@ func attribute(attributes []otlp.KeyValue, key string) otlp.AnyValue {
 		}
 	}
 	return otlp.AnyValue{}
+}
+
+func TestCodexCategoryNumberOTLP(t *testing.T) {
+	const policy = `{"privacy":{"agents":{"codex":{"rules":[{"id":"test-number","category":"userInput","pattern":"\\b[0-9]{12}\\b","action":"replace","replacement":"[BANK_CARD]"}]}}}}`
+	for _, mode := range []string{"preview", "full"} {
+		for _, digits := range []string{"12", "16"} {
+			t.Run(mode+digits, func(t *testing.T) {
+				run, requests := startAdapter(t, "codex", mode, strings.Replace(policy, "{12}", "{"+digits+"}", 1), false)
+				path := filepath.Join(os.Getenv("HOME"), "rollout.jsonl")
+				body := string(fixture(t, "privacy-codex.jsonl"))
+				body = strings.NewReplacer("privacy-user-marker "+phone, "number 123456789012", "privacy-command-marker", "cmd 123456789012", "privacy-result-marker", "result 123456789012", "privacy-assistant-marker", "answer 123456789012").Replace(body)
+				writeFile(t, path, []byte(body))
+				if !run() {
+					t.Fatal("hook failed")
+				}
+				got := decodeUpload(t, requests())
+				want := "number [BANK_CARD]"
+				if digits == "16" {
+					want = "number 123456789012"
+				}
+				got.assertTraceMarker(t, "number 123456789012", digits == "16")
+				got.assertTraceMarker(t, "[BANK_CARD]", digits == "12")
+				for _, check := range []struct{ span, key, marker string }{
+					{"invoke_agent", "input_preview", want}, {"llm", "input_preview", want}, {"llm", "gen_ai.input.messages", want},
+					{"assistant", "output_preview", "answer 123456789012"}, {"llm", "gen_ai.output.messages", "answer 123456789012"},
+					{"tool:exec_command", "tool_command", "cmd 123456789012"}, {"llm", "gen_ai.input.messages", "result 123456789012"},
+				} {
+					matched := false
+					for _, span := range got.spans {
+						if span.Name != check.span {
+							continue
+						}
+						value, _ := json.Marshal(attribute(span.Attributes, check.key))
+						if bytes.Contains(value, []byte(check.marker)) {
+							matched = true
+						}
+					}
+					if !matched {
+						t.Errorf("missing %s in %s %s", check.marker, check.span, check.key)
+					}
+				}
+			})
+		}
+	}
 }

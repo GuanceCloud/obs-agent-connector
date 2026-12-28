@@ -40,6 +40,9 @@ func (p Policy) computeFingerprint() string {
 		rules = builtinRules
 	}
 	for _, rule := range rules {
+		if rule.category != "" {
+			fmt.Fprintf(sum, "category=%q\n", rule.category)
+		}
 		pattern := ""
 		if rule.pattern != nil {
 			pattern = rule.pattern.String()

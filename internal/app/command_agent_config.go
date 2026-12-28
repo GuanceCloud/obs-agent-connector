@@ -10,10 +10,21 @@ import (
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/privacy"
 	installpkg "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
 func configCommand(args []string) error {
+	if len(args) > 0 && args[0] == "privacy" {
+		if len(args) != 2 || args[1] != "check" {
+			return fmt.Errorf("usage: obs-agent-connector config privacy check")
+		}
+		if err := privacy.CheckPolicy(); err != nil {
+			return err
+		}
+		fmt.Println("Privacy policy is valid.")
+		return nil
+	}
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		return fmt.Errorf("config requires an agent and subcommand, for example: config codex list")
 	}
@@ -181,6 +192,9 @@ func editAgentConfig(target string, args []string) error {
 	}
 	if err := writeConfig(configPath, next); err != nil {
 		return fmt.Errorf("write %s runtime config: %w", p.Name, err)
+	}
+	if err := syncBuiltinRuntime(p); err != nil {
+		return err
 	}
 
 	fmt.Printf("Updated %s config in %s\n", p.Name, agent.DisplayPath(configPath))

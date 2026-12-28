@@ -137,6 +137,7 @@ func ResolveConfig(options ConfigOptions) (Config, error) {
 
 func (c Config) collector(maxChars int) privacy.Collector {
 	policy, _ := privacy.LoadPolicy(c.home, agentName)
+	policy.LogDiagnostic(c.LogFile)
 	return privacy.Collector{Policy: policy.WithRequiredCredentials(), Mode: c.CaptureContent, MaxChars: maxChars}
 }
 

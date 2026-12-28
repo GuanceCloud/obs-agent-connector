@@ -3,9 +3,11 @@ package app
 import (
 	"flag"
 	"fmt"
-	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
 	"os"
 	"strings"
+
+	copilottarget "github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/target"
+	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
 )
 
 func update(args []string) error {
@@ -96,9 +98,10 @@ func updatePlugins(args []string) error {
 		}
 		targets = append(targets, fmt.Sprintf("%s (%s)", p.Name, url))
 	}
+	configStatus := "will not be modified"
 	rows := [][2]string{
 		{"Targets", strings.Join(targets, ", ")},
-		{"Config", "will not be modified"},
+		{"Config", configStatus},
 	}
 	if !selected[0].IsBuiltin() {
 		rows = append(rows, [2]string{"Plugin Source", pluginDownload.Source}, [2]string{"Plugin Base URL", pluginDownload.BaseURL})
@@ -111,6 +114,10 @@ func updatePlugins(args []string) error {
 		for _, p := range selected {
 			p = agent.Resolve(p)
 			if p.IsBuiltin() {
+				if copilottarget.Valid(p.Name) {
+					fmt.Printf("reconcile %s native OTLP activation; preserve configuration\n", p.Name)
+					continue
+				}
 				fmt.Printf("reconcile %s hook with the current obs-agent-connector runtime\n", p.Name)
 			} else {
 				fmt.Println(renderPluginUpdateCommand(pluginDownload, p))

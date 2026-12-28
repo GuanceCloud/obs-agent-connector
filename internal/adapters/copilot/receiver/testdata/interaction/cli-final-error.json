@@ -1,0 +1,246 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "github-copilot"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.0.127"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "github.copilot",
+            "version": "1.0.127"
+          },
+          "spans": [
+            {
+              "traceId": "e4716deda135c7edc049a6fef31dc02c",
+              "spanId": "d284a8a17ddf14db",
+              "parentSpanId": "97456d11e27d153b",
+              "name": "chat gpt-4.1",
+              "kind": 2,
+              "startTimeUnixNano": "1797421145793000000",
+              "endTimeUnixNano": "1797421145808000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "5abe8106-7a25-4ea4-b4ed-9dd420dc3e82"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "ModelCallError"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "error"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "0"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "da7ac184-8bac-4b54-9f23-ee868330a987"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "Model call failed"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.client.operation.exception",
+                  "timeUnixNano": "1797421145810000000",
+                  "attributes": [
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "ModelCallError"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "e4716deda135c7edc049a6fef31dc02c",
+              "spanId": "97456d11e27d153b",
+              "parentSpanId": "",
+              "name": "invoke_agent",
+              "kind": 0,
+              "startTimeUnixNano": "1797421145725000000",
+              "endTimeUnixNano": "1797421145815000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "5abe8106-7a25-4ea4-b4ed-9dd420dc3e82"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "query"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "error"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_count",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "Session error: 400 LOCAL_FINAL_FAILURE"
+              },
+              "events": [
+                {
+                  "name": "github.copilot.user.message",
+                  "timeUnixNano": "1797421145725000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.user.message.source",
+                      "value": {
+                        "stringValue": "user"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.interaction_id",
+                      "value": {
+                        "stringValue": "da7ac184-8bac-4b54-9f23-ee868330a987"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.turn_id",
+                      "value": {
+                        "stringValue": "0"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "gen_ai.client.operation.exception",
+                  "timeUnixNano": "1797421145815000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.error_type",
+                      "value": {
+                        "stringValue": "query"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.error_status_code",
+                      "value": {
+                        "intValue": "400"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.message",
+                      "value": {
+                        "stringValue": "400 LOCAL_FINAL_FAILURE"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "SessionTurnError"
+                      }
+                    },
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "Session error: 400 LOCAL_FINAL_FAILURE"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

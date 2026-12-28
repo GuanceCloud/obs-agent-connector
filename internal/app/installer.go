@@ -59,6 +59,8 @@ func resolveInstallInput(defaults installInput, cfg connectorConfig, agent strin
 // merge it from the standard arguments passed here.
 func resolveExternalInstallInput(defaults installInput, cfg connectorConfig, agent string) (installInput, error) {
 	input, err := resolveCommonInstallInput(defaults, cfg)
+	// Only an explicit flag should override the external plugin's existing setting.
+	input.CaptureContent = defaults.CaptureContent
 	if err != nil {
 		return input, err
 	}
@@ -486,9 +488,7 @@ func buildInstallArgs(scriptPath string, p agent.Definition, input installInput)
 		"--endpoint", input.Endpoint,
 		"--x-token", input.XToken,
 	}
-	args = appendInstallTags(args, input)
-	args = append(args, p.InstallArgs...)
-	return args
+	return appendInstallOptions(args, p, input)
 }
 
 func buildPluginUpdateArgs(scriptPath string, p agent.Definition) []string {
@@ -677,9 +677,7 @@ func buildPackageInstallArgs(extractDir string, p agent.Definition, input instal
 		"--endpoint", input.Endpoint,
 		"--x-token", input.XToken,
 	)
-	args = appendInstallTags(args, input)
-	args = append(args, p.InstallArgs...)
-	return args
+	return appendInstallOptions(args, p, input)
 }
 
 func buildPackageUpdateArgs(extractDir string, p agent.Definition) []string {
@@ -830,6 +828,9 @@ func renderPowerShellInstallCommand(scriptPath string, p agent.Definition, input
 		"-XToken " + powershellSingleQuote(input.XToken),
 		"-Tag @(" + strings.Join(tagValues, ", ") + ")",
 	}
+	if p.SupportsCaptureContent && input.CaptureContent != "" {
+		args = append(args, "-CaptureContent "+powershellSingleQuote(input.CaptureContent))
+	}
 	for _, arg := range renderPowerShellOptionArgs(p.WindowsArgs) {
 		args = append(args, arg)
 	}
@@ -929,7 +930,7 @@ func generateAgentID() (string, error) {
 	return fmt.Sprintf("agid_%x", buf), nil
 }
 
-func appendInstallTags(args []string, input installInput) []string {
+func appendInstallOptions(args []string, p agent.Definition, input installInput) []string {
 	for _, value := range input.GlobalTags {
 		value = strings.TrimSpace(value)
 		if value == "" {
@@ -941,6 +942,10 @@ func appendInstallTags(args []string, input installInput) []string {
 		"--tag", "agent_id="+input.AgentID,
 		"--tag", "agent_name="+input.AgentName,
 	)
+	if p.SupportsCaptureContent && input.CaptureContent != "" {
+		args = append(args, "--capture-content", input.CaptureContent)
+	}
+	args = append(args, p.InstallArgs...)
 	return args
 }
 

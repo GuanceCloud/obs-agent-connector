@@ -1,0 +1,709 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "github-copilot"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.0.122-unstable.r48192117278.g64d038d"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "github.copilot",
+            "version": "1.0.122-unstable.r48192117278.g64d038d"
+          },
+          "spans": [
+            {
+              "traceId": "41d4797f54614b2250a2fa053ccef544",
+              "spanId": "cf05de6b7a177624",
+              "parentSpanId": "663dbc950fd4884b",
+              "name": "chat synthetic-child",
+              "kind": 2,
+              "startTimeUnixNano": "1797421254549000000",
+              "endTimeUnixNano": "1797421254550000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "synthetic-child"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "ModelCallError"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "error"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "0"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "0bbb0e96-400f-4252-8f9a-3aa388965735"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "Model call failed"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.client.operation.exception",
+                  "timeUnixNano": "1797421254551000000",
+                  "attributes": [
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "ModelCallError"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "41d4797f54614b2250a2fa053ccef544",
+              "spanId": "4ed876afc9b4d6bc",
+              "parentSpanId": "678b616d287194a7",
+              "name": "chat gpt-4.1",
+              "kind": 2,
+              "startTimeUnixNano": "1797421254442000000",
+              "endTimeUnixNano": "1797421254479000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "tool_calls"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "0"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "0bbb0e96-400f-4252-8f9a-3aa388965735"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_local_probe\", \"name\": \"task\", \"arguments\": {\"name\": \"synthetic-child\", \"agent_type\": \"synthetic-child\", \"prompt\": \"Return an offline value.\", \"description\": \"isolated child\"}}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": []
+            },
+            {
+              "traceId": "41d4797f54614b2250a2fa053ccef544",
+              "spanId": "663dbc950fd4884b",
+              "parentSpanId": "3d75d5fab899fc19",
+              "name": "invoke_agent synthetic-child",
+              "kind": 0,
+              "startTimeUnixNano": "1797421254511000000",
+              "endTimeUnixNano": "1797421254552000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "gen_ai.agent.name",
+                  "value": {
+                    "stringValue": "synthetic-child"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "custom"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "query"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "error"
+                        }
+                      ]
+                    }
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "Session error: 400 isolated synthetic model error"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.client.operation.exception",
+                  "timeUnixNano": "1797421254552000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.error_type",
+                      "value": {
+                        "stringValue": "query"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.error_status_code",
+                      "value": {
+                        "intValue": "400"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.message",
+                      "value": {
+                        "stringValue": "400 isolated synthetic model error"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "SessionTurnError"
+                      }
+                    },
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "Session error: 400 isolated synthetic model error"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "41d4797f54614b2250a2fa053ccef544",
+              "spanId": "3d75d5fab899fc19",
+              "parentSpanId": "678b616d287194a7",
+              "name": "execute_tool task",
+              "kind": 0,
+              "startTimeUnixNano": "1797421254487000000",
+              "endTimeUnixNano": "1797421254552000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": {
+                    "stringValue": "task"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.id",
+                  "value": {
+                    "stringValue": "call_local_probe"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.transfer.target.name",
+                  "value": {
+                    "stringValue": "synthetic-child"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "query"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.arguments",
+                  "value": {
+                    "stringValue": "{\"limit\":10,\"synthetic\":true}"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.result",
+                  "value": {
+                    "stringValue": "{\"result\":\"isolated fixture result\"}"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "Session error: 400 isolated synthetic model error"
+              },
+              "events": [
+                {
+                  "name": "gen_ai.client.operation.exception",
+                  "timeUnixNano": "1797421254552000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.error_type",
+                      "value": {
+                        "stringValue": "query"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.error_status_code",
+                      "value": {
+                        "intValue": "400"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.message",
+                      "value": {
+                        "stringValue": "400 isolated synthetic model error"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "SessionTurnError"
+                      }
+                    },
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "Session error: 400 isolated synthetic model error"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "41d4797f54614b2250a2fa053ccef544",
+              "spanId": "678b616d287194a7",
+              "parentSpanId": "",
+              "name": "invoke_agent",
+              "kind": 0,
+              "startTimeUnixNano": "1797421254310000000",
+              "endTimeUnixNano": "1797421254552000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "query"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "tool_calls"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_count",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "gen_ai.input.messages",
+                  "value": {
+                    "stringValue": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"<synthetic>isolated fixture input</synthetic>\"}]}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"id\": \"call_local_probe\", \"name\": \"task\", \"arguments\": {\"name\": \"synthetic-child\", \"agent_type\": \"synthetic-child\", \"prompt\": \"Return an offline value.\", \"description\": \"isolated child\"}}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2,
+                "message": "Session error: 400 isolated synthetic model error"
+              },
+              "events": [
+                {
+                  "name": "github.copilot.user.message",
+                  "timeUnixNano": "1797421254310000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.user.message.source",
+                      "value": {
+                        "stringValue": "user"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.interaction_id",
+                      "value": {
+                        "stringValue": "0bbb0e96-400f-4252-8f9a-3aa388965735"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.user.message.turn_id",
+                      "value": {
+                        "stringValue": "0"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "gen_ai.client.operation.exception",
+                  "timeUnixNano": "1797421254552000000",
+                  "attributes": [
+                    {
+                      "key": "github.copilot.error_type",
+                      "value": {
+                        "stringValue": "query"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.error_status_code",
+                      "value": {
+                        "intValue": "400"
+                      }
+                    },
+                    {
+                      "key": "github.copilot.message",
+                      "value": {
+                        "stringValue": "400 isolated synthetic model error"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "SessionTurnError"
+                      }
+                    },
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "Session error: 400 isolated synthetic model error"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "traceId": "0aa41a4a7f787661dc313efc93dc647b",
+              "spanId": "d2b38d6928f9a2d3",
+              "parentSpanId": "acdb1ce3ca56d147",
+              "name": "chat gpt-4.1",
+              "kind": 2,
+              "startTimeUnixNano": "1797421254575000000",
+              "endTimeUnixNano": "1797421254584000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.model",
+                  "value": {
+                    "stringValue": "gpt-4.1"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_id",
+                  "value": {
+                    "stringValue": "1"
+                  }
+                },
+                {
+                  "key": "github.copilot.interaction_id",
+                  "value": {
+                    "stringValue": "0bbb0e96-400f-4252-8f9a-3aa388965735"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"isolated fixture output\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": []
+            },
+            {
+              "traceId": "0aa41a4a7f787661dc313efc93dc647b",
+              "spanId": "acdb1ce3ca56d147",
+              "parentSpanId": "",
+              "name": "invoke_agent",
+              "kind": 0,
+              "startTimeUnixNano": "1797421254569000000",
+              "endTimeUnixNano": "1797421254593000000",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.conversation.id",
+                  "value": {
+                    "stringValue": "cee5fa14-99c3-4c42-a596-4768b990e85c"
+                  }
+                },
+                {
+                  "key": "github.copilot.agent.type",
+                  "value": {
+                    "stringValue": "builtin"
+                  }
+                },
+                {
+                  "key": "gen_ai.response.finish_reasons",
+                  "value": {
+                    "arrayValue": {
+                      "values": [
+                        {
+                          "stringValue": "stop"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "13"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "2"
+                  }
+                },
+                {
+                  "key": "github.copilot.turn_count",
+                  "value": {
+                    "intValue": "1"
+                  }
+                },
+                {
+                  "key": "gen_ai.output.messages",
+                  "value": {
+                    "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"isolated fixture output\"}]}]"
+                  }
+                }
+              ],
+              "status": {
+                "code": 0
+              },
+              "events": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

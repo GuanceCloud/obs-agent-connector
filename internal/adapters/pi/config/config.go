@@ -16,7 +16,6 @@ type Config struct {
 	Enabled        bool
 	CaptureContent string
 	Privacy        privacy.Policy
-	PrivacyInvalid bool
 	MaxChars       int
 	Resource       map[string]any
 	Transport      transport.Config
@@ -54,8 +53,7 @@ func LoadConfig(path string) (Config, error) {
 	if raw.LegacyCaptureContent == "none" {
 		cfg.CaptureContent = "none"
 	}
-	policy, policyErr := privacy.LoadPolicy("", "pi")
-	cfg.Privacy, cfg.PrivacyInvalid = policy, policyErr != nil
+	cfg.Privacy, _ = privacy.LoadPolicy("", "pi")
 	if raw.MaxChars == 0 {
 		raw.MaxChars = raw.LegacyMaxChars
 	}

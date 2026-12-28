@@ -235,7 +235,7 @@ func exportTurn(cfg codebuddyconfig.Config, turn model.Turn, httpClient *http.Cl
 		}
 	}()
 
-	found := privacy.NewCollector("codebuddy", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
+	found := privacy.NewHookCollector("codebuddy", cfg.CaptureContent, cfg.MaxChars, cfg.HookLogFile).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-codebuddy-collector", ScopeVersion: buildinfo.Version}).Build(turn)
 	found.Attach(spans)
 	if len(spans) == 0 {
