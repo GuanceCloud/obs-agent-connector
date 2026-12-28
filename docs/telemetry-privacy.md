@@ -157,6 +157,8 @@ collectors, Claude and Codex require both `attachments` and `toolResults`.
 | `claude`, `claude-desktop` | `claude.injected_context.value` requires both `systemInstructions` and `toolResults`. Images use `gen_ai.tool.call.result.*.source.data`. |
 | `codebuddy` | Text uses message and part index 0. Structured commands can use `gen_ai.tool.call.arguments.command`. |
 | `codex` | Reasoning uses `gen_ai.output.messages.0.parts.0.reasoning`. Instructions include `gen_ai.system_instructions.0.content` (base), `gen_ai.system_instructions.1.content` (developer), `gen_ai.tool.definitions` and `gen_ai.request.stop_sequences`. Tool errors use `gen_ai.tool.call.result.error`. Images use `gen_ai.tool.call.result.content.*.image_url`. |
+| `copilot-cli` | Native OTLP from GitHub Copilot CLI supplies the exported Agent, model, tool and content fields. The connector applies this target's policy in memory before GTrace export. |
+| `copilot-vscode` | Native OTLP from the new VS Code Copilot Harness uses the same adapter with an independent policy. The old Local harness is excluded. |
 | `cursor` | `reason` carries tool errors under `toolResults` and terminal errors under `assistantOutput`. |
 | `dcode` | Input content can include system instructions and prior replies. History results can use `gen_ai.input.messages.*.parts.*.response`. |
 | `grok` | `assistantOutput` includes `grok.stop_reason` and prior replies at the input content path. |
@@ -170,6 +172,49 @@ OMP and Pi also check joined text at `gen_ai.input.messages.*.content` and
 **Pi images** such as `gen_ai.tool.call.result.content.1.data` can remain
 when tool results are disabled. Disable both `attachments` and `toolResults`
 to suppress both.
+
+## Copilot privacy
+
+Copilot's native records and bounded retry batches stay in memory; the connector
+does not write a telemetry journal or durable queue. Its associated user-task
+input cache retains only filtered, limited content and invalidates reuse when
+the policy revision changes. Copilot's own session files and independent
+exporters remain outside this policy. Personal or enterprise Copilot restrictions
+can prevent native body export; the connector does not recover omitted content.
+
+For Copilot, preserving LLM input means no replacement with the user task and
+no template extraction from model context. Configured capture, category,
+redaction and length limits still apply. These can remove or transform content;
+unaffected native value types, Trace/Span IDs, parent relationships, timing and
+Token usage are retained. See [Copilot boundaries](product-research/copilot.md#environment-and-privacy-boundaries).
+
+Copilot targets use separate override keys even when both use the same receiver.
+For example, this configuration disables tool results by default, enables them
+for the CLI, and also disables assistant text and reasoning for VS Code:
+
+```json
+{
+  "privacy": {
+    "defaults": { "categories": { "toolResults": false } },
+    "agents": {
+      "copilot-cli": { "categories": { "toolResults": true } },
+      "copilot-vscode": { "categories": { "assistantOutput": false } }
+    }
+  }
+}
+```
+
+The shared defaults still apply to other built-in collectors. Each Copilot
+override affects only its named target; neither changes Copilot's own settings.
+
+Rules selecting `input_preview` or `output_preview` also apply when user or
+assistant text is disabled but independently enabled tool parts remain visible.
+Those preview findings use the originating `toolArguments` or `toolResults`
+category and the preview field path. They cover only parts rendered in that
+preview, including its length limit; hidden or disabled text does not create
+preview findings. Rules on source fields still check their enabled source
+content before clipping. GTrace observation copies use the filtered preview and
+cannot restore content removed by a preview rule.
 
 ## Troubleshooting
 

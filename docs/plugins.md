@@ -1,6 +1,6 @@
 # Plugin Matrix
 
-`obs-agent-connector` contains built-in adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy. Other Agents delegate installation and configuration generation to external plugin installers.
+`obs-agent-connector` contains built-in adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy. Other Agents delegate installation and configuration generation to external plugin installers.
 
 Built-in `invoke_agent` spans do not carry token usage. Attributable token usage remains on `llm` spans and drives token metrics. Kiro's aggregate billing credit remains on `invoke_agent` because it has no per-call attribution. Turn-only token usage without supported per-call attribution is omitted from exported spans.
 
@@ -13,6 +13,8 @@ Built-in `invoke_agent` spans do not carry token usage. Attributable token usage
 | `claude-desktop` | Claude Desktop local Code and Cowork on macOS, Linux, and Windows | Current connector | `~/.obs-agent-connector/claude-desktop/gtrace.json` | OBS machine policy drop-in and runtime |
 | `codebuddy` | Tencent Cloud CodeBuddy / WorkBuddy Enterprise IDE Agent | Current connector | `~/.obs-agent-connector/codebuddy/gtrace.json` | Managed Hook in `~/.codebuddy/settings.json` |
 | `codex` | Codex CLI, desktop Codex, and local ChatGPT Work | Current connector | `~/.obs-agent-connector/codex/gtrace.json` | Managed Hook and trust state in `$CODEX_HOME/hooks.json` / `$CODEX_HOME/config.toml` (defaults to `~/.codex`) |
+| `copilot-cli` | GitHub Copilot CLI | Current connector | `~/.obs-agent-connector/copilot-cli/gtrace.json` | Scoped CLI launch function |
+| `copilot-vscode` | New VS Code Copilot Harness; excludes the old Local harness | Current connector | `~/.obs-agent-connector/copilot-vscode/gtrace.json` | Copilot-specific runtime path and title preference |
 | `cursor` | Cursor with automatic `~/.cursor` or Cursor CLI-family detection, preferring `cursor-agent` | Current connector | `~/.obs-agent-connector/cursor/gtrace.json` | Managed Hooks in `~/.cursor/hooks.json` |
 | `dcode` | Deep Agents Code with Hooks v2 (`dcode` 0.1.46 or later); normal `Stop` plus failed `SessionEnd` terminal telemetry | Current connector | `~/.obs-agent-connector/dcode/gtrace.json` | Managed Hooks in `~/.deepagents/hooks.json` |
 | `grok` | Grok Build CLI 1.0.5+ TUI/headless | Current connector | `~/.obs-agent-connector/grok/gtrace.json` | Managed global Hook in `~/.grok/hooks/obs-agent-connector.json` |
@@ -178,6 +180,24 @@ Updates preserve existing configuration with `--no-config`. Removal deletes only
 the plugin under the selected home and keeps `config.yaml` unless `--purge-config`
 is supplied. Use the same `HERMES_HOME` for each command.
 
+## GitHub Copilot
+
+`copilot-cli` and `copilot-vscode` independently manage GitHub Copilot CLI and the new VS Code Copilot Harness. Each has its own configuration, upload credentials, Agent ID/name, enabled state and reported runtime. The targets share the native OTel adapter code and one on-demand receiver process/port. Old Local, Microsoft consumer Copilot and other Harness providers are excluded.
+
+The CLI target configures only its scoped Shell function. The VS Code target configures only the Copilot-specific native runtime shim and title preference. Neither target modifies `~/.copilot/settings.json`. OTel and content capture are configured only in the selected child process; the parent Shell, editor and independently launched programs receive no connector exporter environment. Descendant tools, MCP servers and Agents can still inherit the selected runtime environment. Explicit personal or enterprise privacy settings can prevent native body export even with connector `preview` or `full`; those settings are respected.
+
+Open a new terminal after CLI setup and fully quit/restart VS Code after Harness setup. Each `gtrace.json` references the shared service through `receiver.configFile`, `receiver.caFile` and its own `receiver.endpoint`, ending in `/agents/copilot-cli` or `/agents/copilot-vscode`. Updates preserve each target's settings with `--no-config`. Removing one restores only its owned product entries and unregisters only its consumer; the other target keeps working.
+
+The reported `agent_runtime` is the explicit target name, with `copilot.entrypoint=cli` or `vscode` on spans and derived metrics. Identity comes from the configured target route, not inferred from optional SDK resource fields. Native Trace IDs, existing Span IDs and explicit business parent relationships are retained. Separate native Traces remain separate even when they share a Session or interaction ID. Each invocation retains its available native input and output, including system-notification inputs and structured tool-call outputs; unavailable content is marked without inventing a reply. Native Token usage is retained. Model inputs remain native, subject to configured capture, category filtering, redaction and length limits. Known input wrappers are extracted only from `invoke_agent`; unknown layouts remain preserved and marked. There is no business Hook, session-history reader, JSONL input or durable telemetry queue.
+
+Structured model inputs and outputs also receive previews derived after privacy filtering, including tool-call requests and responses. Workflow duration retains each native invocation's measured duration. Its metric timestamp is the actual collection time, keeping parent/child observations with identical native end times from overwriting one another; Span timestamps and Token metrics are unchanged.
+
+A missing main `invoke_agent` input can be supplemented with the confirmed original user task under the exact target, configured Agent ID, Session and explicit interaction ID. This task input explains which user request the continuation serves. Each `llm` span keeps the actual input and output exported for that model call under the configured privacy policy; the association never replaces those messages with the user task. Root input messages, preview and GTrace observation remain consistent, with `copilot.input.source=interaction_user_input`, `copilot.input.native_state=missing` and source Trace/Span IDs. Existing inputs and child-Agent inputs are preserved. The privacy-filtered cache expires after 30 minutes and stays within the existing target memory limit; unavailable or ambiguous associations keep the input missing. See [Associated user input](product-research/copilot.md#associated-user-input).
+
+For `copilot-vscode`, a full installation defaults an unset `chat.agentHost.experimental.titleGeneration` to `"activeAgent"`. Explicit choices and later user edits/deletion are preserved. Set `"utility"` to keep or restore utility naming; separate title Sessions, Traces and real Token usage can reappear. This experimental application-level preference affects only new Harness Sessions, including other providers, and does not guarantee lower cost. It does not configure CLI naming. See [title strategy, UI behavior and restoration](product-research/copilot.md#vs-code-title-strategy).
+
+See [Copilot activation, recovery and validation](product-research/copilot.md) for configuration ownership, user-policy boundaries and platform acceptance limits.
+
 ## WorkBuddy Migration
 
 For WorkBuddy registration, legacy-plugin migration, and runtime limitations, see
@@ -226,6 +246,8 @@ Windows installation and update are currently supported only for:
 - `claude`
 - `claude-desktop`
 - `codex`
+- `copilot-cli`
+- `copilot-vscode`
 - `cursor`
 - `dcode`
 - `grok`
@@ -241,7 +263,7 @@ Windows installation and update are currently supported only for:
 - `qwenwork-cn`
 - `workbuddy`
 
-Antigravity, Claude, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. Claude Desktop registers a machine-level policy and runtime with administrator authorization. External plugins download their PowerShell installer from the configured OSS or GitHub source.
+Antigravity, Claude, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy register the current connector executable directly. Claude Desktop registers a machine-level policy and runtime with administrator authorization. External plugins download their PowerShell installer from the configured OSS or GitHub source.
 If a user tries `install` or `update` with an unsupported Agent, the CLI returns a friendly error with the supported Windows Agent list.
 
 ## Install Parameters
@@ -256,11 +278,11 @@ At plugin install time, the CLI uses:
 | `Agent ID` | auto-generated `agid_<uuidv4-without-dashes>` or `--agent-id` override | `--tag agent_id=<value>` |
 | `Agent Name` | `<hostname>_<agent>_<YYYYMMDD>` or `--agent-name` override | `--tag agent_name=<value>` |
 
-The built-in Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy adapters accept `--trace-path`, `--metrics-path`, one or more `--header` parameters, one or more `--tag` parameters, `--capture-content`, `--max-chars`, `--enable`, and `--disable`. Values are merged into the existing `gtrace.json`, and unknown fields remain unchanged.
+The built-in Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro, OMP, Pi, QwenWork CN, and WorkBuddy adapters accept `--trace-path`, `--metrics-path`, one or more `--header` parameters, one or more `--tag` parameters, `--capture-content`, `--max-chars`, `--enable`, and `--disable`. Values are merged into the existing `gtrace.json`, and unknown fields remain unchanged.
 
 All built-in adapters support [category-level capture and redaction rules](telemetry-privacy.md) in the shared connector config.
 
-Each built-in adapter writes structured Hook logs to `~/.obs-agent-connector/<agent>/gtrace-hooks.json`. For adapters with a legacy configuration layout, Agent-local configs are read as a compatibility fallback and are migrated into the managed directory when an install or config edit writes new values.
+Built-in Hook adapters write structured Hook logs to `~/.obs-agent-connector/<agent>/gtrace-hooks.json`; Copilot uses the shared receiver instead. For adapters with a legacy configuration layout, Agent-local configs are read as a compatibility fallback and are migrated into the managed directory when an install or config edit writes new values.
 
 The CLI always uses `--type gtrace`.
 
@@ -289,6 +311,7 @@ contract and add a regression test for the generated command.
 | `claude-desktop` | `enabled` |
 | `codebuddy` | `enabled` |
 | `codex` | `enabled` |
+| `copilot-cli`, `copilot-vscode` | `enabled` |
 | `cursor` | `enabled` |
 | `dcode` | `enabled` |
 | `antigravity` | `enabled` |

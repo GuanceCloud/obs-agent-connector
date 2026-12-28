@@ -5,6 +5,10 @@ APP_NAME="obs-agent-connector"
 VERSION="${VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-}"
 CONFIG_DIR="${CONFIG_DIR:-$HOME/.obs-agent-connector}"
+CONFIG_DIR_EXPLICIT=0
+if [ -n "${OBS_AGENT_CONNECTOR_CONFIG:-}" ]; then
+  CONFIG_DIR="$(dirname "$OBS_AGENT_CONNECTOR_CONFIG")"
+fi
 DOWNLOAD_BASE_URL="${DOWNLOAD_BASE_URL:-${OBS_AGENT_CONNECTOR_OSS_ENDPOINT:-}}"
 PLUGIN_SOURCE="${PLUGIN_SOURCE:-}"
 PLUGIN_BASE_URL="${PLUGIN_BASE_URL:-}"
@@ -169,8 +173,8 @@ while [ "$#" -gt 0 ]; do
     --version=*) VERSION="${1#*=}" ;;
     --install-dir) shift; INSTALL_DIR="$1" ;;
     --install-dir=*) INSTALL_DIR="${1#*=}" ;;
-    --config-dir) shift; CONFIG_DIR="$1" ;;
-    --config-dir=*) CONFIG_DIR="${1#*=}" ;;
+    --config-dir) shift; CONFIG_DIR="$1"; CONFIG_DIR_EXPLICIT=1 ;;
+    --config-dir=*) CONFIG_DIR="${1#*=}"; CONFIG_DIR_EXPLICIT=1 ;;
     --download-base-url) shift; DOWNLOAD_BASE_URL="$1" ;;
     --download-base-url=*) DOWNLOAD_BASE_URL="${1#*=}" ;;
     --plugin-source) shift; PLUGIN_SOURCE="$1" ;;
@@ -201,6 +205,10 @@ if [ -z "${INSTALL_DIR}" ]; then
 fi
 
 config_path="${CONFIG_DIR}/config.json"
+if [ "$CONFIG_DIR_EXPLICIT" -eq 0 ] && [ -n "${OBS_AGENT_CONNECTOR_CONFIG:-}" ]; then
+  config_path="$OBS_AGENT_CONNECTOR_CONFIG"
+fi
+receiver_config_path="$(dirname "$config_path")/receiver/config.json"
 if [ -z "${DOWNLOAD_BASE_URL}" ]; then
   if [ -n "${endpoint_was_provided}" ]; then
     DOWNLOAD_BASE_URL="$(download_base_from_endpoint "${ENDPOINT}")"
@@ -298,7 +306,47 @@ download_url="$(cache_busted_url "${DOWNLOAD_BASE_URL}/${asset_name}" "$current_
 checksums_url="$(cache_busted_url "${DOWNLOAD_BASE_URL}/SHA256SUMS" "$current_version")"
 
 tmp_dir="$(mktemp -d)"
-trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+receiver_upgrade_pending=0
+receiver_binary_changed=0
+receiver_old_capable=0
+receiver_resume_owned=0
+staged_binary=""
+cleanup_install() {
+  install_exit_code="$?"
+  trap - EXIT INT TERM
+  set +e
+  if [ "$receiver_upgrade_pending" -eq 1 ]; then
+    receiver_rollback_safe=1
+    if [ "$receiver_binary_changed" -eq 1 ] && [ "${receiver_new_capable:-0}" -eq 1 ]; then
+      if ! "$INSTALL_DIR/$APP_NAME" receiver prepare-upgrade; then
+        receiver_rollback_safe=0
+        printf 'Could not stop the new receiver; the executable was not rolled back.\n' >&2
+      fi
+    fi
+    if [ "$receiver_rollback_safe" -eq 1 ] && [ "$receiver_binary_changed" -eq 1 ] && [ -f "$tmp_dir/previous-binary" ]; then
+      rollback_binary="$(mktemp "$INSTALL_DIR/.obs-agent-connector-rollback.XXXXXX")"
+      if install -m 0755 "$tmp_dir/previous-binary" "$rollback_binary" && mv -f "$rollback_binary" "$INSTALL_DIR/$APP_NAME"; then
+        printf 'Restored the previous connector binary after installation failed.\n' >&2
+      else
+        printf 'Failed to restore the previous connector binary.\n' >&2
+      fi
+      rm -f "$rollback_binary"
+    fi
+    if [ "$receiver_rollback_safe" -eq 1 ] && [ "$receiver_old_capable" -eq 1 ]; then
+      if [ "$receiver_resume_owned" -eq 1 ]; then
+        "$INSTALL_DIR/$APP_NAME" receiver reconcile || printf 'Failed to restore the previous receiver service.\n' >&2
+      else
+        "$INSTALL_DIR/$APP_NAME" receiver reconcile --config "$receiver_config_path" || printf 'Failed to restore the previous receiver service.\n' >&2
+      fi
+    fi
+  fi
+  if [ -n "$staged_binary" ]; then rm -f "$staged_binary"; fi
+  rm -rf "$tmp_dir"
+  exit "$install_exit_code"
+}
+trap cleanup_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 
@@ -335,7 +383,36 @@ if [ "${BINARY_ONLY}" -eq 0 ]; then
   rm -f "$probe_config_path"
 fi
 
-install -m 0755 "$tmp_dir/$binary_name" "$INSTALL_DIR/$APP_NAME"
+receiver_new_capable=0
+if "$tmp_dir/$binary_name" receiver --help >/dev/null 2>&1; then receiver_new_capable=1; fi
+if [ -f "$HOME/.obs-agent-connector/receiver/service-owner.json" ]; then
+  receiver_resume_owned=1
+  if [ "$receiver_new_capable" -eq 0 ]; then
+    echo "The downloaded release cannot preserve the installed shared receiver service." >&2
+    exit 1
+  fi
+fi
+staged_binary="$(mktemp "$INSTALL_DIR/.obs-agent-connector-new.XXXXXX")"
+install -m 0755 "$tmp_dir/$binary_name" "$staged_binary"
+if [ -f "$INSTALL_DIR/$APP_NAME" ]; then
+  cp -p "$INSTALL_DIR/$APP_NAME" "$tmp_dir/previous-binary"
+  if "$INSTALL_DIR/$APP_NAME" receiver --help >/dev/null 2>&1; then
+    receiver_old_capable=1
+    receiver_upgrade_pending=1
+  elif [ "$receiver_resume_owned" -eq 1 ]; then
+    # The checksum-verified candidate can validate a dormant owner left by a
+    # different development binary. With no --config, it follows that owner's
+    # recorded path and refuses active, registered, or unverified ownership.
+    if ! "$tmp_dir/$binary_name" receiver prepare-upgrade; then
+      echo "The installed binary cannot safely stop the registered receiver service." >&2
+      exit 1
+    fi
+    receiver_upgrade_pending=1
+  fi
+fi
+mv -f "$staged_binary" "$INSTALL_DIR/$APP_NAME"
+staged_binary=""
+receiver_binary_changed=1
 
 if [ "${BINARY_ONLY}" -eq 0 ]; then
   "$INSTALL_DIR/$APP_NAME" internal merge-config \
@@ -347,6 +424,18 @@ if [ "${BINARY_ONLY}" -eq 0 ]; then
     --x-token "$X_TOKEN" \
     --global-tags "$GLOBAL_TAGS_LINES"
 fi
+
+# This also runs for --binary-only self-updates. An absent or disabled receiver
+# config is a no-op, so Hook-only installations do not start a service.
+if [ "$receiver_new_capable" -eq 1 ]; then
+  receiver_upgrade_pending=1
+  if [ "$receiver_resume_owned" -eq 1 ]; then
+    "$INSTALL_DIR/$APP_NAME" receiver reconcile
+  else
+    "$INSTALL_DIR/$APP_NAME" receiver reconcile --config "$receiver_config_path"
+  fi
+fi
+receiver_upgrade_pending=0
 
 printf 'Installed %s %s to %s\n' "$APP_NAME" "$current_version" "$INSTALL_DIR/$APP_NAME"
 if [ "${BINARY_ONLY}" -eq 0 ]; then

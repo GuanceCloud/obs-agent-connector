@@ -29,18 +29,18 @@ build() {
   echo "Building ${goos}/${goarch}"
   GOOS="${goos}" GOARCH="${goarch}" CGO_ENABLED=0 \
     go build -trimpath \
-      -ldflags="-s -w -X github.com/GuanceCloud/obs-agent-connector/internal/app.version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/codebuddy/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/dcode/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/kiro/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/workbuddy/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/qwenwork/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/omp/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/pi/buildinfo.Version=${VERSION}" \
+      -ldflags="-s -w -X github.com/GuanceCloud/obs-agent-connector/internal/app.version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/antigravity/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/codebuddy/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/codex/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/copilot/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/cursor/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/dcode/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/grok/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/kiro/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/workbuddy/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/qwenwork/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/omp/buildinfo.Version=${VERSION} -X github.com/GuanceCloud/obs-agent-connector/internal/adapters/pi/buildinfo.Version=${VERSION}" \
       -o "${output}" "${ROOT_DIR}/cmd/obs-agent-connector"
 }
 
 package_tar() {
   local name="$1"
-  tar -C "${DIST_DIR}" -czf "${DIST_DIR}/${name}.tar.gz" "${name}"
+  COPYFILE_DISABLE=1 tar -C "${DIST_DIR}" -czf "${DIST_DIR}/${name}.tar.gz" "${name}" LICENSE THIRD_PARTY_NOTICES
 }
 
 package_zip() {
   local name="$1"
-  (cd "${DIST_DIR}" && zip -q "${name}.zip" "${name}.exe")
+  (cd "${DIST_DIR}" && zip -q "${name}.zip" "${name}.exe" LICENSE THIRD_PARTY_NOTICES)
 }
 
 write_checksums() {
@@ -62,6 +62,8 @@ build windows arm64
 
 install -m 0755 "${ROOT_DIR}/scripts/install.sh" "${DIST_DIR}/install.sh"
 install -m 0644 "${ROOT_DIR}/scripts/install.ps1" "${DIST_DIR}/install.ps1"
+install -m 0644 "${ROOT_DIR}/LICENSE" "${DIST_DIR}/LICENSE"
+install -m 0644 "${ROOT_DIR}/THIRD_PARTY_NOTICES" "${DIST_DIR}/THIRD_PARTY_NOTICES"
 
 package_tar "${APP_NAME}-darwin-arm64"
 package_tar "${APP_NAME}-darwin-amd64"

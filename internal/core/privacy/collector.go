@@ -245,14 +245,35 @@ func (c Collector) aliasText(category Category, path string, value any, found *f
 	return text
 }
 
-// Structured previews can retain tool parts when their text category is off.
-// Keep the origin of each visible part separate from the rendered field.
-type previewSource struct {
-	category Category
-	part     any
+// PreviewSource identifies an already filtered part of a structured preview.
+// Value must have the same JSON representation and order as in the rendered
+// value. Use a JSON-encoded json.RawMessage for a scalar string inside JSON.
+type PreviewSource struct {
+	Category Category
+	Value    any
 }
 
-func (c Collector) structuredPreview(path string, value any, sources []previewSource, found *findingSet) string {
+// FilterStructuredPreview applies only configured preview-field rules to an
+// already filtered value. Source categories retain independent risk attribution
+// when the enclosing user or assistant text category is disabled.
+func (c Collector) FilterStructuredPreview(path string, value any, sources []PreviewSource) (string, []Finding) {
+	allowed := make([]PreviewSource, 0, len(sources))
+	for _, source := range sources {
+		if c.Policy.Allows(c.Mode, source.Category) {
+			allowed = append(allowed, source)
+		}
+	}
+	if len(allowed) == 0 {
+		return "", nil
+	}
+	var found findingSet
+	text := c.structuredPreview(path, value, allowed, &found)
+	return text, found.items
+}
+
+// Structured previews can retain tool parts when their text category is off.
+// Keep the origin of each visible part separate from the rendered field.
+func (c Collector) structuredPreview(path string, value any, sources []PreviewSource, found *findingSet) string {
 	text := FormatPreview(value, c.MaxChars)
 	if text == "" {
 		return ""
@@ -271,7 +292,7 @@ func (c Collector) structuredPreview(path string, value any, sources []previewSo
 	var spans []span
 	offset := 0
 	for _, source := range sources {
-		part := FormatPreview(source.part, 0)
+		part := FormatPreview(source.Value, 0)
 		index := strings.Index(full[offset:], part)
 		if index < 0 {
 			return ""
@@ -281,7 +302,7 @@ func (c Collector) structuredPreview(path string, value any, sources []previewSo
 		if start >= len(text) {
 			break
 		}
-		spans = append(spans, span{start, min(offset, len(text)), source.category})
+		spans = append(spans, span{start, min(offset, len(text)), source.Category})
 	}
 	var whole *rule
 	var edits []textEdit
@@ -382,7 +403,7 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 	reasoningBudget := queueLimit(c.MaxChars)
 	var filtered []any
 	var safeText []string
-	var sources []previewSource
+	var sources []PreviewSource
 	trackSources := originalPreview != "" && !plain && !c.Policy.Allows(c.Mode, fallback)
 	for _, r := range c.aliasRules(previewPath(path)) {
 		if originalPreview != "" && r.category != "" {
@@ -404,6 +425,11 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 			category = SystemInstructions
 		case "tool":
 			category = ToolResults
+			// Attachment parts in a tool result require both categories.
+			// A part-specific category must not reopen a disabled result.
+			if !c.Policy.Allows(c.Mode, ToolResults) {
+				continue
+			}
 		}
 		parts, _ := message["parts"].([]any)
 		var kept []any
@@ -450,12 +476,12 @@ func (c Collector) messages(value *any, preview *string, path string, fallback C
 				}
 				if plain {
 					if part["type"] == "text" {
-						sources = append(sources, previewSource{category, part["content"]})
+						sources = append(sources, PreviewSource{category, part["content"]})
 					}
 					continue
 				}
 				source, _, _ := messageField(part, category)
-				sources = append(sources, previewSource{source, part})
+				sources = append(sources, PreviewSource{source, part})
 			}
 		}
 		safeText = append(safeText, messageTextParts(kept)...)

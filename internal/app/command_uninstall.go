@@ -10,6 +10,7 @@ import (
 
 	"github.com/GuanceCloud/obs-agent-connector/internal/adapters/claude/desktop"
 	agent "github.com/GuanceCloud/obs-agent-connector/internal/agent"
+	"github.com/GuanceCloud/obs-agent-connector/internal/core/receiver"
 	telemetryinstall "github.com/GuanceCloud/obs-agent-connector/internal/install"
 )
 
@@ -52,11 +53,12 @@ func uninstallConnector(args []string) error {
 	fmt.Println("Uninstall plan:")
 	rows := make([][2]string, 0, 7+len(unixPathFiles))
 	rows = append(rows, [2]string{"Binary", executablePath})
+	rows = append(rows, [2]string{"OTLP receiver", "stop and remove the shared user service"})
 	managedFilesMode := "Remove managed config, logs, and state."
 	if *keepConfig {
 		managedFilesMode = "Keep managed config and remove Hooks, logs, and state."
 	}
-	rows = append(rows, [2]string{"Built-in Agents", "Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. " + managedFilesMode})
+	rows = append(rows, [2]string{"Built-in Agents", "Clean up current-user integrations for antigravity, claude, claude-desktop, codebuddy, codex, copilot-cli, copilot-vscode, cursor, dcode, grok, kiro, omp, pi, qwenwork-cn, and workbuddy. " + managedFilesMode})
 	if removeDesktopMachine {
 		rows = append(rows, managedDesktopPlan(desktopPaths)...)
 	}
@@ -101,6 +103,11 @@ func uninstallConnector(args []string) error {
 		removeDesktopMachine = present
 	}
 
+	// Stop the shared user service before removing any managed executable.
+	if err := removeReceiver(receiver.Service{}, *keepConfig); err != nil {
+		return fmt.Errorf("stop shared receiver before uninstall: %w", err)
+	}
+
 	desktopHome, err := uninstallDesktopHome(removeDesktopMachine)
 	if err != nil {
 		return err
@@ -111,7 +118,7 @@ func uninstallConnector(args []string) error {
 		}
 	}
 
-	for _, adapter := range []string{desktop.Name, "antigravity", "claude", "codebuddy", "codex", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
+	for _, adapter := range []string{desktop.Name, "antigravity", "claude", "codebuddy", "codex", "copilot-cli", "copilot-vscode", "cursor", "dcode", "grok", "kiro", "omp", "pi", "qwenwork-cn", "workbuddy"} {
 		selected := agent.ResolveForRemove([]agent.Definition{agent.Get(adapter)})
 		if len(selected) == 0 {
 			continue
@@ -124,7 +131,7 @@ func uninstallConnector(args []string) error {
 			PurgeState:   true,
 			PurgeManaged: !*keepConfig,
 		}); err != nil {
-			if adapter == "claude" || adapter == desktop.Name {
+			if adapter == "claude" || adapter == desktop.Name || (adapter == "copilot-cli" || adapter == "copilot-vscode") {
 				return fmt.Errorf("remove built-in %s: %w", adapter, err)
 			}
 			printSingleDetail("Warning", fmt.Sprintf("failed to remove built-in %s; continuing uninstall: %v", adapter, err))
