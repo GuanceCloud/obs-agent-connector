@@ -79,11 +79,11 @@ func FilterTurn(c privacy.Collector, turn *model.Turn) privacy.TurnFindings {
 			if plan.plain {
 				derived = messageText(restored)
 			}
-			category, field := privacy.AssistantOutput, "output_preview"
+			field := "output_preview"
 			if plan.path == privacy.InputMessages {
-				category, field = privacy.UserInput, "input_preview"
+				field = "input_preview"
 			}
-			if !plan.plain && !c.Policy.Allows(c.Mode, category) {
+			if !plan.plain {
 				text, previewFound := c.FilterStructuredPreview(field, derived, legacyPreviewSources(restored, plan.path))
 				*preview = text
 				plan.findings = append(plan.findings, previewFound...)

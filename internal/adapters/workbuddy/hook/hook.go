@@ -277,7 +277,7 @@ func export(cfg config.Config, turn model.Turn, httpClient *http.Client) error {
 		return fmt.Errorf("WorkBuddy turn upload is already active")
 	}
 	defer claim.Release()
-	found := privacy.NewCollector("workbuddy", cfg.CaptureContent, cfg.MaxChars).FilterTurn(&turn)
+	found := privacy.NewHookCollector("workbuddy", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile).FilterTurn(&turn)
 	spans := (semantic.Builder{ScopeName: "gtrace-workbuddy-collector", ScopeVersion: buildinfo.Version}).Build(turn)
 	found.Attach(spans)
 	if len(spans) == 0 {

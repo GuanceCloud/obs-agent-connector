@@ -81,9 +81,7 @@ func RunWithOptions(options RunOptions) error {
 		return appendLog(cfg, "gtrace disabled", nil)
 	}
 
-	if cfg.PrivacyInvalid {
-		_ = appendLog(cfg, "invalid privacy policy", map[string]any{"code": "PRIVACY_POLICY_INVALID"})
-	}
+	cfg.Privacy.LogDiagnostic(cfg.HookLogFile)
 
 	input, err := resolveRunInput(options)
 	if err != nil {

@@ -15,6 +15,7 @@ func opencodePlugin() Definition {
 		WindowsInstaller:         "install-release.ps1",
 		ReleaseArchiveEnv:        "OPENCODE_OTEL_ARCHIVE_URL",
 		PackageScript:            "scripts/install.sh",
+		SupportsCaptureContent:   true,
 		DiscoveryCommandOptional: true,
 		Markers: []string{
 			"~/.config/opencode/plugins/opencode-otel-plugin",

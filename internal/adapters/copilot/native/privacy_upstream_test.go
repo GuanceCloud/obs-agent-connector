@@ -236,3 +236,27 @@ func TestCopilotToolRoleAttachmentsRequireToolResults(t *testing.T) {
 		}
 	}
 }
+
+func TestCopilotPreviewCategoryIsolation(t *testing.T) {
+	for _, layout := range []string{"parts", "legacy", "mixed"} {
+		t.Run(layout, func(t *testing.T) {
+			collector := nativePrivacyCollector(t, `{"privacy":{"defaults":{"rules":[
+				{"id":"result-only","category":"toolResults","fieldPath":"input_preview","pattern":"fixture","action":"mask","riskType":"custom"}
+			]}}}`)
+			turn := normalizationTestTurn(t, upstreamPrivacyRecords(layout), Options{Target: target.CLI, CaptureContent: "full", MaxChars: privacy.RawContent})
+			call := &turn.LLMCalls[0]
+			call.InputPreview = privacy.FormatPreview(call.InputMessages, 0)
+			found := FilterTurn(collector, &turn)
+			preview := turn.LLMCalls[0].InputPreview
+			if !strings.Contains(preview, "[REDACTED] result-marker") || strings.Contains(preview, "fixture result-marker") || !strings.Contains(preview, "fixture argument-marker") {
+				t.Fatalf("result-only rule changed the wrong content: %s", preview)
+			}
+			for _, f := range found[1] {
+				if f.RuleID == "result-only" && f.Category == privacy.ToolResults {
+					return
+				}
+			}
+			t.Fatalf("missing tool result finding: %+v", found[1])
+		})
+	}
+}

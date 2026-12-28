@@ -144,6 +144,7 @@ GitHub Actions runs CI on pushes and pull requests. The manual `Package` workflo
 
 - [Usage guide](docs/usage.md)
 - [Command reference](docs/commands.md)
+- [Telemetry privacy and field paths](docs/telemetry-privacy.md) (`obs-agent-connector config privacy check`)
 - [Plugin matrix](docs/plugins.md)
 - [Distribution guide](docs/distribution.md)
 - [Shared OTLP receiver](docs/receiver.md)

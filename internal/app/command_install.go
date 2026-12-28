@@ -25,7 +25,7 @@ func install(args []string) error {
 	agentName := fs.String("agent-name", "", "GTrace agent_name tag")
 	tracePath := fs.String("trace-path", "", "Trace upload path for a built-in adapter")
 	metricsPath := fs.String("metrics-path", "", "Metrics upload path for a built-in adapter")
-	captureContent := fs.String("capture-content", "", "Built-in adapter content capture mode: none, preview, or full")
+	captureContent := fs.String("capture-content", "", "Content capture mode for built-in adapters and OpenCode: none, preview, or full")
 	maxChars := fs.Int("max-chars", 0, "Maximum captured characters per built-in adapter value")
 	enable := fs.Bool("enable", false, "Enable telemetry in the Agent runtime config")
 	disable := fs.Bool("disable", false, "Disable telemetry in the Agent runtime config")

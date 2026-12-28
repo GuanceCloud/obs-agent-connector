@@ -121,7 +121,7 @@ func RecordEvent(event string, payload map[string]any, cfg dcodeconfig.Config) e
 			return err
 		}
 	}
-	policy := privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("dcode", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	stored := dcodeparse.JournalEvent{
 		Event: event, RecordedNano: time.Now().UnixNano(), Payload: payloadForStorage(payload, cfg),
 		Content: policy.ProtectJournal(payload, journalFields),
@@ -198,7 +198,7 @@ func enqueueTerminal(storedPayload map[string]any, events []dcodeparse.JournalEv
 		_ = file.Close()
 		return "", err
 	}
-	policy := privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("dcode", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	for index := range events {
 		event := &events[index]
 		event.Content, event.Payload = policy.CarryJournal(event.Content, event.Payload, journalFields)
@@ -277,7 +277,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if !cfg.Enabled {
 		return os.Remove(queuePath)
 	}
-	policy := privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("dcode", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	if queued.Turn == nil {
 		enriched := checkpoint.Enrich(queued.SessionID, queued.TranscriptPath)
 		events := queued.Events
@@ -307,7 +307,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 		if !ok {
 			return os.Remove(queuePath)
 		}
-		policy = privacy.NewCollector("dcode", cfg.CaptureContent, cfg.MaxChars)
+		policy = privacy.NewHookCollector("dcode", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 		queued.QueuedTurn.Protect(policy, &turn)
 		dcodeparse.FormatConversation(&turn, cfg.MaxChars)
 		queued.Turn = &turn

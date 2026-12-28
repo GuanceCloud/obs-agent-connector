@@ -179,7 +179,7 @@ func RecordEvent(event string, payload map[string]any, cfg grokconfig.Config) er
 		return err
 	}
 	defer releaseLock(lock)
-	policy := privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("grok", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	stored := grokparse.JournalEvent{
 		Event: event, RecordedNano: time.Now().UnixNano(), Payload: storedPayload,
 		Content: policy.ProtectJournal(payload, eventFields(event)),
@@ -312,7 +312,7 @@ func enqueueTurn(ctx turnContext, cfg grokconfig.Config) (string, error) {
 		return "", err
 	}
 	defer releaseLock(lock)
-	policy := privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("grok", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	for index := range events {
 		event := &events[index]
 		event.Content, event.Payload = policy.CarryJournal(event.Content, event.Payload, eventFields(event.Event))
@@ -451,7 +451,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 	if queued.AgentVersion == "" {
 		queued.AgentVersion = resourceString(cfg.ResourceAttributes, "agent_version")
 	}
-	policy := privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+	policy := privacy.NewHookCollector("grok", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 	if queued.Turn == nil {
 		turn, ok, err := waitForTurn(queued, cfg, options.SkipWait, policy)
 		if err != nil {
@@ -471,7 +471,7 @@ func ProcessQueue(queuePath string, options RunOptions) error {
 			// TurnCompleted is durable or a later explicit terminal arrives.
 			return nil
 		}
-		policy = privacy.NewCollector("grok", cfg.CaptureContent, cfg.MaxChars)
+		policy = privacy.NewHookCollector("grok", cfg.CaptureContent, cfg.MaxChars, cfg.LogFile)
 		queued.QueuedTurn.Protect(policy, &turn)
 		queued.Turn = &turn
 		queued.Events = nil

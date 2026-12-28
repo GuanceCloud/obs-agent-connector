@@ -130,13 +130,8 @@ func TestDisableOpencodeSetsEnabledFalse(t *testing.T) {
 
 func setTestHome(t *testing.T, home string) {
 	t.Helper()
-	previousHome := os.Getenv("HOME")
-	if err := os.Setenv("HOME", home); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = os.Setenv("HOME", previousHome)
-	})
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 }
 
 func readJSONFile(t *testing.T, path string) map[string]any {

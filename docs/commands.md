@@ -16,6 +16,7 @@ obs-agent-connector <command> [arguments]
 | `discover` | Detect supported local Agents and install any missing plugins by using connector defaults from `config.json`. Use `discover -u` to update installed plugins and install any missing plugins in one run. |
 | `install <agent>` | Install one Agent integration. Built-in Agents register the current connector; external Agents use their plugin installers. |
 | `config <agent>` | List or edit the managed runtime `gtrace.json` for supported Agents. |
+| `config privacy check` | Validate all [telemetry privacy rules](telemetry-privacy.md) locally without editing files or starting an Agent. |
 | `enable <agent>` | Enable one installed Agent plugin by setting its runtime JSON `enabled` switch to `true`. |
 | `disable <agent>` | Disable one installed Agent plugin by setting its runtime JSON `enabled` switch to `false`. |
 | `update <agent>` | Update one installed Agent plugin without modifying its current configuration. |
@@ -169,6 +170,12 @@ Notes:
 - `hermes` and `openclaw` are excluded because they do not use the managed `gtrace.json` layout
 
 ## Install
+
+With an endpoint and token configured, run
+`obs-agent-connector install opencode --capture-content none` and restart OpenCode.
+Use a compatible plugin build. Plugin v0.1.6 cannot load on OpenCode 2.6.7.
+With the updated installer, omitting the flag retains the saved mode.
+`update opencode` leaves configuration unchanged.
 
 Install one Agent with stored connector defaults:
 

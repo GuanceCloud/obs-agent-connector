@@ -140,8 +140,8 @@ func newBuiltinPrivacyRun(t *testing.T, binary, name string, policy bool) (*buil
 				"defaults": map[string]any{
 					"categories": map[string]bool{"userInput": false, "assistantOutput": false, "toolResults": false, "systemInstructions": false, "attachments": false},
 					"rules": []map[string]string{
-						{"id": "fixture-user", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
-						{"id": "fixture-command", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
+						{"id": "fixture-user", "category": "userInput", "pattern": "synthetic-secret", "action": "replace", "replacement": "synthetic-secret-safe", "riskType": "fixture_user"},
+						{"id": "fixture-command", "category": "toolArguments", "fieldPath": commandPath, "pattern": scopeCommand, "action": "mask", "riskType": "fixture_command"},
 						{"id": "fixture-output", "pattern": scopeReply, "action": "keep", "riskType": "fixture_output"},
 					},
 				},
