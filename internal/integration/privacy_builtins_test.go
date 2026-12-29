@@ -39,6 +39,7 @@ var scopeFixtures = map[string]func(*builtinPrivacyRun){
 	"cursor":      (*builtinPrivacyRun).cursor,
 	"dcode":       (*builtinPrivacyRun).dcode,
 	"grok":        (*builtinPrivacyRun).grok,
+	"devin":       (*builtinPrivacyRun).devin,
 	"kiro":        (*builtinPrivacyRun).kiro,
 	"qwenwork-cn": (*builtinPrivacyRun).qwenwork,
 	"workbuddy":   (*builtinPrivacyRun).workbuddy,
@@ -81,7 +82,7 @@ func TestBuiltinCollectorPrivacyOTLP(t *testing.T) {
 				t.Run(label, func(t *testing.T) {
 					fixture, requests := newBuiltinPrivacyRun(t, binary, name, policy)
 					scenario(fixture)
-					got := waitBuiltinUploads(t, requests, fixture.state, fixture.workerJoined)
+					got := fixture.waitUploads(requests)
 					got.check(t, name, policy)
 					if policy {
 						fixture.checkState()
@@ -277,6 +278,27 @@ func (f *builtinPrivacyRun) dcode() {
 	f.hook("Stop", stop)
 }
 
+func (f *builtinPrivacyRun) devin() {
+	// Devin owns a private SQLite journal under its managed directory.
+	f.state = filepath.Join(agentfiles.Directory(f.home, "devin"), "state")
+	f.t.Setenv("DEVIN_SESSION_STORE", "files")
+	f.t.Setenv("DEVIN_SESSIONS_DIR", f.home)
+	f.t.Setenv("DEVIN_CLOUD_CONNECTOR_ID", "")
+	f.t.Setenv("DEVIN_OUTPOST_DESKTOP", "")
+	send := func(event string, data map[string]any) {
+		data["hook_event_name"] = event
+		data["session_id"] = scopeSession
+		data["prompt_id"] = "p"
+		f.hook(event, data)
+	}
+	send("UserPromptSubmit", map[string]any{"prompt": scopePrompt})
+	tool := map[string]any{"tool_name": "exec", "tool_use_id": "call", "tool_input": map[string]string{"command": scopeCommand}}
+	send("PreToolUse", tool)
+	tool["tool_response"] = map[string]any{"success": true, "output": scopeResult}
+	send("PostToolUse", tool)
+	send("Stop", map[string]any{"last_assistant_message": scopeReply})
+}
+
 func (f *builtinPrivacyRun) grok() {
 	base := func() map[string]any {
 		return map[string]any{"sessionId": scopeSession, "promptId": "prompt-1", "cwd": f.home}
@@ -379,7 +401,8 @@ type builtinUpload struct {
 	traces, metrics []byte
 }
 
-func waitBuiltinUploads(t *testing.T, requests func() []request, stateDir string, workerJoined bool) builtinUpload {
+func (f *builtinPrivacyRun) waitUploads(requests func() []request) builtinUpload {
+	t := f.t
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
@@ -395,7 +418,7 @@ func waitBuiltinUploads(t *testing.T, requests func() []request, stateDir string
 		// Receiving the HTTP bodies precedes the collector's response handling,
 		// completion ledger, final log, and queue cleanup. Wait for that terminal
 		// state before assertions and TempDir teardown race with detached workers.
-		if result.traces != nil && result.metrics != nil && builtinWorkersFinished(t, stateDir, workerJoined) {
+		if result.traces != nil && result.metrics != nil && f.workersFinished() {
 			return result
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -404,10 +427,27 @@ func waitBuiltinUploads(t *testing.T, requests func() []request, stateDir string
 	return builtinUpload{}
 }
 
-func builtinWorkersFinished(t *testing.T, stateDir string, workerJoined bool) bool {
+func (f *builtinPrivacyRun) workersFinished() bool {
+	t := f.t
 	t.Helper()
+	if f.agent == "devin" {
+		// Devin commits both receipts to SQLite before logging completion.
+		// Wait for the final connection to close and remove its WAL files.
+		log, err := os.ReadFile(agentfiles.HookLogPath(f.home, f.agent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(log, []byte(`"message":"turn uploaded"`)) {
+			return false
+		}
+		entries, err := os.ReadDir(f.state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries) == 1 && entries[0].Name() == "devin.db" && entries[0].Type().IsRegular()
+	}
 	completed, active := false, false
-	err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(f.state, func(path string, entry fs.DirEntry, err error) error {
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -420,7 +460,7 @@ func builtinWorkersFinished(t *testing.T, stateDir string, workerJoined bool) bo
 		// joins the real worker before inspecting state; all other fixtures
 		// still require lock removal after the worker's final writes. A queue
 		// without a lock may still be waiting to start, so require it gone.
-		if name == "claim.json" || (!workerJoined && strings.HasSuffix(name, ".lock")) ||
+		if name == "claim.json" || (!f.workerJoined && strings.HasSuffix(name, ".lock")) ||
 			filepath.Base(filepath.Dir(path)) == "queue" {
 			active = true
 		}

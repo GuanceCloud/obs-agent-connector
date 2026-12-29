@@ -87,6 +87,10 @@ func RunWithOptions(options RunOptions) error {
 		return err
 	}
 	parsedPayload := parsePayload(payload)
+	// Devin imports Claude hooks and sends events without a Claude transcript.
+	if parsedPayload.TranscriptPath == "" && os.Getenv("DEVIN_PROJECT_DIR") != "" {
+		return nil
+	}
 	if options.Desktop && parsedPayload.EventName != "Stop" && parsedPayload.EventName != "SessionEnd" {
 		return nil
 	}

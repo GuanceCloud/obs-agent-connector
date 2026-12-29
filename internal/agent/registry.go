@@ -18,6 +18,7 @@ var definitions = map[string]Definition{
 	"copilot-vscode": copilotVSCodePlugin(),
 	"cursor":         cursorPlugin(),
 	"dcode":          dcodePlugin(),
+	"devin":          devinPlugin(),
 	"dsh":            dshPlugin(),
 	"grok":           grokPlugin(),
 	"hermes":         hermesPlugin(),

@@ -78,6 +78,16 @@ func installBuiltinAdapter(p agent.Definition, input installInput, noConfig bool
 				printSingleDetail("VS Code", "No matching native runtime and user settings were configured; rerun installation after initializing a supported VS Code installation.")
 			}
 		}
+	case "devin":
+		err = telemetryinstall.InstallDevin(telemetryinstall.CodexOptions{
+			SourceExecutable: executable, Endpoint: input.Endpoint, TracePath: input.TracePath,
+			MetricsPath: input.MetricsPath, InstallType: fixedType, XToken: input.XToken,
+			Headers: input.Headers, ResourceAttributes: builtinResourceAttributes(input),
+			CaptureContent: input.CaptureContent, MaxChars: input.MaxChars, Enabled: input.Enabled, NoConfig: noConfig,
+		})
+		if err == nil {
+			printSingleDetail("Note", "Start a new Devin CLI session or restart Devin Desktop to load the hooks.")
+		}
 	case "qwenwork-cn":
 		_, err = telemetryinstall.InstallQwenWork(telemetryinstall.QwenWorkOptions{
 			CodeBuddyOptions: telemetryinstall.CodeBuddyOptions{

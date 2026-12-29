@@ -6,7 +6,7 @@ For published packages and release notes, see [GitHub Releases](https://github.c
 
 ## Features
 
-- Built-in telemetry adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy, with one binary and one version.
+- Built-in telemetry adapters for Antigravity, Claude, Claude Desktop, CodeBuddy, Codex, GitHub Copilot, Cursor, Deep Agents Code, Devin CLI and Devin Local, Grok Build, Kiro CLI, OMP, Pi, QwenWork CN, and WorkBuddy, with one binary and one version.
 - External plugin installation through standard OSS or GitHub Release installers.
 - Local Agent discovery, installation, updates, status, configuration, enable/disable, and removal.
 - Shared endpoint and X-Token defaults, automatically generated Agent identities, and configuration-preserving plugin updates.
@@ -56,6 +56,7 @@ For a specific version or GitHub download source, see the [distribution guide](d
 | `copilot-vscode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | New VS Code Copilot Harness; native OpenTelemetry integration; old Local excluded |
 | `cursor` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Detects `~/.cursor`, prefers `cursor-agent`, and manages user-level Cursor Hooks |
 | `dcode` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Hooks v2 plus transcript replay; `Stop` completes normal turns and failed sessions fall back to `SessionEnd(reason=other)` |
+| `devin` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | [Devin CLI and Devin Local](docs/product-research/devin.md) share one target. Offline Linux hooks verified. Native end-to-end validation is pending. |
 | `grok` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | Grok Build CLI 1.0.5+; TUI/headless Hooks plus terminal `updates.jsonl` replay |
 | `kiro` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | V3 interactive TTY only (`kiro-cli chat --v3`); default V2 and `--no-interactive` do not load global Hooks |
 | `omp` | Built into `obs-agent-connector` | `✅` | `✅` | `✅` | OMP 18.1.15+; macOS ARM64 product-tested; Linux/Windows build-only validation |
@@ -84,6 +85,7 @@ obs-agent-connector install antigravity     # Register the shared Antigravity ho
 obs-agent-connector install claude-desktop  # Register machine Hooks
 obs-agent-connector install copilot-cli
 obs-agent-connector install copilot-vscode
+obs-agent-connector install devin           # Cover the CLI and Devin Local in Desktop
 obs-agent-connector install omp
 obs-agent-connector install pi
 obs-agent-connector install workbuddy
